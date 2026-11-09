@@ -8,6 +8,8 @@ const path = require('path');
 const multer = require('multer');
 const webpush = require('web-push');
 const { Pool } = require('pg');
+const webauthn = require('@simplewebauthn/server');
+const nodemailer = require('nodemailer');
 const lib = require('./lib');
 const { core } = lib;
 
@@ -16,8 +18,8 @@ const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
-// Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session.
-const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox'];
+// Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
+const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task'];
 
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');
@@ -64,7 +66,8 @@ async function insert(kind, data) {
 
 const app = express();
 app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
-app.use(express.json({ limit: '2mb' }));
+const jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
+app.use((req, res, next) => (req.path === '/api/restore' ? jsonBig : jsonSmall)(req, res, next));
 app.use(cookieParser());
 
 // ---------- auth ----------
@@ -99,6 +102,12 @@ function loginFailed(ip) {
 }
 setInterval(() => { const now = Date.now(); for (const [ip, f] of loginFails) if (now - f.first > LOGIN_WINDOW_MS) loginFails.delete(ip); }, LOGIN_WINDOW_MS).unref();
 
+async function startSession(req, res) {
+  const sid = crypto.randomBytes(32).toString('hex');
+  await pool.query(`INSERT INTO items(kind,data) VALUES ('session',$1)`, [{ hash: sha256(sid), createdAt: new Date().toISOString() }]);
+  pool.query(`DELETE FROM items WHERE kind='session' AND created_at <= now() - make_interval(days => $1)`, [SESSION_DAYS]).catch((e) => console.error('limpiar sesiones', e.message));
+  res.cookie('sid', sid, { ...cookieOpts(req), maxAge: SESSION_MS });
+}
 app.post('/api/login', async (req, res, next) => {
   try {
     const ip = req.ip || 'unknown';
@@ -108,10 +117,7 @@ app.post('/api/login', async (req, res, next) => {
       return res.status(401).json({ error: 'Contraseña incorrecta' });
     }
     loginFails.delete(ip);
-    const sid = crypto.randomBytes(32).toString('hex');
-    await pool.query(`INSERT INTO items(kind,data) VALUES ('session',$1)`, [{ hash: sha256(sid), createdAt: new Date().toISOString() }]);
-    pool.query(`DELETE FROM items WHERE kind='session' AND created_at <= now() - make_interval(days => $1)`, [SESSION_DAYS]).catch((e) => console.error('limpiar sesiones', e.message));
-    res.cookie('sid', sid, { ...cookieOpts(req), maxAge: SESSION_MS });
+    await startSession(req, res);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -140,7 +146,178 @@ app.post('/share-target', upload.any(), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---------- tokens para atajos (Siri, mail reenviado) ----------
+// Se crean en Resumen → Atajos; en la base solo queda su SHA-256.
+async function tokenOk(tok) {
+  if (typeof tok !== 'string' || !/^red_[0-9a-f]{40}$/.test(tok)) return false;
+  const { rows } = await pool.query(`SELECT id FROM items WHERE kind='apitoken' AND data->>'hash'=$1 LIMIT 1`, [sha256(tok)]);
+  if (!rows[0]) return false;
+  pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text) WHERE id=$1`, [rows[0].id, new Date().toISOString()]).catch(() => {});
+  return true;
+}
+const bearer = (req) => (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || req.query.token;
+// Límite simple por IP para lo público (atajos, link de pedidos)
+const hits = new Map();
+function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); const now = Date.now(); const h = (hits.get(k) || []).filter((t) => now - t < ms); h.push(now); hits.set(k, h); return h.length > max; }
+setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (!h.some((t) => now - t < 3600e3)) hits.delete(k); }, 600e3).unref();
+
+// Atajo de Siri / cualquier app: POST /api/hook/capture  (Authorization: Bearer red_…)  {"text": "…"} o texto plano
+app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '200kb' }), async (req, res, next) => {
+  try {
+    if (limited(req, 'capture', 60, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
+    if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
+    const text = String(typeof req.body === 'string' ? req.body : req.body?.text || '').trim().slice(0, 15000);
+    if (!text) return res.status(400).json({ error: 'Texto vacío' });
+    const it = await insert('inbox', { type: 'share', source: 'atajo', text, date: localDate() });
+    res.json({ ok: true, id: it.id, message: 'Anotado en Red' });
+  } catch (e) { next(e); }
+});
+// Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
+app.post('/api/hook/email', upload.any(), express.urlencoded({ extended: false, limit: '6mb' }), async (req, res, next) => {
+  try {
+    if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
+    if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
+    const text = lib.emailToText(req.body || {});
+    if (!text.trim()) return res.json({ ok: true, skipped: true });
+    const it = await insert('inbox', { type: 'share', source: 'mail', text, date: localDate() });
+    pushAll({ title: 'Mail en la bandeja', body: text.split('\n').slice(0, 2).join(' · ').slice(0, 140), url: '/#/bandeja/' + it.id }).catch(() => {});
+    res.json({ ok: true, id: it.id });
+  } catch (e) { next(e); }
+});
+
+// ---------- link público para que te pidan una intro ----------
+async function requestLink() { return (await getSetting('requestLink')) || null; }
+app.get('/pedir/:token', async (req, res, next) => {
+  try { const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).send('Este link no existe o fue desactivado.'); res.sendFile(path.join(__dirname, 'public', 'pedir.html')); } catch (e) { next(e); }
+});
+app.post('/api/public/request/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'pedir', 8, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
+    const b = req.body || {};
+    if (b.website) return res.json({ ok: true }); // trampa para bots
+    const name = String(b.name || '').trim().slice(0, 120), contact = String(b.contact || '').trim().slice(0, 160), need = String(b.need || '').trim().slice(0, 1000), target = String(b.target || '').trim().slice(0, 300);
+    if (!name || !need) return res.status(400).json({ error: 'Completá tu nombre y qué necesitás' });
+    const { contact: cs } = await loadAll(); const nn = core.norm(name).trim(); const cd = core.digits(contact); const ce = contact.toLowerCase();
+    const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)) || core.norm(c.name).trim() === nn);
+    await insert('request', { fromId: match ? match.id : null, fromName: match ? '' : name, fromContact: contact, need: target ? `${need} (quiere llegar a: ${target})` : need, status: 'abierto', date: localDate(), source: 'link' });
+    pushAll({ title: `Pedido de ${name}`, body: need.slice(0, 140), url: '/#/conectar' }).catch(() => {});
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// ---------- passkeys (Face ID / huella) ----------
+const challenges = new Map(); // id -> { challenge, exp }
+const putChallenge = (challenge) => { const id = crypto.randomBytes(16).toString('hex'); challenges.set(id, { challenge, exp: Date.now() + 5 * 60e3 }); return id; };
+const takeChallenge = (id) => { const c = challenges.get(id); challenges.delete(id); return c && c.exp > Date.now() ? c.challenge : null; };
+setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if (c.exp < now) challenges.delete(k); }, 600e3).unref();
+const rp = (req) => ({ rpID: process.env.RP_ID || req.hostname, origin: process.env.APP_ORIGIN || `${req.protocol}://${req.get('host')}` });
+const b64u = (buf) => Buffer.from(buf).toString('base64url');
+async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
+app.get('/api/passkey/available', async (req, res, next) => { try { res.json({ count: (await passkeys()).length }); } catch (e) { next(e); } });
+app.post('/api/passkey/login/options', async (req, res, next) => {
+  try {
+    if (loginBlocked(req.ip || 'unknown')) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
+    const opts = await webauthn.generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: 'preferred', allowCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })) });
+    res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
+  } catch (e) { next(e); }
+});
+app.post('/api/passkey/login/verify', async (req, res, next) => {
+  const ip = req.ip || 'unknown';
+  try {
+    if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
+    const expected = takeChallenge(String(req.body.challengeId || '')); const resp = req.body.response || {};
+    const row = (await passkeys()).find((r) => r.data.credId === resp.id);
+    if (!expected || !row) { loginFailed(ip); return res.status(401).json({ error: 'No reconocí ese Face ID. Entrá con la contraseña.' }); }
+    const { rpID, origin } = rp(req);
+    const v = await webauthn.verifyAuthenticationResponse({ response: resp, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: false, credential: { id: row.data.credId, publicKey: Buffer.from(row.data.publicKey, 'base64url'), counter: row.data.counter || 0, transports: row.data.transports } });
+    if (!v.verified) { loginFailed(ip); return res.status(401).json({ error: 'No se pudo verificar' }); }
+    await pool.query(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [row.id, { counter: v.authenticationInfo.newCounter, lastUsed: new Date().toISOString() }]);
+    loginFails.delete(ip); await startSession(req, res); res.json({ ok: true });
+  } catch (e) { loginFailed(ip); next(Object.assign(e, { status: 400 })); }
+});
+
 app.use('/api', (req, res, next) => authed(req).then((ok) => (ok ? next() : res.status(401).json({ error: 'No autorizado' })), next));
+
+// ---------- con sesión: tokens, passkeys, backups (antes del CRUD genérico, que responde 404 a tipos que no conoce) ----------
+app.get('/api/tokens', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' ORDER BY id`); res.json(rows.map((r) => ({ id: r.id, name: r.data.name, hint: r.data.hint, lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
+app.post('/api/tokens', async (req, res, next) => {
+  try { const token = 'red_' + crypto.randomBytes(20).toString('hex'); const name = String(req.body.name || 'Atajo').slice(0, 60); const r = await insert('apitoken', { hash: sha256(token), name, hint: token.slice(-4) }); res.json({ id: r.id, name, token }); } catch (e) { next(e); }
+});
+app.delete('/api/tokens/:id', async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='apitoken'`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
+
+app.get('/api/passkeys', async (req, res, next) => { try { res.json((await passkeys()).map((r) => ({ id: r.id, name: r.data.name, lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
+app.delete('/api/passkeys/:id', async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='passkey'`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
+app.post('/api/passkey/register/options', async (req, res, next) => {
+  try {
+    let uid = await getSetting('passkeyUser'); if (!uid) { uid = b64u(crypto.randomBytes(16)); await setSetting('passkeyUser', uid); }
+    const opts = await webauthn.generateRegistrationOptions({ rpName: 'Red', rpID: rp(req).rpID, userName: 'red', userDisplayName: 'Red', userID: Buffer.from(uid, 'base64url'), attestationType: 'none', excludeCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })), authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' } });
+    res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
+  } catch (e) { next(e); }
+});
+app.post('/api/passkey/register/verify', async (req, res, next) => {
+  try {
+    const expected = takeChallenge(String(req.body.challengeId || '')); if (!expected) return res.status(400).json({ error: 'Se venció el pedido, probá de nuevo' });
+    const { rpID, origin } = rp(req);
+    const v = await webauthn.verifyRegistrationResponse({ response: req.body.response, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: false });
+    if (!v.verified || !v.registrationInfo) return res.status(400).json({ error: 'No se pudo registrar' });
+    const cr = v.registrationInfo.credential;
+    const r = await insert('passkey', { credId: cr.id, publicKey: b64u(cr.publicKey), counter: cr.counter || 0, transports: cr.transports || req.body.response?.response?.transports || [], name: String(req.body.name || 'Este dispositivo').slice(0, 60) });
+    res.json({ ok: true, id: r.id });
+  } catch (e) { next(Object.assign(e, { status: 400 })); }
+});
+
+// ---------- backups automáticos y restaurar ----------
+async function exportData() {
+  const d = await loadAll();
+  const out = { app: 'red', version: 2, exportedAt: new Date().toISOString(), data: {} };
+  KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
+  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup') };
+  return out;
+}
+const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
+async function snapshot(reason) {
+  const data = await exportData();
+  const r = await insert('backup', { at: data.exportedAt, reason, counts: countsOf(data), data });
+  await pool.query(`DELETE FROM items WHERE kind='backup' AND id NOT IN (SELECT id FROM items WHERE kind='backup' ORDER BY id DESC LIMIT 8)`);
+  return { id: r.id, data };
+}
+async function mailBackup(data) {
+  if (!process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false;
+  const t = nodemailer.createTransport(process.env.SMTP_URL);
+  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Resumen → Tus datos → Restaurar.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
+  return true;
+}
+app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
+app.post('/api/backups', async (req, res, next) => { try { const s2 = await snapshot('manual'); let mailed = false; try { mailed = await mailBackup(s2.data); } catch (e) { console.error('mail backup', e.message); } res.json({ id: s2.id, mailed }); } catch (e) { next(e); } });
+app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(rows[0].data.data); } catch (e) { next(e); } });
+// Reemplaza todos los datos por los del backup (antes guarda una copia de lo actual). Los ids se renuevan y se reescriben las referencias.
+app.post('/api/restore', async (req, res, next) => {
+  try {
+    const b = req.body && req.body.backupId ? (await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data?.data : req.body;
+    if (!b || b.app !== 'red' || !b.data || !Array.isArray(b.data.contacts)) return res.status(400).json({ error: 'Ese archivo no es un backup de Red' });
+    await snapshot('antes de restaurar');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM items WHERE kind = ANY($1)', [KINDS]);
+      const map = new Map(); const created = [];
+      for (const k of KINDS) for (const it of b.data[k + 's'] || []) {
+        const { id, createdAt, updatedAt, ...data } = it;
+        const { rows } = await client.query('INSERT INTO items(kind,data,created_at) VALUES ($1,$2,COALESCE($3::timestamptz, now())) RETURNING id', [k, data, createdAt || null]);
+        if (id != null) map.set(+id, rows[0].id); created.push([rows[0].id, k, data]);
+      }
+      for (const [nid, k, data] of created) { const nd = lib.remapAll(k, data, map); if (JSON.stringify(nd) !== JSON.stringify(data)) await client.query('UPDATE items SET data=$1 WHERE id=$2', [nd, nid]); }
+      await client.query('COMMIT');
+    } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+    const st = b.settings || {};
+    for (const k of ['about', 'icsUrl', 'bridgeMin']) if (st[k] != null) await setSetting(k, st[k]);
+    await setSetting('aiMatch', null); await setSetting('notDup', []);
+    scheduleTagging();
+    res.json({ ok: true, counts: countsOf(b) });
+  } catch (e) { next(e); }
+});
+
 
 // ---------- CRUD ----------
 app.get('/api/all', async (req, res, next) => {
@@ -149,7 +326,7 @@ app.get('/api/all', async (req, res, next) => {
     const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2 };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink() };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -190,6 +367,7 @@ app.delete('/api/:kind/:id', async (req, res, next) => {
         COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
         WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
       await client.query(`UPDATE items SET data = data - 'introducedBy' WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
+      await client.query(`UPDATE items SET data = data - 'contactId' WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
     }
     await client.query('COMMIT');
     res.json({ ok: true });
@@ -201,6 +379,8 @@ app.put('/api/settings', async (req, res, next) => {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
+    if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
+    if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -245,7 +425,7 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1) AND (
         data->>'a' = $2 OR data->>'b' = $2 OR data->>'contactId' = $2 OR data->>'fromId' = $2 OR data->>'resolvedBy' = $2 OR data->>'introducedBy' = $2
         OR data->'contactIds' @> $3::jsonb OR data->'needs' @> $4::jsonb)`,
-      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
+      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact', 'task'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
     for (const it of items) {
       const nd = lib.remapRefs(it.kind, it.data, dropId, keepId);
       if (!nd) continue;
@@ -280,14 +460,7 @@ app.post('/api/relations/bulk', async (req, res, next) => {
 });
 
 app.get('/api/export', async (req, res, next) => {
-  try {
-    const d = await loadAll();
-    const out = { app: 'red', version: 1, exportedAt: new Date().toISOString(), data: {} };
-    KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
-    out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest') };
-    res.setHeader('content-disposition', `attachment; filename="red-backup-${localDate()}.json"`);
-    res.json(out);
-  } catch (e) { next(e); }
+  try { const out = await exportData(); res.setHeader('content-disposition', `attachment; filename="red-backup-${localDate()}.json"`); res.json(out); } catch (e) { next(e); }
 });
 
 // ---------- Claude ----------
@@ -328,6 +501,7 @@ function profile(c, names) {
   if (ints) parts.push('le interesa: ' + ints);
   if (c.introducedBy && names[c.introducedBy]) parts.push('te lo presentó ' + names[c.introducedBy]);
   if ((c.tags || []).length) parts.push('listas: ' + c.tags.join(', '));
+  const ev = (c.events || []).slice(-2); if (ev.length) parts.push('novedades: ' + ev.map((e) => `${e.text}${e.date ? ' (' + e.date + ')' : ''}`).join('; '));
   if (c.notes) parts.push('notas: ' + String(c.notes).slice(0, 160));
   return parts.join(' · ');
 }
@@ -409,20 +583,14 @@ Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":".
 }
 app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMatch()); } catch (e) { next(e); } });
 
-// --- procesar texto dictado / compartido ---
-app.post('/api/ai/parse', async (req, res, next) => {
-  try {
-    const text = String(req.body.text || '').slice(0, 15000);
-    if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
-    const { contact } = await loadAll();
-    const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
-    const out = await claudeJson(SYS_BASE + ' El usuario te cuenta (dictado, o pegando un chat de WhatsApp) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.',
-      `Hoy es ${localDate()}.
+// --- procesar texto dictado / compartido / foto ---
+const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
+async function parseInstructions() {
+  const { contact } = await loadAll();
+  const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+  return `Hoy es ${localDate()} (${new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date())}).
 Contactos existentes (id: nombre (rubros)):
 ${list || '(ninguno)'}
-
-Texto:
-"""${text}"""
 
 Devolvé:
 {
@@ -430,15 +598,32 @@ Devolvé:
   "summary": "resumen breve",
   "pending": "qué quedó pendiente, o vacío",
   "existingIds": [ids de contactos existentes con los que estuvo o habló],
-  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null}],
+  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null,"phone":"","email":"","web":""}],
   "togetherKnow": true si las personas mencionadas estaban juntas o se conocen entre sí,
   "updates": [{"id": id existente, "canHelp":"lo nuevo que se supo","seeks":"...","interests":"..."}],
   "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName":"nombre si es nuevo", "need":"qué necesita"}],
   "favors": [{"contactId": id existente, "dir":"di|recibi", "desc":"..."}],
-  "ideas": [{"title":"...","needs":["qué hace falta"]}]
+  "ideas": [{"title":"...","needs":["qué hace falta"]}],
+  "tasks": [{"title":"lo que el usuario quedó en hacer, en infinitivo (ej: mandarle el contacto del contador)","contactId": id existente o null,"newName":"si es alguien nuevo","due":"YYYY-MM-DD si se dijo cuándo (el viernes → la fecha de ese viernes), si no vacío"}],
+  "lifeEvents": [{"contactId": id existente o null,"newName":"si es alguien nuevo","event":"novedad de vida o trabajo (cambió de trabajo, se mudó, tuvo un hijo, se casó, lanzó algo, levantó inversión…)","date":"YYYY-MM-DD o vacío"}]
 }
-Usá solo ids de la lista. En un chat de WhatsApp, el usuario es quien exportó el chat. Campos vacíos como "" o [].`, 2500);
-    res.json(out);
+Usá solo ids de la lista. En un chat de WhatsApp, el usuario es quien exportó el chat. Si es una tarjeta personal, es un contacto nuevo con sus datos. Campos vacíos como "" o [].`;
+}
+app.post('/api/ai/parse', async (req, res, next) => {
+  try {
+    const text = String(req.body.text || '').slice(0, 15000);
+    if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
+    res.json(await claudeJson(PARSE_SYS, `Texto:\n"""${text}"""\n\n${await parseInstructions()}`, 3000));
+  } catch (e) { next(e); }
+});
+app.post('/api/ai/parse-image', async (req, res, next) => {
+  try {
+    const m = String(req.body.image || '').match(/^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return res.status(400).json({ error: 'Imagen inválida' });
+    if (m[2].length > 5.5e6) return res.status(413).json({ error: 'La foto es muy grande' });
+    const note = String(req.body.note || '').slice(0, 2000);
+    const content = [{ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }, { type: 'text', text: `${note ? 'Nota del usuario: ' + note + '\n\n' : ''}La imagen puede ser una tarjeta personal, una nota escrita a mano, una captura de pantalla o un pizarrón.\n\n${await parseInstructions()}` }];
+    res.json(await claudeJson(PARSE_SYS, content, 3000));
   } catch (e) { next(e); }
 });
 
@@ -660,6 +845,15 @@ async function calendarPoll() {
 app.post('/api/calendar/sync', async (req, res, next) => { try { res.json(await calendarPoll()); } catch (e) { next(Object.assign(e, { status: 400 })); } });
 
 // ---------- tareas periódicas ----------
+const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
+async function todayItems(date) {
+  const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const out = [];
+  d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.title}${t.contactId && nm[t.contactId] ? ' (' + nm[t.contactId] + ')' : ''}`));
+  core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(`Cumple ${x.c.name}`));
+  d.intro.filter((i) => i.status === 'consultando' && i.askedAt && daysSince(i.askedAt) >= 3 && (i.aOk == null || i.bOk == null)).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
+  if (d.inbox.length) out.push(`${d.inbox.length} para registrar`);
+  return out;
+}
 let lastCal = 0;
 async function tick() {
   try {
@@ -671,8 +865,20 @@ async function tick() {
       const dg = await buildDigest();
       await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
     }
-    // cumpleaños del día: una vez, desde las 9
-    if (now.hour >= 9 && (await getSetting('bdaySent')) !== now.date) {
+    // "Hoy": un aviso a la mañana con lo que hay para hacer (pendientes que vencen, cumpleaños, intros esperando respuesta)
+    const daily = (await getSetting('dailyPush')) !== false;
+    if (daily && now.hour >= 8 && (await getSetting('hoySent')) !== now.date) {
+      await setSetting('hoySent', now.date);
+      const items = await todayItems(now.date);
+      if (items.length) await pushAll({ title: items.length === 1 ? 'Hoy en tu red' : `Hoy: ${items.length} cosas en tu red`, body: items.slice(0, 3).join(' · ').slice(0, 180), url: '/#/hoy' });
+    }
+    // backup semanal (y por mail si está configurado)
+    if ((await getSetting('backupWeek')) !== weekKey(now.date)) {
+      await setSetting('backupWeek', weekKey(now.date));
+      const bk = await snapshot('semanal'); mailBackup(bk.data).catch((e) => console.error('mail backup', e.message));
+    }
+    // cumpleaños del día (si no está el aviso diario, que ya los incluye)
+    if (!daily && now.hour >= 9 && (await getSetting('bdaySent')) !== now.date) {
       await setSetting('bdaySent', now.date);
       const { contact } = await loadAll();
       const hoy = core.upcomingBirthdays(contact, now.date, 0);

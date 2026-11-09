@@ -4,6 +4,13 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 ## Qué hace
 
+**Hoy** (la pantalla de inicio)
+- Lo que conviene hacer hoy: pendientes que vencen, cumpleaños, intros esperando respuesta, novedades de tu gente, quién se enfría y una intro para hacer. Cada cosa se resuelve con un toque o se oculta por hoy.
+- Botones para contar un encuentro, sacarle una foto a una tarjeta o nota, y anotar un pendiente.
+- Aviso a la mañana con lo del día (se puede apagar en Resumen → Hoy).
+
+**Pendientes**: lo que quedaste en hacer, con fecha y aviso. Se crean a mano, desde un encuentro o los detecta Claude cuando contás qué pasó ("le mando el contador el viernes").
+
 **Red**
 - **Anillos:** cercanía en anillos con nombre, rubros en sectores teñidos, vínculos curvos y tenues. El tamaño de cada persona dice cuántos grupos une (puentes), las relaciones cálidas brillan y las que se enfrían se ven escarchadas. Las intros sugeridas son líneas animadas con un **+** para presentar.
 - **Grupos (redes grandes):** con más de 40 contactos el mapa arranca resumido: tu núcleo alrededor tuyo y el resto en burbujas por rubro (tamaño = gente, anillo = cuántos se enfrían, grosor = vínculos entre grupos). Marca los **huecos** (grupos que no se tocan). Tocás un grupo y se abre con sus personas más importantes y quién lo conecta con otros mundos.
@@ -44,13 +51,23 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Balance de favores e historial.
 - **Brief con IA** antes de verlo.
 
+**Intros paso a paso**
+- Doble opt-in con estado: le preguntaste a A, A dijo que sí, le preguntaste a B… La app te recuerda si alguno no contesta, y si alguno dice que no, la archivás.
+- Cuando una intro da fruto, anotás qué generó (cliente, trabajo, socio, inversión…) y un monto opcional. En Dinámicas ves el valor total de tus intros.
+
 **Seguimiento de intros**
 - A las 2-3 semanas de una intro, la app (y una notificación) te pregunta si dio fruto. Un toque para marcarlo, o "todavía no" para que vuelva a preguntar más adelante.
 
 **Carga de datos**
+- **Atajo de Siri:** "Oye Siri, anotá en Red…" manda lo que dictás a la bandeja (Resumen → Atajos tiene el paso a paso y el token).
+- **Mail reenviado:** con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare) apuntado a `/api/hook/email?token=…`, cada mail cae en la bandeja.
+- **Foto:** una tarjeta personal, una nota a mano o una captura; Claude arma el contacto, los pendientes y lo demás para que lo revises.
+- **Novedades de vida:** cambios de trabajo, mudanzas, hijos… Claude las detecta en lo que contás y te las propone como excusa para escribir.
+- **Link para pedidos:** un link público para que cualquiera te pida una intro; el pedido cae en Conectar (Resumen → Link para que te pidan intros).
 - **Importar:** archivos vCard (.vcf) o CSV de Google Contacts, iCloud, Outlook o LinkedIn, y en Android la agenda del teléfono. Los posibles repetidos quedan destildados.
 - **Duplicados:** detecta contactos con el mismo nombre, teléfono o email y los une, con su historial completo.
-- **Backup:** descargá todos tus datos en JSON desde Resumen → Tus datos.
+- **Backups:** uno automático por semana (se guardan los últimos 8, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
+- **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Resumen → Seguridad).
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
 - **Calendario:** cada 30 minutos revisa las reuniones que terminaron y te pregunta cómo fueron.
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
@@ -78,6 +95,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
+   - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos).
+   - Opcional, Face ID detrás de otro dominio o proxy: `RP_ID` (el dominio, ej. `red.midominio.com`) y `APP_ORIGIN` (`https://red.midominio.com`). Por defecto se toman del pedido.
    - Opcional: `APP_TZ`, tu zona horaria (por defecto `America/Argentina/Buenos_Aires`). Define cuándo llega el resumen y cómo se leen las horas del calendario.
 5. **Settings → Networking → Generate Domain**.
 6. Abrilo en el celular, entrá y usá *Agregar a pantalla de inicio*. En iPhone, las notificaciones solo funcionan con la app instalada así. Después, en Resumen → Notificaciones, tocá **Activar**.
@@ -97,4 +116,4 @@ npm install
 DATABASE_URL=postgres://... APP_PASSWORD=algo ANTHROPIC_API_KEY=... npm start
 ```
 
-Tests (sin base de datos): `npm test`.
+Tests (sin base de datos): `npm test`. También corren solos en GitHub en cada cambio.

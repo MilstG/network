@@ -85,7 +85,7 @@ h2{font-family:'Space Grotesk',sans-serif;font-size:18px;margin:0 0 8px}
 .list-check{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:4px 10px}
 .rub-row{display:grid;grid-template-columns:1fr 1fr 36px;gap:6px;margin-bottom:6px}
 .clickable{cursor:pointer}
-.nav{position:fixed;left:0;right:0;bottom:0;height:calc(68px + var(--safe-b));padding:0 max(0px,calc(50% - 280px)) var(--safe-b);background:var(--nav);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(4,1fr);z-index:10}
+.nav{position:fixed;left:0;right:0;bottom:0;height:calc(68px + var(--safe-b));padding:0 max(0px,calc(50% - 280px)) var(--safe-b);background:var(--nav);border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);z-index:10}
 .nav button{background:none;border:none;color:var(--mut);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
 .nav button.on{color:var(--tx)}
 .fab{position:fixed;right:max(16px,calc(50% - 264px));bottom:calc(84px + var(--safe-b));width:56px;height:56px;border-radius:28px;background:var(--tx);color:var(--on-tx);border:none;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px var(--shadow);z-index:11}
@@ -167,3 +167,18 @@ input[type=range],input[type=checkbox]{accent-color:var(--teal)}
 @media (prefers-reduced-motion: reduce){.flow,.glow,.pop,.ping{animation:none!important}}
 /* App instalada en iPhone: franja del color de fondo detrás de la hora y la batería al hacer scroll */
 body::before{content:'';position:fixed;top:0;left:0;right:0;height:var(--safe-t);background:var(--bg);z-index:12;pointer-events:none}
+
+/* --- Hoy, pendientes, atajos --- */
+.capture{margin:12px 0 4px}
+.cap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:72px;margin:0;color:var(--tx);font-size:13px;font-family:inherit;text-align:center}
+.cap span{font-weight:500}
+.check-btn{width:24px;height:24px;border-radius:12px;border:2px solid var(--line2);background:transparent;flex:none;margin-top:1px;padding:0;position:relative}
+.check-btn::after{content:'';position:absolute;inset:-10px}
+.check-btn:hover{border-color:var(--green)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:2px 5px}
+details{border-top:1px solid var(--line);padding-top:8px}
+details summary{list-style:none;padding:4px 0}
+details summary::-webkit-details-marker{display:none}
+details summary::before{content:'▸ ';color:var(--mut)}
+details[open] summary::before{content:'▾ '}
+.nav button{font-size:10.5px}

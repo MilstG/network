@@ -4,7 +4,7 @@
 
 // ---------------- estado ----------------
 const S = {
-  data: { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], aiMatch: null, digest: null, settings: {} },
+  data: { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], tasks: [], aiMatch: null, digest: null, settings: {} },
   ai: false,
   mapFilter: null, mapMode: null, timeIdx: null,
   connFilter: 'todas',
@@ -43,7 +43,7 @@ const IDB = (() => {
   const tx = (mode, fn) => db().then((d) => new Promise((res, rej) => { const t = d.transaction('kv', mode); const q = fn(t.objectStore('kv')); t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); }));
   return { get: (k) => tx('readonly', (st) => st.get(k)).catch(() => null), set: (k, v) => tx('readwrite', (st) => st.put(v, k)).catch(() => {}), del: (k) => tx('readwrite', (st) => st.delete(k)).catch(() => {}) };
 })();
-const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|settings|relations\/bulk)(\/|$)/;
+const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|settings|relations\/bulk)(\/|$)/;
 let tmpSeq = LS.get('red.tmpseq', -1);
 const nextTmp = () => { tmpSeq -= 1; LS.set('red.tmpseq', tmpSeq); return tmpSeq; };
 const queue = () => LS.get('red.queue', []);
@@ -113,7 +113,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // Los caches derivados (ver invalidate) sólo se limpian cuando cambia S.data: al recargar y tras cada
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
-async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
+async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; S.data.tasks = S.data.tasks || []; invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
 async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -215,8 +215,9 @@ function suggestions() {
   if (_sugs) return _sugs;
   const cs = S.data.contacts; const out = []; const seen = new Set();
   (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id)) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (x.score || 5), ai: true }); });
-  for (let x = 0; x < cs.length; x++) for (let y = x + 1; y < cs.length; y++) {
-    const a = cs[x], b = cs[y]; const k = pairKey(a.id, b.id);
+  // Solo se evalúan los pares que comparten alguna palabra entre ofrece/busca/le interesa (con 1.000 contactos son miles, no 500.000)
+  for (const [ia, ib] of K.candidatePairs(cs.map((c) => ({ id: c.id, ...T(c) })))) {
+    const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
     const p = pairInfo(a, b); if (p.score < 1.2 || !p.reason || p.reason.startsWith('Vienen')) continue;
     out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10 });
@@ -250,6 +251,11 @@ const I = {
   expand: sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 18),
   play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>',
   pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
+  edit: sv('<path d="M4 20h4L20 8l-4-4L4 16z"/>', 16),
+  camera: sv('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', 20),
+  check: sv('<path d="M5 12l5 5L20 7"/>', 20),
+  download: sv('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', 16),
+  today: sv('<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>'),
   copy: sv('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/>', 16),
   spark: sv('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>', 16),
 };
@@ -257,13 +263,13 @@ const av = (c, cls = '') => `<div class="av ${cls}" style="background:${colorOf(
 const aiBadge = '<span class="tag ai-tag">IA</span>';
 
 // ---------------- router ----------------
-function route() { return (location.hash.replace(/^#\/?/, '') || 'red').split('/'); }
+function route() { return (location.hash.replace(/^#\/?/, '') || 'hoy').split('/'); }
 function go(h) { if (location.hash === '#/' + h) render(); else location.hash = '#/' + h; }
 window.addEventListener('hashchange', render);
 
 function shell(content, tab) {
   if (tab === 'form') return `<div class="wrap">${content}</div>`;
-  const tabs = [['red', 'Red', I.red], ['dinamicas', 'Dinámicas', I.din], ['conectar', 'Conectar', I.con], ['ideas', 'Ideas', I.idea]];
+  const tabs = [['hoy', 'Hoy', I.today], ['red', 'Red', I.red], ['dinamicas', 'Dinámicas', I.din], ['conectar', 'Conectar', I.con], ['ideas', 'Ideas', I.idea]];
   return `<div class="wrap has-nav">${content}</div>
   <button class="fab" data-act="fab" aria-label="Agregar" title="Agregar (N)">${I.plus}</button>
   <nav class="nav" aria-label="Secciones">${tabs.map(([k, l, ic]) => `<button class="${tab === k ? 'on' : ''}" data-go="${k}"${tab === k ? ' aria-current="page"' : ''}>${ic}${l}</button>`).join('')}</nav>`;
@@ -273,13 +279,15 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 function render() {
   const [p, id] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
-  const views = { red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id) };
+  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
+  if (!same && !$sheet.classList.contains('hidden')) closeSheet(); // al cambiar de pantalla no queda un panel abierto encima
   S.dirty = false; refreshTC();
-  $app.innerHTML = (views[p] || vRed)();
+  $app.innerHTML = (views[p] || vHoy)();
   window.scrollTo(0, same ? y : 0);
-  if (p === 'red' || !views[p]) afterRed(); else stopPlay();
+  if (p === 'red') afterRed(); else stopPlay();
+  if (p === 'resumen' && !S.admin && S.authed && !S.offline) loadAdmin().then(() => { if (route()[0] === 'resumen') render(); }).catch(() => {});
 }
 
 // ---------------- RED ----------------
@@ -803,7 +811,7 @@ function vDin() {
   b += `<div class="section">Tu rol de superconector</div><div class="grid3">
     <div class="card"><div class="big">${rubroStats().length}</div><div class="tiny muted">Grupos que tocás</div></div>
     <div class="card"><div class="big">${done.length}</div><div class="tiny muted">Intros hechas</div></div>
-    <div class="card"><div class="big" style="color:var(--green)">${done.length ? Math.round(100 * fruit / done.length) : 0}%</div><div class="tiny muted">Dieron fruto</div></div></div>`;
+    <div class="card"><div class="big" style="color:var(--green)">${done.length ? Math.round(100 * fruit / done.length) : 0}%</div><div class="tiny muted">Dieron fruto</div></div></div>` + valueSummary();
   if (done.length) {
     const byType = ['puntual', 'negocio', 'afinidad'].map((t) => { const x = done.filter((i) => i.type === t); return [t, x.length, x.filter((i) => i.status === 'dio_fruto').length]; }).filter((x) => x[1]);
     const byRub = new Map(); done.forEach((i) => new Set([...rubrosOf(C(i.a)), ...rubrosOf(C(i.b))].map((r) => r.name.trim())).forEach((r) => { const v = byRub.get(r) || [0, 0]; v[0]++; if (i.status === 'dio_fruto') v[1]++; byRub.set(r, v); }));
@@ -833,6 +841,8 @@ function vCon() {
   <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="mesa">Mesa óptima</button><button class="btn" data-go="llegar">Llegar a alguien</button></div>`;
   const fu = followups();
   if (fu.length) b += `<div class="section">¿Cómo salieron? · ${fu.length}</div>` + fu.slice(0, 5).map((i) => `<div class="card col"><div class="small"><b>${esc(cname(i.a))} × ${esc(cname(i.b))}</b> <span class="tiny muted">· presentados hace ${daysSince(i.date)} días</span></div><div class="row"><button class="btn sm grow" style="color:var(--green)" data-act="introst" data-id="${i.id}" data-v="dio_fruto">Dio fruto</button><button class="btn sm grow" data-act="introst" data-id="${i.id}" data-v="no_funciono">No funcionó</button><button class="btn sm" data-act="snooze" data-id="${i.id}">Todavía no</button></div></div>`).join('');
+  const curso = S.data.intros.filter((i) => i.status === 'consultando' && C(i.a) && C(i.b));
+  if (curso.length) b += `<div class="section">Intros en curso · ${curso.length}</div>` + curso.map((i) => `<div class="card row"><div class="grow small"><b>${esc(cname(i.a))} × ${esc(cname(i.b))}</b><div class="tiny muted">${esc(introWaiting(i) || 'Esperando respuestas')}</div></div><button class="btn sm" data-act="intro" data-a="${i.a}" data-b="${i.b}" data-t="${esc(i.type || 'negocio')}" data-why="${esc(i.reason || '')}">Seguir</button></div>`).join('');
   b += `<div class="chips">${[['todas', 'Todas'], ['puntual', 'Puntual'], ['afinidad', 'Afinidad'], ['negocio', 'Negocio']].map(([k, l]) => `<button class="chip ${f === k ? 'on' : ''}" data-act="connf" data-v="${k}">${l}</button>`).join('')}</div>`;
   if (f === 'todas' || f === 'puntual') {
     const open = S.data.requests.filter((r) => r.status !== 'resuelto');
@@ -847,19 +857,19 @@ function vCon() {
       : `<div class="empty">Cargá "ofrece", "busca" y "le interesa" en las fichas${S.ai ? ', o tocá "Pensar con IA"' : ''} para que aparezcan sugerencias.</div>`;
   }
   b += askBox('Ej: ¿a quién presento con Paula para lo del local?');
-  const log = S.data.intros.filter((i) => !['descartada', 'propuesta'].includes(i.status)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const log = S.data.intros.filter((i) => !['descartada', 'propuesta', 'consultando'].includes(i.status)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const fruit = log.filter((i) => i.status === 'dio_fruto').length;
   b += `<div class="section">Intros hechas · ${log.length} · ${fruit} dieron fruto</div>`;
-  b += log.length ? log.slice(0, 20).map((i) => `<div class="card col"><div class="small"><b>${esc(cname(i.a))} × ${esc(cname(i.b))}</b><div class="tiny muted">${esc(i.type)} · ${fmtDate(i.date)}${i.reason ? ' · ' + esc(i.reason) : ''}</div></div><div class="chips" style="padding:0">${[['hecha', 'Hecha'], ['dio_fruto', 'Dio fruto'], ['no_funciono', 'No funcionó']].map(([k, l]) => `<button class="chip ${i.status === k ? 'on' : ''}" data-act="introst" data-id="${i.id}" data-v="${k}">${l}</button>`).join('')}</div></div>`).join('') : `<div class="empty">Todavía no registraste intros.</div>`;
+  b += log.length ? log.slice(0, 20).map((i) => `<div class="card col"><div class="small"><b>${esc(cname(i.a))} × ${esc(cname(i.b))}</b><div class="tiny muted">${esc(i.type)} · ${fmtDate(i.date)}${i.reason ? ' · ' + esc(i.reason) : ''}${i.value?.kind ? ` · <span style="color:var(--green)">${esc((VALUE_KINDS.find((v) => v[0] === i.value.kind) || ['', i.value.kind])[1])}${i.value.amount ? ' USD ' + Math.round(i.value.amount).toLocaleString('es-AR') : ''}</span>` : ''}</div></div><div class="chips" style="padding:0">${[['hecha', 'Hecha'], ['dio_fruto', 'Dio fruto'], ['no_funciono', 'No funcionó']].map(([k, l]) => `<button class="chip ${i.status === k ? 'on' : ''}" data-act="introst" data-id="${i.id}" data-v="${k}">${l}</button>`).join('')}</div></div>`).join('') : `<div class="empty">Todavía no registraste intros.</div>`;
   return shell(b, 'conectar');
 }
 // Intros hechas hace 2+ semanas sin resultado (y sin "todavía no" reciente)
 const followups = () => S.data.intros.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 14 && (!i.followupSnooze || daysSince(i.followupSnooze) >= 14) && C(i.a) && C(i.b)).sort((a, b) => a.date.localeCompare(b.date));
 function requestCard(r) {
   const m = whoSolves(r.need, r.fromId); const ai = S.solve[r.id];
-  const who = r.fromId ? esc(cname(r.fromId)) : 'Vos';
+  const who = r.fromId ? esc(cname(r.fromId)) : r.fromName ? `${esc(r.fromName)}${r.fromContact ? ` <span class="tiny muted">· ${esc(r.fromContact)}</span>` : ''}` : 'Vos';
   const row = (c, viaC, why, tag) => `<div class="row small" style="color:var(--tx2)">${av(c, 'sm')}<span class="grow clickable" data-go="contacto/${c.id}">${esc(c.name)} · ${viaC ? `<span style="color:var(--amber)">vía ${esc(viaC.name)}</span>` : (c.closeness || 0) >= 3 ? '<span style="color:var(--green)">directo</span>' : '<span class="muted">poco vínculo</span>'}${why ? `<br><span class="tiny muted">${esc(why)}</span>` : ''}</span>${tag || ''}${r.fromId ? `<button class="btn sm" data-act="intro" data-a="${r.fromId}" data-b="${c.id}" data-t="puntual" data-req="${r.id}" data-why="${esc(r.need)}">Presentar</button>` : ''}</div>`;
-  let h = `<div class="card col"><div class="row" style="justify-content:space-between"><div style="font-size:14px"><b>${who}</b> · ${esc(r.need)}</div><span class="tag" style="background:var(--tt-bg);color:var(--tt)">Puntual</span></div>`;
+  let h = `<div class="card col"><div class="row" style="justify-content:space-between"><div style="font-size:14px"><b>${who}</b> · ${esc(r.need)}</div><span class="tag" style="background:var(--tt-bg);color:var(--tt)">${r.source === 'link' ? 'Por tu link' : 'Puntual'}</span></div>${!r.fromId && r.fromName ? `<button class="btn sm" data-act="reqcontact" data-id="${r.id}">Agregar a ${esc(firstName(r.fromName))} como contacto</button>` : ''}`;
   if (ai) h += (ai.candidates || []).map((x) => C(x.id) && row(C(x.id), x.via && C(x.via), x.why, aiBadge)).filter(Boolean).join('') + (ai.missing ? `<div class="small" style="color:var(--amber)">Falta: ${esc(ai.missing)}</div>` : '');
   else h += m.length ? m.map((x) => row(x.c, x.direct ? null : x.via, '')).join('') : `<div class="small muted">Nadie tiene esto cargado en "ofrece".${S.ai ? ' Probá con IA.' : ''}</div>`;
   return h + `<div class="row">${S.ai && !ai ? `<button class="btn sm" data-act="solve" data-id="${r.id}">${I.spark} Buscar con IA</button>` : ''}<button class="btn sm" data-act="reqdone" data-id="${r.id}">Resuelto</button><button class="btn sm danger" data-act="reqdel" data-id="${r.id}">Borrar</button></div></div>`;
@@ -1021,6 +1031,10 @@ function vContact(id) {
   ${brought.length ? `<div class="section">Te presentó a ${brought.length}</div><div class="tags">${brought.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('')}</div>` : ''}
   <div class="sec-row"><div class="section">Favores</div><button class="btn sm" data-act="addfavor" data-id="${c.id}">+ Favor</button></div>
   ${fb.list.length || fb.introsGiven ? `<div class="col" style="gap:6px">${fb.list.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map((f) => `<div class="row small"><span class="tag" style="${f.dir === 'di' ? 'background:var(--tg-bg);color:var(--tg)' : 'background:var(--ta-bg);color:var(--ta)'}">${f.dir === 'di' ? 'Le diste' : 'Te dio'}</span><span class="grow">${esc(f.desc)}</span><span class="tiny muted">${fmtDate(f.date)}</span><button class="icon-btn" style="width:32px;height:32px" data-act="delfavor" data-id="${f.id}" aria-label="Borrar favor">${I.x}</button></div>`).join('')}${fb.introsGiven ? `<div class="tiny muted">+ ${fb.introsGiven} intro${fb.introsGiven > 1 ? 's' : ''} que le hiciste</div>` : ''}</div>` : '<div class="small muted">Sin favores registrados.</div>'}
+  <div class="sec-row"><div class="section">Pendientes</div><button class="btn sm" data-act="newtask" data-id="${c.id}">+ Pendiente</button></div>
+  ${S.data.tasks.filter((t) => t.contactId === c.id && !t.done).map((t) => taskRow(t, { snooze: false })).join('') || '<div class="small muted">Nada pendiente con ' + esc(firstName(c.name)) + '.</div>'}
+  <div class="sec-row"><div class="section">Novedades</div><button class="btn sm" data-act="newevent" data-id="${c.id}">+ Novedad</button></div>
+  ${(c.events || []).length ? `<div class="timeline">${c.events.slice().reverse().slice(0, 8).map((e) => `<div><div class="small">${esc(e.text)}</div><div class="tiny muted">${e.date ? fmtDate(e.date) : fmtDate(e.at || '')}</div></div>`).join('')}</div>` : '<div class="small muted">Cambios de trabajo, mudanzas, hijos: buenas excusas para escribir.</div>'}
   <div class="section">Historial</div>
   ${hist.length ? `<div class="timeline">${hist.slice(0, 15).map((i) => `<div><div class="small">${esc(i.summary || 'Contacto')}</div><div class="tiny muted">${fmtDate(i.date)}${i.pending ? ' · pendiente: ' + esc(i.pending) : ''}${(i.contactIds || []).length > 1 ? ' · con ' + esc(i.contactIds.filter((x) => x !== c.id).map(cname).join(', ')) : ''}</div></div>`).join('')}</div>` : '<div class="small muted">Sin encuentros registrados.</div>'}
   <div class="col" style="margin-top:20px"><button class="btn primary full" data-act="quicklog" data-id="${c.id}">Registrar contacto hoy</button><button class="btn full" data-go="encuentro/${c.id}">Registrar encuentro con detalle</button><button class="btn full" data-act="reachme" data-id="${c.id}">Cómo llego mejor a ${esc(firstName(c.name))}</button></div>`;
@@ -1087,7 +1101,7 @@ function vEncuentro(preId) {
   if (S.ai) {
     b += `<div class="card col"><div class="small muted">Contá qué pasó como si fuera un audio, o pegá un chat de WhatsApp: con quién estuviste, de qué hablaron, qué quedó pendiente, qué necesita cada uno.</div>
     <textarea id="voice" placeholder="Ej: Almorcé con Esteban y Paula. Esteban busca un pediatra para su hija. Paula tiene un local libre en Núñez…">${esc(S.voiceText || '')}</textarea>
-    <div class="row"><button class="btn mic" id="micbtn" data-act="mic">${I.mic}<span>Dictar</span></button><button class="btn primary grow" data-act="parse">Procesar con Claude</button></div></div>`;
+    <div class="row"><button class="btn mic" id="micbtn" data-act="mic">${I.mic}<span>Dictar</span></button><label class="btn" style="margin:0" aria-label="Sacar o elegir una foto">${I.camera}<input type="file" accept="image/*" class="hidden photo-in"></label><button class="btn primary grow" data-act="parse">Procesar con Claude</button></div><div class="tiny muted">También podés sacarle una foto a una tarjeta personal o a una nota.</div></div>`;
     if (p) b += parsedPreview(p);
   }
   b += `<div class="section">${S.ai ? 'O cargalo a mano' : 'Cargalo a mano'}</div>
@@ -1095,7 +1109,8 @@ function vEncuentro(preId) {
   <label for="e-filter">Con quién</label><input id="e-filter" placeholder="Filtrar…"><div class="list-check" id="e-list">${S.data.contacts.slice().sort((a, b) => (pre.has(b.id) - pre.has(a.id)) || a.name.localeCompare(b.name)).map((c) => `<label class="check" data-name="${esc(norm(c.name))}"><input type="checkbox" value="${c.id}" ${pre.has(c.id) ? 'checked' : ''}>${esc(c.name)}</label>`).join('') || '<div class="small muted" style="padding:8px 0">Primero cargá contactos.</div>'}</div>
   <label class="check"><input type="checkbox" id="e-know" checked>Si había varios: se conocen entre sí</label>
   <label for="e-sum">De qué hablaron</label><textarea id="e-sum">${esc(pf.title || '')}</textarea>
-  <label for="e-pend">Qué quedó pendiente</label><input id="e-pend">
+  <label for="e-pend">Qué quedó pendiente</label><input id="e-pend" placeholder="Mandarle el contacto del contador">
+  <label for="e-pdue">Para cuándo <span class="tiny">(si ponés fecha, queda como pendiente con aviso)</span></label><input id="e-pdue" type="date">
   <button class="btn primary full" style="margin-top:14px" type="submit">Guardar encuentro</button></form>`;
   setTimeout(() => { const f = document.getElementById('e-filter'); if (f) f.addEventListener('input', () => { const t = norm(f.value); document.querySelectorAll('#e-list .check').forEach((l) => l.classList.toggle('hidden', !!t && !l.dataset.name.includes(t))); }); });
   return shell(b, 'form');
@@ -1113,6 +1128,8 @@ function parsedPreview(p) {
   ${sec('Datos nuevos', ups, (u, i) => `<label class="check"><input type="checkbox" class="p-up" value="${i}" checked><span>${esc(cname(u.id))}<span class="tiny muted">${u.canHelp ? ' · ofrece ' + esc(u.canHelp) : ''}${u.seeks ? ' · busca ' + esc(u.seeks) : ''}${u.interests ? ' · le interesa ' + esc(u.interests) : ''}</span></span></label>`)}
   ${sec('Pedidos', p.requests || [], (r, i) => `<label class="check"><input type="checkbox" class="p-req" value="${i}" checked><span>${esc(r.fromId && C(r.fromId) ? cname(r.fromId) : r.fromNewName || 'Vos')}: ${esc(r.need)}</span></label>`)}
   ${sec('Favores', favs, (f, i) => `<label class="check"><input type="checkbox" class="p-fav" value="${i}" checked><span>${f.dir === 'di' ? 'Le diste a' : 'Te dio'} ${esc(cname(f.contactId))}: ${esc(f.desc)}</span></label>`)}
+  ${sec('Pendientes (con aviso)', p.tasks || [], (t, i) => `<label class="check"><input type="checkbox" class="p-task" value="${i}" checked><span>${esc(t.title)}<span class="tiny muted"> · ${esc(t.due ? dueLabel(t.due) : 'sin fecha')}${t.contactId && C(t.contactId) ? ' · ' + esc(cname(t.contactId)) : t.newName ? ' · ' + esc(t.newName) : ''}</span></span></label>`)}
+  ${sec('Novedades', p.lifeEvents || [], (x, i) => `<label class="check"><input type="checkbox" class="p-ev" value="${i}" checked><span>${esc(x.contactId && C(x.contactId) ? cname(x.contactId) : x.newName || '¿?')}: ${esc(x.event)}</span></label>`)}
   ${sec('Ideas', p.ideas || [], (x, i) => `<label class="check"><input type="checkbox" class="p-idea" value="${i}" checked><span>${esc(x.title)}<span class="tiny muted"> · falta: ${esc((x.needs || []).join(', '))}</span></span></label>`)}
   <label class="check"><input type="checkbox" id="p-know" ${p.togetherKnow ? 'checked' : ''}>Se conocen entre sí</label>
   <div class="row"><button class="btn grow" data-act="parsecancel">Descartar</button><button class="btn primary grow" data-act="parsesave">Guardar todo</button></div></div>`;
@@ -1191,6 +1208,7 @@ function vResumen() {
   b += `<div class="section">Tus datos</div><div class="card col"><button class="btn" data-go="importar">Importar contactos (vCard, CSV${'contacts' in navigator ? ', agenda' : ''})</button><button class="btn" data-go="duplicados">Revisar duplicados${dupes ? ` · ${dupes}` : ''}</button><a class="btn" href="/api/export" download>Descargar backup (JSON)</a><div class="tiny muted">El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.</div></div>`;
   { const opts = [2, 3, 4].map((n) => [n, S.data.contacts.filter((c) => isBridge(c, n)).length]);
     b += `<div class="section">Mapa</div><div class="card col"><div class="small">Quién cuenta como <b>puente</b>: alguien que conoce gente de…</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Mínimo de grupos para ser puente">${opts.map(([n, k]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${bridgeMin() === n ? 'on' : ''}" data-act="bridgemin" data-v="${n}" aria-pressed="${bridgeMin() === n}">${n}+ grupos<br><span style="font-weight:400">${k} persona${k === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted">Cambia el número de "Puentes", el filtro Puentes y el anillo que marca a los puentes en el mapa.</div></div>`; }
+  b += adminCards();
   b += `<div class="section">Apariencia</div><div class="segtoggle" style="grid-template-columns:1fr 1fr 1fr">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button class="${theme() === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>`;
   b += installCard();
   b += `<div class="section">Cuenta</div><button class="btn full" data-act="logout">Cerrar sesión</button>`;
@@ -1199,7 +1217,8 @@ function vResumen() {
 
 function renderLogin() {
   S.authed = false;
-  $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Entrar</h1><p class="sub">Tu red de contactos para conectar gente.</p><form id="flogin"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password" autofocus><button class="btn primary full" style="margin-top:12px">Entrar</button></form></div>`;
+  $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Entrar</h1><p class="sub">Tu red de contactos para conectar gente.</p><form id="flogin"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password webauthn" autofocus><button class="btn primary full" style="margin-top:12px">Entrar</button></form><div id="pkbox"></div></div>`;
+  if (passkeysOk()) fetch('/api/passkey/available').then((r) => r.json()).then((j) => { const box = document.getElementById('pkbox'); if (box && j.count) box.innerHTML = `<button class="btn full" style="margin-top:10px" data-act="pklogin">Entrar con Face ID</button>`; }).catch(() => {});
 }
 
 // ---------------- sheets ----------------
@@ -1221,6 +1240,8 @@ document.addEventListener('input', (e) => { if (e.target.closest('#fc')) S.dirty
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = `Importar ${n} contacto${n === 1 ? '' : 's'}`; bt.disabled = !n; return; }
   if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast('No pude leer el archivo')); return; }
+  if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
+  if (e.target.id === 'restore-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; f.text().then((t) => doRestore(JSON.parse(t), 'del archivo')).catch((err) => toast(err instanceof SyntaxError ? 'Ese archivo no es un backup válido' : err.message)); return; }
   if (e.target.id === 'so') { S.searchO = e.target.value; drawResults(); }
   if (e.target.classList.contains('m-t')) { const m = K.METHODS[e.target.value]; const inp = e.target.parentNode.querySelector('.m-v'); inp.placeholder = m.ph; inp.type = m.input === 'email' ? 'email' : 'text'; inp.inputMode = m.input === 'tel' ? 'tel' : m.input === 'email' ? 'email' : m.input === 'url' ? 'url' : 'text'; S.dirty = true; }
 });
@@ -1229,7 +1250,7 @@ $sheet.addEventListener('click', (e) => { if (e.target === $sheet) closeSheet();
 const contactOptions = (sel, excl) => S.data.contacts.filter((c) => c.id !== excl).sort((a, b) => a.name.localeCompare(b.name)).map((c) => `<option value="${c.id}" ${+sel === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 function sheetFab() {
-  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
 }
 function sheetReq() {
   openSheet(`<h2>Nuevo pedido</h2><form id="freq"><label for="r-from">¿Quién lo necesita?</label><select id="r-from"><option value="">Vos</option>${contactOptions()}</select>
@@ -1255,14 +1276,17 @@ function sheetFavor(id) {
 }
 function sheetIntro(d) {
   const a = C(+d.a), b = C(+d.b); if (!a || !b) return;
-  const why = d.why ? ` (${String(d.why).replace(/\.$/, '')})` : '';
+  S.introCtx = { a: a.id, b: b.id, t: d.t || 'negocio', why: d.why || '', req: d.req || '' };
+  const i = introFor(a.id, b.id); const why = d.why ? ` (${String(d.why).replace(/\.$/, '')})` : '';
   const msg = (x, y) => `Hola ${firstName(x.name)}! Te quiero presentar a ${y.name}${why}. Creo que les puede servir conocerse. ¿Te parece si los conecto?`;
-  openSheet(`<h2>${esc(a.name)} × ${esc(b.name)}</h2><p class="sub">Doble opt-in: primero preguntale a cada uno si quiere.</p>
-  <label for="ia-a">Para ${esc(firstName(a.name))}</label><textarea id="ia-a" style="min-height:70px">${esc(msg(a, b))}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="${a.id}" data-src="ia-a">Enviar por WhatsApp</button>
-  <label for="ia-b">Para ${esc(firstName(b.name))}</label><textarea id="ia-b" style="min-height:70px">${esc(msg(b, a))}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="${b.id}" data-src="ia-b">Enviar por WhatsApp</button>
+  const both = i && i.aOk && i.bOk; const no = i && (i.aOk === false || i.bOk === false);
+  openSheet(`<h2>${esc(a.name)} × ${esc(b.name)}</h2><p class="sub">Doble opt-in: primero preguntale a cada uno si quiere. La app te recuerda si alguno no contesta.</p>
+  ${introStepper(i, a, b)}
+  <label for="ia-a">Para ${esc(firstName(a.name))}</label><textarea id="ia-a" style="min-height:70px">${esc(msg(a, b))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${a.id}" data-src="ia-a" data-mark="a">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="a">Ya le pregunté</button></div>
+  <label for="ia-b">Para ${esc(firstName(b.name))}</label><textarea id="ia-b" style="min-height:70px">${esc(msg(b, a))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${b.id}" data-src="ia-b" data-mark="b">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="b">Ya le pregunté</button></div>
   <label for="ia-g">Para el grupo (cuando los dos digan que sí)</label><textarea id="ia-g" style="min-height:60px">${esc(`${firstName(a.name)}, te presento a ${b.name}. ${firstName(b.name)}, ${a.name}.${why ? ' Los conecto' + why + '.' : ''} ¡Los dejo charlar!`)}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="" data-src="ia-g">Copiar / compartir</button>
   <div class="col" style="margin-top:14px">${S.ai ? `<button class="btn full" data-act="introai" data-a="${a.id}" data-b="${b.id}" data-why="${esc(d.why || '')}">${I.spark} Redactar con Claude</button>` : ''}
-  <button class="btn primary full" data-act="introsave" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || 'negocio')}" data-why="${esc(d.why || '')}" data-req="${esc(d.req || '')}">Marcar intro como hecha</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  <button class="btn ${both ? 'primary' : ''} full" data-act="introsave" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || 'negocio')}" data-why="${esc(d.why || '')}" data-req="${esc(d.req || '')}">${both ? 'Los presenté' : 'Ya los presenté'}</button>${no ? `<button class="btn danger full" data-act="introarchive">Alguno no quiso: archivar</button>` : ''}<button class="btn full" data-act="close">Cerrar</button></div>`);
 }
 
 // Excusa para retomar contacto: plantilla al instante, Claude la mejora si está disponible
@@ -1272,6 +1296,8 @@ function reconnectTemplate(c) {
   const bd = K.upcomingBirthdays([c], today(), 7)[0];
   const helper = c.seeks ? whoSolves(c.seeks, c.id)[0] : null;
   if (bd) return [bd.inDays === 0 ? 'Hoy es su cumpleaños.' : `Cumple en ${bd.inDays} días.`, bd.inDays === 0 ? `¡Feliz cumple, ${fn}! Que sea un gran año. ¿Cuándo nos vemos para festejar?` : `Hola ${fn}! Se viene tu cumple, ¿cómo andás? Tenemos que vernos.`];
+  const ev = (c.events || []).filter((e) => e.at && daysSince(e.at) <= 45).slice(-1)[0];
+  if (ev) return [`Novedad: ${ev.text}.`, `Hola ${fn}! Me enteré: ${ev.text.charAt(0).toLowerCase() + ev.text.slice(1)}. ¡Qué bueno! Contame cómo va, me encantaría ponernos al día.`];
   if (helper) return [`Busca ${c.seeks} y ${helper.c.name} lo puede ayudar.`, `Hola ${fn}! Me acordé de vos: ¿seguís buscando ${c.seeks}? Conozco a ${helper.c.name}, que te puede servir. Si querés los conecto.`];
   if (last?.pending) return ['Quedó algo pendiente la última vez.', `Hola ${fn}! ¿Cómo quedó lo de ${last.pending}? Me quedé pensando. ¿Un café esta semana?`];
   if (c.seeks) return [`Busca ${c.seeks}.`, `Hola ${fn}! ¿Cómo va lo de ${c.seeks}? Contame si te puedo dar una mano con algo.`];
@@ -1285,6 +1311,187 @@ function sheetReconnect(id) {
   <div class="col" style="margin-top:10px">${S.ai ? `<button class="btn full" data-act="rcai" data-id="${id}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn amber full" data-act="wa" data-c="${id}" data-src="rc-msg">Enviar por WhatsApp</button>
   <button class="btn full" data-act="rcdone" data-id="${id}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+}
+
+// ---------------- pendientes (lo que quedaste en hacer) ----------------
+const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+const nextWeekday = (d, wd) => { const x = new Date(d + 'T12:00:00Z'); const diff = (wd - x.getUTCDay() + 7) % 7 || 7; return addDays(d, diff); };
+const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+// días desde hoy hasta una fecha (negativo si ya pasó); daysSince() no sirve acá porque no baja de 0
+const daysUntil = (d) => Math.round((new Date(d + 'T12:00:00Z') - new Date(today() + 'T12:00:00Z')) / 864e5);
+function dueLabel(due) {
+  if (!due) return 'sin fecha'; const n = daysUntil(due);
+  if (n < 0) return `venció hace ${-n} día${n === -1 ? '' : 's'}`; if (n === 0) return 'hoy'; if (n === 1) return 'mañana';
+  if (n < 7) return DIAS[new Date(due + 'T12:00:00Z').getUTCDay()]; return fmtDate(due);
+}
+const openTasks = () => S.data.tasks.filter((t) => !t.done).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+function taskRow(t, opts = {}) {
+  const c = t.contactId && C(t.contactId); const late = t.due && t.due < today();
+  return `<div class="card row task" style="align-items:flex-start"><button class="check-btn" data-act="taskdone" data-id="${t.id}" aria-label="Marcar hecho: ${esc(t.title)}"></button><div class="grow"><div class="small" style="line-height:1.4">${esc(t.title)}</div><div class="tiny" style="color:${late ? 'var(--red)' : 'var(--mut)'}">${esc(dueLabel(t.due))}${c ? ` · <span class="clickable" data-go="contacto/${c.id}" style="color:var(--teal)">${esc(c.name)}</span>` : ''}</div></div>${opts.snooze !== false ? `<button class="btn sm" data-act="tasksnooze" data-id="${t.id}" aria-label="Posponer">Mañana</button>` : ''}<button class="icon-btn" style="width:36px;height:36px" data-act="taskedit" data-id="${t.id}" aria-label="Editar pendiente">${I.edit}</button></div>`;
+}
+function sheetTask(t = {}) {
+  const d0 = today(); const quick = [['Hoy', d0], ['Mañana', addDays(d0, 1)], ['Viernes', nextWeekday(d0, 5)], ['En una semana', addDays(d0, 7)], ['Sin fecha', '']];
+  openSheet(`<h2>${t.id ? 'Editar pendiente' : 'Nuevo pendiente'}</h2><form id="ftask" data-id="${t.id || ''}"><label for="t-title">Qué tenés que hacer</label><input id="t-title" required value="${esc(t.title || '')}" placeholder="Mandarle a Paula el contacto del contador">
+  <label for="t-who">Con quién (opcional)</label><select id="t-who"><option value="">—</option>${contactOptions(t.contactId)}</select>
+  <label for="t-due">Cuándo</label><div class="chips" style="flex-wrap:wrap;padding-bottom:6px">${quick.map(([l, v]) => `<button type="button" class="chip ${(t.due || '') === v ? 'on' : ''}" data-act="taskdue" data-v="${v}">${l}</button>`).join('')}</div><input id="t-due" type="date" value="${esc(t.due || '')}">
+  <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="taskdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+
+// ---------------- HOY ----------------
+// Lo que conviene hacer hoy, en orden: pendientes, cumpleaños, intros esperando respuesta, novedades, gente que se enfría, una intro.
+const hoyKey = () => 'red.hoy.' + today();
+const hoyHidden = () => new Set(LS.get(hoyKey(), []));
+function hoyItems() {
+  const out = []; const hide = hoyHidden(); const d0 = today();
+  openTasks().filter((t) => t.due && t.due <= d0).forEach((t) => out.push({ k: 't' + t.id, kind: 'task', t }));
+  K.upcomingBirthdays(S.data.contacts, d0, 0).forEach((x) => out.push({ k: 'b' + x.c.id, kind: 'bday', c: x.c, age: x.age }));
+  S.data.intros.filter((i) => i.status === 'consultando' && C(i.a) && C(i.b)).forEach((i) => { const wait = introWaiting(i); if (wait) out.push({ k: 'i' + i.id, kind: 'intro', i, wait }); });
+  followups().slice(0, 2).forEach((i) => out.push({ k: 'f' + i.id, kind: 'followup', i }));
+  S.data.contacts.forEach((c) => (c.events || []).forEach((e, n) => { if (!e.ack && e.at && daysSince(e.at) <= 21) out.push({ k: `e${c.id}.${n}`, kind: 'event', c, e, n }); }));
+  S.data.contacts.filter((c) => (c.closeness || 2) >= 3 && (temperature(c) ?? 0) >= 1.2).sort((a, b) => (temperature(b) || 0) * (b.closeness || 2) - (temperature(a) || 0) * (a.closeness || 2)).slice(0, 2).forEach((c) => out.push({ k: 'c' + c.id, kind: 'cold', c }));
+  const sug = suggestions()[0]; if (sug) out.push({ k: 's' + pairKey(sug.a, sug.b), kind: 'sug', s: sug });
+  return out.filter((x) => !hide.has(x.k));
+}
+function hoyCard(x) {
+  const hideBtn = `<button class="icon-btn" style="width:36px;height:36px" data-act="hoyhide" data-k="${esc(x.k)}" aria-label="Ocultar por hoy">${I.x}</button>`;
+  const card = (dot, body, actions) => `<div class="card col" style="gap:8px"><div class="row" style="align-items:flex-start"><span class="dot" style="background:${dot};margin-top:6px"></span><div class="grow small" style="line-height:1.45">${body}</div>${hideBtn}</div>${actions ? `<div class="row" style="flex-wrap:wrap">${actions}</div>` : ''}</div>`;
+  if (x.kind === 'task') return taskRow(x.t);
+  if (x.kind === 'bday') return card('var(--pink)', `<b>Hoy cumple ${esc(x.c.name)}</b>${x.age ? ` · ${x.age} años` : ''}`, `<button class="btn sm amber" data-act="reconnect" data-id="${x.c.id}">Saludarlo</button>`);
+  if (x.kind === 'intro') return card('var(--amber)', `<b>${esc(cname(x.i.a))} × ${esc(cname(x.i.b))}</b><br><span class="muted">${esc(x.wait)}</span>`, `<button class="btn sm" data-act="intro" data-a="${x.i.a}" data-b="${x.i.b}" data-t="${esc(x.i.type || 'negocio')}" data-why="${esc(x.i.reason || '')}">Seguir la intro</button>`);
+  if (x.kind === 'followup') return card('var(--green)', `<b>¿Cómo salió la intro de ${esc(cname(x.i.a))} y ${esc(cname(x.i.b))}?</b><br><span class="muted">Los presentaste hace ${daysSince(x.i.date)} días.</span>`, `<button class="btn sm" style="color:var(--green)" data-act="introst" data-id="${x.i.id}" data-v="dio_fruto">Dio fruto</button><button class="btn sm" data-act="introst" data-id="${x.i.id}" data-v="no_funciono">No funcionó</button><button class="btn sm" data-act="snooze" data-id="${x.i.id}">Todavía no</button>`);
+  if (x.kind === 'event') return card('var(--violet)', `<b>${esc(x.c.name)}</b>: ${esc(x.e.text)}${x.e.date ? ` <span class="muted">· ${fmtDate(x.e.date)}</span>` : ''}`, `<button class="btn sm amber" data-act="reconnect" data-id="${x.c.id}">Escribirle</button><button class="btn sm" data-act="eventack" data-id="${x.c.id}" data-n="${x.n}">Listo</button>`);
+  if (x.kind === 'cold') { const lc = lastContact(x.c.id); return card('var(--frost)', `<b>${esc(x.c.name)}</b> se enfría<br><span class="muted">${lc ? `hace ${daysSince(lc)} días` : 'sin registro'} · ${esc(CLOSE[(x.c.closeness || 2) - 1].toLowerCase())}</span>`, `<button class="btn sm amber" data-act="reconnect" data-id="${x.c.id}">Escribirle</button>`); }
+  if (x.kind === 'sug') return card('var(--amber)', `<b>Presentá a ${esc(cname(x.s.a))} y ${esc(cname(x.s.b))}</b><br><span class="muted">${esc(x.s.reason)}</span>`, `<button class="btn sm amber" data-act="intro" data-a="${x.s.a}" data-b="${x.s.b}" data-t="${x.s.type}" data-why="${esc(x.s.reason)}">Presentar</button>`);
+  return '';
+}
+function vHoy() {
+  const d = new Date(); const items = hoyItems(); const inbox = S.data.inboxs.length; const soon = openTasks().filter((t) => t.due > today() && t.due <= addDays(today(), 7)); const undated = openTasks().filter((t) => !t.due);
+  let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>Hoy</h1></div>
+    <div class="row" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.bell}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
+  if (!S.data.contacts.length) return shell(b + `<div class="empty" style="margin-top:12px">Cuando cargues gente, acá vas a ver lo que conviene hacer cada día. <button class="btn sm" style="margin-top:10px" data-go="red">Empezar</button></div>`, 'hoy');
+  b += `<div class="grid3 capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span></button><label class="card clickable cap">${I.camera}<span>Foto</span><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span></button></div>`;
+  if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
+  b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>`;
+  b += items.length ? items.map(hoyCard).join('') : `<div class="empty">Todo al día. Buen momento para <span class="clickable" style="color:var(--teal)" data-go="conectar">hacer una intro</span>.</div>`;
+  if (soon.length) b += `<div class="section">Esta semana · ${soon.length}</div>` + soon.map((t) => taskRow(t, { snooze: false })).join('');
+  if (undated.length) b += `<div class="section">Sin fecha · ${undated.length}</div>` + undated.slice(0, 10).map((t) => taskRow(t, { snooze: false })).join('');
+  return shell(b, 'hoy');
+}
+
+// ---------------- intros con doble opt-in, paso a paso ----------------
+// estados: consultando (con aAsked/aOk/bAsked/bOk) → hecha → dio_fruto / no_funciono; o descartada si alguno dijo que no
+function introWaiting(i) {
+  const ref = i.askedAt || i.date; if (!ref || daysSince(ref) < 2) return '';
+  if (i.aAsked && i.aOk == null) return `${firstName(cname(i.a))} no contestó todavía (hace ${daysSince(ref)} días)`;
+  if (i.bAsked && i.bOk == null) return `${firstName(cname(i.b))} no contestó todavía (hace ${daysSince(ref)} días)`;
+  if (i.aOk && i.bOk) return 'Los dos dijeron que sí: falta presentarlos';
+  if (!i.aAsked || !i.bAsked) return `Falta preguntarle a ${firstName(cname(!i.aAsked ? i.a : i.b))}`;
+  return '';
+}
+const introFor = (a, b) => S.data.intros.find((i) => pairKey(i.a, i.b) === pairKey(a, b) && i.status === 'consultando');
+function introStepper(i, a, b) {
+  const st = (asked, ok, who) => ok === true ? `<span style="color:var(--green)">${esc(firstName(who.name))} dijo que sí</span>` : ok === false ? `<span style="color:var(--red)">${esc(firstName(who.name))} dijo que no</span>` : asked ? `<span style="color:var(--amber)">Esperando a ${esc(firstName(who.name))}</span>` : `<span class="muted">Falta preguntarle a ${esc(firstName(who.name))}</span>`;
+  const btns = (side, ok) => `<div class="row" style="gap:6px"><button class="btn sm ${ok === true ? 'primary' : ''}" data-act="introok" data-side="${side}" data-v="1">Dijo que sí</button><button class="btn sm ${ok === false ? 'danger' : ''}" data-act="introok" data-side="${side}" data-v="0">Dijo que no</button></div>`;
+  return `<div class="card col steps-intro" style="gap:8px"><div class="tiny muted">Estado</div><div class="small">1 · ${st(i?.aAsked, i?.aOk, a)}</div>${i?.aAsked ? btns('a', i.aOk) : ''}<div class="small">2 · ${st(i?.bAsked, i?.bOk, b)}</div>${i?.bAsked ? btns('b', i.bOk) : ''}<div class="small">3 · ${i?.aOk && i?.bOk ? '<b>Listo para presentarlos</b>' : '<span class="muted">Presentarlos cuando los dos digan que sí</span>'}</div></div>`;
+}
+const VALUE_KINDS = [['negocio', 'Negocio'], ['cliente', 'Cliente'], ['trabajo', 'Trabajo'], ['socio', 'Socio'], ['inversion', 'Inversión'], ['proveedor', 'Proveedor'], ['amistad', 'Amistad'], ['otro', 'Otro']];
+function sheetValue(i) {
+  const v = i.value || {};
+  openSheet(`<h2>¿Qué generó?</h2><p class="sub">${esc(cname(i.a))} × ${esc(cname(i.b))}. Así ves el impacto real de tus intros.</p><form id="fvalue" data-id="${i.id}"><div class="chips" style="flex-wrap:wrap" role="group" aria-label="Tipo de resultado">${VALUE_KINDS.map(([k, l]) => `<button type="button" class="chip ${v.kind === k ? 'on' : ''}" data-act="valkind" data-v="${k}">${l}</button>`).join('')}</div>
+  <label for="v-amount">Monto aproximado en USD (opcional)</label><input id="v-amount" type="number" inputmode="decimal" min="0" step="any" value="${esc(v.amount ?? '')}" placeholder="0">
+  <label for="v-note">Nota (opcional)</label><input id="v-note" value="${esc(v.note || '')}" placeholder="Cerraron la obra del local">
+  <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Ahora no</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+function valueSummary() {
+  const won = S.data.intros.filter((i) => i.status === 'dio_fruto'); if (!won.length) return '';
+  const by = new Map(); let total = 0; won.forEach((i) => { const k = i.value?.kind || 'sin dato'; by.set(k, (by.get(k) || 0) + 1); total += +i.value?.amount || 0; });
+  const label = (k) => (VALUE_KINDS.find((x) => x[0] === k) || [k, k === 'sin dato' ? 'Sin detalle' : k])[1];
+  return `<div class="card"><div class="tiny muted" style="margin-bottom:8px">Valor que generaron tus intros</div>${total ? `<div class="big" style="color:var(--green)">USD ${Math.round(total).toLocaleString('es-AR')}</div>` : ''}<div class="tags" style="margin-top:6px">${[...by.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="tag">${esc(label(k))} · ${n}</span>`).join('')}</div></div>`;
+}
+
+// ---------------- novedades de vida ----------------
+function sheetEvent(id) {
+  openSheet(`<h2>Novedad de ${esc(firstName(cname(id)))}</h2><form id="fevent" data-id="${id}"><label for="ev-t">Qué pasó</label><input id="ev-t" required placeholder="Cambió de trabajo, se mudó, tuvo un hijo…"><label for="ev-d">Cuándo</label><input id="ev-d" type="date" value="${today()}">
+  <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+
+// ---------------- foto: tarjeta personal, nota o captura ----------------
+async function photoToDataUrl(file) {
+  const img = await createImageBitmap(file).catch(() => null);
+  if (!img) { if (file.size > 4e6) throw new Error('La foto es muy grande'); return await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height)); const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height); return cv.toDataURL('image/jpeg', 0.85);
+}
+async function processPhoto(file) {
+  if (!file) return;
+  if (!S.ai) { toast('Para leer fotos hace falta la IA activada'); return; }
+  toast('Leyendo la foto…');
+  try {
+    const image = await photoToDataUrl(file);
+    S.parsed = await api('POST', '/api/ai/parse-image', { image }); S.prefill = S.prefill || {}; S.voiceText = S.voiceText || '';
+    if (route()[0] !== 'encuentro') go('encuentro'); else render();
+    setTimeout(() => document.getElementById('pv')?.scrollIntoView());
+  } catch (e) { toast(e.message || 'No pude leer la foto'); }
+}
+
+// ---------------- Face ID (passkeys) ----------------
+const b64uToBuf = (s) => { const b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(s).length + 3) % 4)); return Uint8Array.from(b, (c) => c.charCodeAt(0)).buffer; };
+const bufToB64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const passkeysOk = () => !!(window.PublicKeyCredential && navigator.credentials?.create);
+function credToJSON(cred) {
+  const r = cred.response; const out = { id: cred.id, rawId: bufToB64u(cred.rawId), type: cred.type, clientExtensionResults: cred.getClientExtensionResults ? cred.getClientExtensionResults() : {}, authenticatorAttachment: cred.authenticatorAttachment || undefined, response: { clientDataJSON: bufToB64u(r.clientDataJSON) } };
+  if (r.attestationObject) { out.response.attestationObject = bufToB64u(r.attestationObject); out.response.transports = r.getTransports ? r.getTransports() : []; }
+  if (r.authenticatorData) { out.response.authenticatorData = bufToB64u(r.authenticatorData); out.response.signature = bufToB64u(r.signature); out.response.userHandle = r.userHandle ? bufToB64u(r.userHandle) : undefined; }
+  return out;
+}
+async function registerPasskey() {
+  const { options: o, challengeId } = await api('POST', '/api/passkey/register/options');
+  const publicKey = { ...o, challenge: b64uToBuf(o.challenge), user: { ...o.user, id: b64uToBuf(o.user.id) }, excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })) };
+  const cred = await navigator.credentials.create({ publicKey });
+  const name = /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android' : /Mac/.test(navigator.userAgent) ? 'Mac' : 'Este dispositivo';
+  await api('POST', '/api/passkey/register/verify', { challengeId, response: credToJSON(cred), name });
+}
+async function loginPasskey() {
+  const r = await fetch('/api/passkey/login/options', { method: 'POST' }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'No se pudo');
+  const o = j.options; const publicKey = { ...o, challenge: b64uToBuf(o.challenge), allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: b64uToBuf(c.id) })) };
+  const cred = await navigator.credentials.get({ publicKey });
+  const v = await fetch('/api/passkey/login/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ challengeId: j.challengeId, response: credToJSON(cred) }) });
+  const vj = await v.json().catch(() => ({})); if (!v.ok) throw new Error(vj.error || 'No se pudo entrar');
+}
+
+// ---------------- ajustes que viven en el servidor (tokens, passkeys, backups) ----------------
+async function loadAdmin() {
+  const [tokens, keys, backups] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] }))]);
+  S.admin = { tokens, keys, backups: backups.list || [], email: backups.email };
+}
+function adminCards() {
+  const A = S.admin; const st = S.data.settings || {}; const origin = location.origin;
+  if (!A) return `<div class="section">Atajos, seguridad y backups</div><div class="empty"><span class="spin"></span></div>`;
+  let b = '';
+  // Hoy
+  b += `<div class="section">Hoy</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="dailypush" ${st.dailyPush !== false ? 'checked' : ''}><span>Aviso a la mañana con lo que hay para hacer<br><span class="tiny muted">Pendientes que vencen, cumpleaños e intros esperando respuesta. Necesita las notificaciones activadas.</span></span></label></div>`;
+  // Atajos
+  b += `<div class="section">Atajos: Siri y mail</div><div class="card col"><div class="small" style="line-height:1.45">Anotá cosas en Red sin abrir la app: "Oye Siri, anotá en Red…" o reenviando un mail. Todo cae en la bandeja para procesarlo.</div>`;
+  if (S.newToken) b += `<div class="card col" style="background:var(--bg);border-color:var(--amber)"><div class="tiny" style="color:var(--amber)">Copiá este token ahora: no se vuelve a mostrar</div><div class="row"><code class="grow small" style="word-break:break-all">${esc(S.newToken)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="copy" data-v="${esc(S.newToken)}" aria-label="Copiar token">${I.copy}</button></div></div>`;
+  b += A.tokens.length ? A.tokens.map((t) => `<div class="row small"><span class="grow">${esc(t.name)} <span class="tiny muted">…${esc(t.hint || '')} · ${t.lastUsed ? 'usado ' + fmtDate(t.lastUsed.slice(0, 10)) : 'sin usar'}</span></span><button class="btn sm danger" data-act="tokdel" data-id="${t.id}">Revocar</button></div>`).join('') : '';
+  b += `<div class="row"><button class="btn sm" data-act="toknew" data-v="Siri">+ Token para Siri</button><button class="btn sm" data-act="toknew" data-v="Mail">+ Token para mail</button></div>
+  <details><summary class="small b" style="cursor:pointer">Cómo armar el atajo de Siri (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>Abrí la app <b>Atajos</b> → <b>+</b> → nombre: <i>Anotá en Red</i>.</li><li>Agregá <b>Dictar texto</b>.</li><li>Agregá <b>Obtener contenido de URL</b>: URL <code>${esc(origin)}/api/hook/capture</code>, método <b>POST</b>, encabezado <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = <i>Texto dictado</i>.</li><li>Listo: "Oye Siri, anotá en Red". También lo podés poner en el botón de Acción del iPhone.</li></ol></details>
+  <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details></div>`;
+  // Link de pedidos
+  const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : '';
+  b += `<div class="section">Link para que te pidan intros</div><div class="card col"><div class="small" style="line-height:1.45">Pasale este link a quien quieras: completa qué necesita y el pedido te cae en Conectar.</div>${rl && rl.enabled ? `<div class="row"><code class="grow small" style="word-break:break-all">${esc(link)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(link)}" aria-label="Compartir link">${I.copy}</button></div><div class="row"><button class="btn sm" data-act="reqlink" data-v="new">Generar otro (el anterior deja de andar)</button><button class="btn sm danger" data-act="reqlink" data-v="off">Desactivar</button></div>` : `<button class="btn" data-act="reqlink" data-v="${rl ? 'on' : 'new'}">${rl ? 'Activar el link' : 'Crear mi link'}</button>`}</div>`;
+  // Seguridad
+  b += `<div class="section">Seguridad</div><div class="card col"><div class="small">Entrar con Face ID o huella en vez de la contraseña.</div>${A.keys.map((k) => `<div class="row small"><span class="grow">${esc(k.name)} <span class="tiny muted">· ${k.lastUsed ? 'usado ' + fmtDate(k.lastUsed.slice(0, 10)) : 'creado ' + fmtDate(String(k.createdAt).slice(0, 10))}</span></span><button class="btn sm danger" data-act="pkdel" data-id="${k.id}">Quitar</button></div>`).join('')}${passkeysOk() ? `<button class="btn" data-act="pkadd">${A.keys.length ? 'Agregar este dispositivo' : 'Activar Face ID en este dispositivo'}</button>` : '<div class="tiny muted">Este navegador no soporta passkeys.</div>'}</div>`;
+  // Backups
+  b += `<div class="section">Backups</div><div class="card col"><div class="small" style="line-height:1.45">Se hace uno automático por semana y se guardan los últimos 8${A.email ? ', y te llega por mail' : ''}. Antes de restaurar se guarda una copia de lo actual.</div>
+  ${A.backups.map((x) => `<div class="row small"><span class="grow">${fmtDate(String(x.at).slice(0, 10))} · ${esc(x.reason)} <span class="tiny muted">· ${x.counts?.contacts ?? 0} contactos</span></span><a class="btn sm" href="/api/backups/${x.id}" download aria-label="Descargar backup">${I.download}</a><button class="btn sm" data-act="restore" data-id="${x.id}">Restaurar</button></div>`).join('') || '<div class="tiny muted">Todavía no hay backups guardados.</div>'}
+  <div class="row"><button class="btn sm" data-act="backupnow">Hacer un backup ahora</button><label class="btn sm" style="margin:0">Restaurar desde archivo<input type="file" accept="application/json,.json" id="restore-file" class="hidden"></label></div></div>`;
+  return b;
+}
+async function doRestore(payload, label) {
+  const ok = prompt(`Esto reemplaza TODOS tus datos por los del backup ${label}. Antes se guarda una copia de lo actual.\n\nEscribí RESTAURAR para seguir.`);
+  if (String(ok || '').trim().toUpperCase() !== 'RESTAURAR') return;
+  const r = await api('POST', '/api/restore', payload); await reload(); S.admin = null; toast(`Restaurado: ${r.counts?.contacts ?? 0} contactos`); render();
 }
 
 // ---------------- voz ----------------
@@ -1367,6 +1574,13 @@ document.addEventListener('click', async (e) => {
     }
     case 'theme': LS.set('red.theme', d.v); applyTheme(); return setTimeout(render, 30);
     case 'install': installEvt?.prompt(); installEvt?.userChoice.finally(() => { installEvt = null; render(); }); return;
+    case 'newtask': closeSheet(); return sheetTask(d.id ? { contactId: +d.id } : {});
+    case 'taskedit': return sheetTask(S.data.tasks.find((t) => t.id === +d.id) || {});
+    case 'taskdue': { const inp = document.getElementById('t-due'); inp.value = d.v; document.querySelectorAll('[data-act=taskdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
+    case 'newevent': return sheetEvent(+d.id);
+    case 'hoyhide': { const h = [...hoyHidden(), d.k]; LS.set(hoyKey(), h); return render(); }
+    case 'valkind': document.querySelectorAll('[data-act=valkind]').forEach((x) => x.classList.toggle('on', x === el && !x.classList.contains('on'))); return;
+    case 'sharelink': if (navigator.share) { navigator.share({ title: 'Pedime una intro', url: d.v }).catch(() => {}); } else { navigator.clipboard?.writeText(d.v).then(() => toast('Link copiado')); } return;
     case 'ideaclose': S.ideaFocus = null; return render();
     case 'searchf': S.searchF = d.v; document.querySelectorAll('[data-act=searchf]').forEach((b) => b.classList.toggle('on', b === el)); return drawResults();
     case 'newfromsearch': S.newName = S.searchQ; return go('editar/nuevo');
@@ -1406,6 +1620,7 @@ document.addEventListener('click', async (e) => {
     case 'inboxopen': return openInbox(S.data.inboxs.find((x) => x.id === +d.id));
     case 'wa': {
       const text = document.getElementById(d.src).value; const c = C(d.c);
+      if (d.mark && S.introCtx) { const x = S.introCtx; const i = introFor(x.a, x.b); const patch = { [d.mark + 'Asked']: true, askedAt: today() }; (i ? save('intro', { ...i, ...patch }).then((r) => Object.assign(i, r)) : save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', ...patch }).then((r) => S.data.intros.push(r))).then(() => setTimeout(() => sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }), 600)).catch((e) => toast(e.message)); }
       if (!d.c && navigator.share) { navigator.share({ text }).catch(() => {}); return; }
       if (!d.c) { navigator.clipboard?.writeText(text); toast('Copiado'); return; }
       window.open(c?.phone ? `https://wa.me/${c.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener'); return;
@@ -1423,7 +1638,9 @@ document.addEventListener('click', async (e) => {
       case 'inboxdel': { const it = S.data.inboxs.find((x) => x.id === +d.id); await del('inbox', +d.id); S.data.inboxs = S.data.inboxs.filter((x) => x.id !== +d.id); render(); toast('Quitado de la bandeja', { fn: async () => { S.data.inboxs.push(await save('inbox', strip(it))); render(); } }); break; }
       case 'dismiss': { const it = await save('intro', { a: +d.a, b: +d.b, type: d.t, date: today(), status: 'descartada' }); S.data.intros.push(it); render(); toast('Sugerencia descartada', { fn: async () => { await del('intro', it.id); S.data.intros = S.data.intros.filter((x) => x.id !== it.id); render(); } }); break; }
       case 'introsave': {
-        S.data.intros.push(await save('intro', { a: +d.a, b: +d.b, type: d.t, reason: d.why, date: today(), status: 'hecha' }));
+        const cur = introFor(+d.a, +d.b);
+        if (cur) Object.assign(cur, await save('intro', { ...cur, status: 'hecha', date: today(), reason: cur.reason || d.why }));
+        else S.data.intros.push(await save('intro', { a: +d.a, b: +d.b, type: d.t, reason: d.why, date: today(), status: 'hecha' }));
         await ensureRelation(+d.a, +d.b, 'intro');
         if (d.req) { const r = S.data.requests.find((x) => x.id === +d.req); if (r) Object.assign(r, await save('request', { ...r, status: 'resuelto', resolvedBy: +d.b })); }
         closeSheet(); toast('Intro registrada'); render(); break;
@@ -1431,7 +1648,15 @@ document.addEventListener('click', async (e) => {
       case 'snooze': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, followupSnooze: today() })); render(); toast('Te pregunto en dos semanas'); break; }
       case 'rcai': { const r = await api('POST', '/api/ai/reconnect', { contactId: +d.id }); if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; break; }
       case 'rcdone': { S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
-      case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v })); render(); break; }
+      case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
+      case 'introasked': case 'introok': {
+        const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
+        const patch = a === 'introasked' ? { [d.side + 'Asked']: true, askedAt: today() } : { [d.side + 'Ok']: d.v === '1', [d.side + 'Asked']: true };
+        if (i) Object.assign(i, await save('intro', { ...i, ...patch }));
+        else S.data.intros.push(await save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', askedAt: today(), ...patch }));
+        sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }); render(); break;
+      }
+      case 'introarchive': { const x = S.introCtx; const i = x && introFor(x.a, x.b); if (i) Object.assign(i, await save('intro', { ...i, status: 'descartada' })); closeSheet(); toast('Intro archivada'); render(); break; }
       case 'introai': { const r = await api('POST', '/api/ai/intro', { a: +d.a, b: +d.b, reason: d.why }); if (r.toA) document.getElementById('ia-a').value = r.toA; if (r.toB) document.getElementById('ia-b').value = r.toB; if (r.group) document.getElementById('ia-g').value = r.group; toast('Listo, revisalos'); break; }
       case 'ask': { const q = document.getElementById('ask').value.trim(); if (!q) return; S.askAnswer = (await api('POST', '/api/ai/ask', { question: q })).answer; render(); setTimeout(() => { const t = document.getElementById('ask'); if (t) { t.value = q; t.scrollIntoView({ block: 'center' }); } }); break; }
       case 'solve': { const r = S.data.requests.find((x) => x.id === +d.id); S.solve[r.id] = await api('POST', '/api/ai/solve', { need: r.need, fromId: r.fromId }); render(); break; }
@@ -1447,7 +1672,7 @@ document.addEventListener('click', async (e) => {
       case 'saveics': await api('PUT', '/api/settings', { icsUrl: document.getElementById('s-ics').value }); S.data.settings.icsUrl = document.getElementById('s-ics').value; toast('Guardado'); break;
       case 'calsync': { const r = await api('POST', '/api/calendar/sync'); await reload(); toast(r.added ? `${r.added} reuniones para registrar` : 'Nada nuevo'); render(); break; }
       case 'saveabout': await api('PUT', '/api/settings', { about: document.getElementById('s-about').value }); S.data.settings.about = document.getElementById('s-about').value; toast('Guardado'); break;
-      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], settings: {} }; invalidate(); renderLogin(); break;
+      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], tasks: [], settings: {} }; S.admin = null; S.newToken = null; invalidate(); history.replaceState(null, '', '#/hoy'); renderLogin(); break;
       case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; S.parsed = await api('POST', '/api/ai/parse', { text: t }); render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); break; }
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
@@ -1468,6 +1693,20 @@ document.addEventListener('click', async (e) => {
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
+      case 'taskdone': { const t = S.data.tasks.find((x) => x.id === +d.id); Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); render(); toast('Hecho', { fn: async () => { Object.assign(t, await save('task', { ...t, done: false, doneAt: null })); render(); } }); break; }
+      case 'tasksnooze': { const t = S.data.tasks.find((x) => x.id === +d.id); const was = t.due; Object.assign(t, await save('task', { ...t, due: addDays(today(), 1) })); render(); toast('Para mañana', { fn: async () => { Object.assign(t, await save('task', { ...t, due: was })); render(); } }); break; }
+      case 'taskdel': { const t = S.data.tasks.find((x) => x.id === +d.id); await del('task', t.id); S.data.tasks = S.data.tasks.filter((x) => x.id !== t.id); closeSheet(); render(); toast('Pendiente borrado', { fn: async () => { S.data.tasks.push(await save('task', strip(t))); render(); } }); break; }
+      case 'eventack': { const c = C(+d.id); const ev = (c.events || []).map((e, n) => (n === +d.n ? { ...e, ack: true } : e)); Object.assign(c, await save('contact', { ...c, events: ev })); render(); break; }
+      case 'reqcontact': { const r = S.data.requests.find((x) => x.id === +d.id); const v = r.fromContact || ''; const methods = v ? [{ type: /@/.test(v) ? 'email' : 'whatsapp', value: v }] : []; const c = await save('contact', { name: r.fromName, rubros: [], closeness: 1, methods, ...K.legacyFields(methods), metAt: today(), source: 'link' }); S.data.contacts.push(c); Object.assign(r, await save('request', { ...r, fromId: c.id, fromName: '' })); toast('Contacto agregado'); render(); break; }
+      case 'dailypush': await api('PUT', '/api/settings', { dailyPush: el.checked }); S.data.settings.dailyPush = el.checked; toast(el.checked ? 'Aviso diario activado' : 'Aviso diario apagado'); break;
+      case 'toknew': { const r = await api('POST', '/api/tokens', { name: d.v }); S.newToken = r.token; await loadAdmin(); render(); break; }
+      case 'tokdel': if (!confirm('¿Revocar este token? Los atajos que lo usen dejan de andar.')) return; await api('DELETE', '/api/tokens/' + d.id); S.newToken = null; await loadAdmin(); render(); break;
+      case 'reqlink': await api('PUT', '/api/settings', { requestLink: d.v === 'new' ? 'new' : d.v === 'on' }); await reload(); render(); break;
+      case 'pkadd': await registerPasskey(); await loadAdmin(); toast('Face ID activado en este dispositivo'); render(); break;
+      case 'pkdel': if (!confirm('¿Quitar este acceso?')) return; await api('DELETE', '/api/passkeys/' + d.id); await loadAdmin(); render(); break;
+      case 'pklogin': await loginPasskey(); await boot(); break;
+      case 'backupnow': { const r = await api('POST', '/api/backups'); await loadAdmin(); toast(r.mailed ? 'Backup guardado y enviado por mail' : 'Backup guardado'); render(); break; }
+      case 'restore': await doRestore({ backupId: +d.id }, 'del ' + (el.closest('.row')?.querySelector('.grow')?.textContent.split('·')[0].trim() || '')); break;
     }
   });
 });
@@ -1477,7 +1716,8 @@ async function saveParsed() {
   const ids = q('.p-ex'); const newMap = {};
   for (const i of q('.p-new')) {
     const n = p.newContacts[i];
-    const c = await save('contact', { name: n.name, rubros: (n.rubros || []).filter((r) => r.name), closeness: Math.min(5, Math.max(1, +n.closeness || 2)), canHelp: n.canHelp || '', seeks: n.seeks || '', interests: n.interests || '', introducedBy: n.introducedById && C(n.introducedById) ? +n.introducedById : null, metAt: p.date || today() });
+    const methods = [n.phone && { type: 'phone', value: n.phone }, n.email && { type: 'email', value: n.email }, n.web && { type: /linkedin/i.test(n.web) ? 'linkedin' : 'web', value: n.web }].filter(Boolean);
+    const c = await save('contact', { name: n.name, rubros: (n.rubros || []).filter((r) => r.name), closeness: Math.min(5, Math.max(1, +n.closeness || 2)), canHelp: n.canHelp || '', seeks: n.seeks || '', interests: n.interests || '', introducedBy: n.introducedById && C(n.introducedById) ? +n.introducedById : null, metAt: p.date || today(), methods, ...K.legacyFields(methods) });
     S.data.contacts.push(c); ids.push(c.id); newMap[norm(n.name)] = c.id;
   }
   const ups = (p.updates || []).filter((u) => C(u.id) && (u.canHelp || u.interests || u.seeks));
@@ -1488,8 +1728,11 @@ async function saveParsed() {
   const favs = (p.favors || []).filter((f) => C(f.contactId) && f.desc);
   for (const i of q('.p-fav')) { const f = favs[i]; S.data.favors.push(await save('favor', { contactId: +f.contactId, dir: f.dir === 'recibi' ? 'recibi' : 'di', desc: f.desc, date: p.date || today() })); }
   for (const i of q('.p-idea')) { const x = p.ideas[i]; S.data.ideas.push(await save('idea', { title: x.title, needs: (x.needs || []).map((l) => ({ label: l })), fromId: null })); }
+  const who = (id, name) => (id && C(id) ? +id : name ? newMap[norm(name)] || null : null);
+  for (const i of q('.p-task')) { const t = p.tasks[i]; if (t.title) S.data.tasks.push(await save('task', { title: t.title, contactId: who(t.contactId, t.newName), due: /^\d{4}-\d{2}-\d{2}$/.test(t.due || '') ? t.due : '', done: false, source: 'ia' })); }
+  for (const i of q('.p-ev')) { const x = p.lifeEvents[i]; const c = C(who(x.contactId, x.newName)); if (c && x.event) Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text: x.event, date: /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? x.date : '', at: today() }] })); }
   await consumePrefill();
-  S.parsed = null; S.voiceText = ''; toast('Guardado'); go('red');
+  S.parsed = null; S.voiceText = ''; toast('Guardado'); go('hoy');
 }
 
 document.addEventListener('submit', async (e) => {
@@ -1512,7 +1755,9 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fe') {
       const ids = [...document.querySelectorAll('#e-list input:checked')].map((x) => +x.value);
       if (!ids.length) { toast('Elegí al menos una persona'); return; }
-      S.data.interactions.push(await save('interaction', { date: document.getElementById('e-date').value || today(), contactIds: ids, summary: document.getElementById('e-sum').value.trim(), pending: document.getElementById('e-pend').value.trim() }));
+      const pend = document.getElementById('e-pend').value.trim(), pdue = document.getElementById('e-pdue').value;
+      S.data.interactions.push(await save('interaction', { date: document.getElementById('e-date').value || today(), contactIds: ids, summary: document.getElementById('e-sum').value.trim(), pending: pend }));
+      if (pend && pdue) S.data.tasks.push(await save('task', { title: pend, contactId: ids.length === 1 ? ids[0] : null, due: pdue, done: false, source: 'encuentro' }));
       if (document.getElementById('e-know').checked) await ensureRelations(allPairs(ids), 'encuentro');
       await consumePrefill(); S.voiceText = '';
       toast('Encuentro guardado'); go(ids.length === 1 ? 'contacto/' + ids[0] : 'red'); return;
@@ -1525,6 +1770,22 @@ document.addEventListener('submit', async (e) => {
       const r = await save('idea', { ...old, id: id || undefined, title: document.getElementById('i-t').value.trim(), needs, fromId: +document.getElementById('i-from').value || null, notes: document.getElementById('i-notes').value.trim() });
       if (id) Object.assign(old, r); else S.data.ideas.push(r);
       closeSheet(); go('ideas'); return;
+    }
+    if (f.id === 'ftask') {
+      const id = +f.dataset.id || null; const old = id ? S.data.tasks.find((t) => t.id === id) : {};
+      const r = await save('task', { ...old, id: id || undefined, title: document.getElementById('t-title').value.trim(), contactId: +document.getElementById('t-who').value || null, due: document.getElementById('t-due').value || '', done: old.done || false });
+      if (id) Object.assign(old, r); else S.data.tasks.push(r);
+      closeSheet(); toast(r.due ? `Pendiente para ${dueLabel(r.due)}` : 'Pendiente guardado'); render(); return;
+    }
+    if (f.id === 'fvalue') {
+      const i = S.data.intros.find((x) => x.id === +f.dataset.id); const kind = document.querySelector('[data-act=valkind].on')?.dataset.v || 'otro';
+      Object.assign(i, await save('intro', { ...i, value: { kind, amount: +document.getElementById('v-amount').value || null, note: document.getElementById('v-note').value.trim() } }));
+      closeSheet(); toast('Guardado'); render(); return;
+    }
+    if (f.id === 'fevent') {
+      const c = C(+f.dataset.id); const text = document.getElementById('ev-t').value.trim(); if (!text) return;
+      Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text, date: document.getElementById('ev-d').value || '', at: today() }] }));
+      closeSheet(); render(); return;
     }
     if (f.id === 'frel') { await ensureRelation(+f.dataset.id, +document.getElementById('rel-b').value, 'manual'); closeSheet(); render(); return; }
     if (f.id === 'ffav') { const dir = document.querySelector('#fav-dir button.on')?.dataset.v || 'di'; S.data.favors.push(await save('favor', { contactId: +f.dataset.id, dir, desc: document.getElementById('fav-d').value.trim(), date: document.getElementById('fav-date').value || today() })); closeSheet(); render(); return; }

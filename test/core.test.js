@@ -146,3 +146,22 @@ test('bubbleRing reparte burbujas alrededor y las achica si no entran', () => {
 test('cumulative cuenta contactos acumulados por mes', () => {
   assert.deepEqual(K.cumulative(['2025-01-10', '2025-03-01', '2025-03-20'], ['2025-01', '2025-02', '2025-03']), [1, 1, 3]);
 });
+
+test('candidatePairs: solo pares que comparten algo, sin repetir', () => {
+  const S = (...x) => new Set(x);
+  const items = [
+    { id: 1, o: S('inver'), s: S(), i: S('padel') },
+    { id: 2, o: S(), s: S('inver'), i: S() },
+    { id: 3, o: S(), s: S(), i: S('padel') },
+    { id: 4, o: S('cocin'), s: S(), i: S() },
+  ];
+  assert.deepEqual(K.candidatePairs(items).map((p) => p.join('-')).sort(), ['1-2', '1-3']);
+});
+
+test('candidatePairs escala: 2.000 contactos sin comparar todos contra todos', () => {
+  const S = (...x) => new Set(x); const items = [];
+  for (let i = 0; i < 2000; i++) items.push({ id: i + 1, o: S('t' + (i % 50)), s: S('t' + ((i + 7) % 50)), i: S() });
+  const t0 = Date.now(); const pairs = K.candidatePairs(items);
+  assert.ok(pairs.length < 2000 * 1999 / 2 / 10);
+  assert.ok(Date.now() - t0 < 2000);
+});

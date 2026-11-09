@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Pedir una intro</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--on:#0F1115;--ok:#7DD87D;--err:#F47C7C}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--on:#FFFFFF;--ok:#2E9A44;--err:#D64545}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(32px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 6px}
+p{color:var(--mut);line-height:1.5;margin:0 0 20px;font-size:15px}
+label{display:block;font-size:13px;color:var(--mut);margin:14px 0 6px}
+input,textarea{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+textarea{min-height:110px;resize:vertical}
+input:focus-visible,textarea:focus-visible{outline:2px solid #4FB3BF;outline-offset:1px}
+button{margin-top:20px;width:100%;height:48px;border:none;border-radius:10px;background:var(--tx);color:var(--on);font:inherit;font-weight:600;font-size:15px;cursor:pointer}
+button:disabled{opacity:.6}
+.trap{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+#msg{margin-top:14px;font-size:14px;min-height:20px}
+.done{text-align:center;padding-top:40px}
+</style>
+</head>
+<body>
+<main>
+  <form id="f" novalidate>
+    <h1>Pedime una intro</h1>
+    <p>Contame qué necesitás o a quién querés llegar. Me llega directo y veo quién de mi red te puede ayudar.</p>
+    <label for="name">Tu nombre</label><input id="name" name="name" required autocomplete="name">
+    <label for="contact">Cómo te contacto (WhatsApp o mail)</label><input id="contact" name="contact" autocomplete="email">
+    <label for="need">Qué necesitás</label><textarea id="need" name="need" required placeholder="Ej: busco un contador que sepa de cripto, o un local en Palermo"></textarea>
+    <label for="target">¿A alguien en particular? (opcional)</label><input id="target" name="target" placeholder="Una persona, empresa o tipo de perfil">
+    <div class="trap" aria-hidden="true"><label for="website">No completar</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+    <button type="submit">Enviar</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </form>
+</main>
+<script>
+(function () {
+  var f = document.getElementById('f'), msg = document.getElementById('msg');
+  var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  f.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var data = {}; ['name', 'contact', 'need', 'target', 'website'].forEach(function (k) { data[k] = document.getElementById(k).value.trim(); });
+    if (!data.name || !data.need) { msg.style.color = 'var(--err)'; msg.textContent = 'Completá tu nombre y qué necesitás.'; return; }
+    var b = f.querySelector('button'); b.disabled = true; msg.textContent = '';
+    fetch('/api/public/request/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); })
+      .then(function () { f.innerHTML = '<div class="done"><h1>¡Listo!</h1><p>Me llegó tu pedido. Te escribo cuando tenga a alguien para presentarte.</p></div>'; })
+      .catch(function (err) { msg.style.color = 'var(--err)'; msg.textContent = err.message; b.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
