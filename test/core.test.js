@@ -1,0 +1,104 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const K = require('../public/core.js');
+
+test('tokens: normaliza acentos, descarta palabras cortas y comunes', () => {
+  const t = K.tokens('Busca un pediatra en Núñez para su hija');
+  assert.ok(t.has('pedia')); assert.ok(t.has('nunez')); assert.ok(!t.has('busca')); assert.ok(!t.has('para'));
+  assert.deepEqual(K.overlap(K.tokens('inversión inmobiliaria'), K.tokens('inversiones')), ['inver']);
+});
+
+test('methodsOf: compatible con contactos viejos (phone/email)', () => {
+  assert.deepEqual(K.methodsOf({ phone: '11 5555', email: 'a@b.c' }), [{ type: 'phone', value: '11 5555' }, { type: 'email', value: 'a@b.c' }]);
+  const ms = [{ type: 'instagram', value: '@pau' }, { type: 'whatsapp', value: '+54 9 11 1234-5678' }, { type: 'email', value: 'X@Y.com' }, { type: 'web', value: '  ' }];
+  assert.equal(K.methodsOf({ methods: ms }).length, 3);
+  assert.deepEqual(K.legacyFields(ms), { phone: '+54 9 11 1234-5678', email: 'X@Y.com' });
+  assert.deepEqual(K.emailsOf({ methods: ms }), ['x@y.com']);
+});
+
+test('methodHref arma links de cada red', () => {
+  assert.equal(K.methodHref({ type: 'whatsapp', value: '+54 9 11 1234-5678' }), 'https://wa.me/5491112345678');
+  assert.equal(K.methodHref({ type: 'phone', value: '+54 (11) 1234' }), 'tel:+54111234');
+  assert.equal(K.methodHref({ type: 'instagram', value: '@pau.rios' }), 'https://instagram.com/pau.rios');
+  assert.equal(K.methodHref({ type: 'linkedin', value: 'linkedin.com/in/pau' }), 'https://linkedin.com/in/pau');
+  assert.equal(K.methodHref({ type: 'linkedin', value: 'pau' }), 'https://www.linkedin.com/in/pau');
+  assert.equal(K.methodHref({ type: 'web', value: 'sitio.com' }), 'https://sitio.com');
+  assert.equal(K.methodHref({ type: 'other', value: 'algo' }), null);
+});
+
+test('mergeMethods no repite el mismo teléfono escrito distinto', () => {
+  const m = K.mergeMethods([{ type: 'phone', value: '+54 9 11 5555-1111' }], [{ type: 'phone', value: '11 5555 1111' }, { type: 'email', value: 'a@b.c' }]);
+  assert.equal(m.length, 2);
+});
+
+test('parseBirthday acepta formatos comunes y rechaza inválidos', () => {
+  assert.equal(K.parseBirthday('12/4'), '--04-12');
+  assert.equal(K.parseBirthday('12/04/85'), '1985-04-12');
+  assert.equal(K.parseBirthday('1990-1-2'), '1990-01-02');
+  assert.equal(K.parseBirthday('19900102'), '1990-01-02');
+  assert.equal(K.parseBirthday('--0412'), '--04-12');
+  assert.equal(K.parseBirthday(''), '');
+  assert.equal(K.parseBirthday('31/13'), null);
+  assert.equal(K.parseBirthday('mañana'), null);
+  assert.equal(K.fmtBirthday('1985-04-12'), '12/4/1985');
+  assert.equal(K.fmtBirthday('--04-12'), '12/4');
+});
+
+test('upcomingBirthdays: cruza fin de año y calcula edad', () => {
+  const cs = [{ id: 1, birthday: '--11-20' }, { id: 2, birthday: '1980-11-09' }, { id: 3, birthday: '--01-02' }, { id: 4 }];
+  assert.deepEqual(K.upcomingBirthdays(cs, '2026-11-09', 14).map((x) => [x.c.id, x.inDays, x.age]), [[2, 0, 46], [1, 11, null]]);
+  assert.deepEqual(K.upcomingBirthdays(cs, '2026-12-25', 14).map((x) => [x.c.id, x.inDays]), [[3, 8]]);
+});
+
+test('parseVcf: nombre, teléfonos, emails, redes, empresa, cumpleaños', () => {
+  const v = 'BEGIN:VCARD\r\nVERSION:3.0\r\nN:Pérez;Juan;;;\r\nFN:Juan Pérez\r\nTEL;TYPE=CELL:+5491155551111\r\nTEL;TYPE=WORK:4444-5555\r\nEMAIL;TYPE=INTERNET:juan@x.com\r\nORG:Bodega Sur;Ventas\r\nTITLE:Enólogo\r\nBDAY:1985-04-12\r\nitem1.URL:https://www.linkedin.com/in/juan\r\nNOTE:Lo conocí\\, en Mendoza\r\nEND:VCARD\r\nBEGIN:VCARD\r\nN:;Ana;;;\r\nEMAIL:ana@y.com\r\nEND:VCARD';
+  const [j, a] = K.parseVcf(v);
+  assert.equal(j.name, 'Juan Pérez');
+  assert.deepEqual(j.methods.map((m) => m.type), ['phone', 'phone', 'email', 'linkedin']);
+  assert.equal(j.methods[1].label, 'trabajo');
+  assert.deepEqual(j.rubros, [{ name: 'Bodega Sur', role: 'Enólogo' }]);
+  assert.equal(j.birthday, '1985-04-12');
+  assert.equal(j.notes, 'Lo conocí, en Mendoza');
+  assert.equal(a.name, 'Ana');
+});
+
+test('parseCsv: Google Contacts, Outlook y CSV con punto y coma', () => {
+  const g = K.parseCsv('First Name,Middle Name,Last Name,Birthday,E-mail 1 - Label,E-mail 1 - Value,Phone 1 - Label,Phone 1 - Value,Organization Name,Organization Title\nAna,,Torres,1985-04-12,* Home,ana@x.com,Mobile,+54 9 11 1234 5678 ::: 4444 5555,Acme,CTO\n');
+  assert.equal(g[0].name, 'Ana Torres');
+  assert.deepEqual(g[0].methods.map((m) => m.value), ['+54 9 11 1234 5678', '4444 5555', 'ana@x.com']);
+  assert.deepEqual(g[0].rubros, [{ name: 'Acme', role: 'CTO' }]);
+  const o = K.parseCsv('"First Name","Last Name","E-mail Address","Mobile Phone","Company","Job Title"\n"Diego","Paz","d@p.com","11 2222 3333","Paz SA","Dueño"\n');
+  assert.equal(o[0].name, 'Diego Paz'); assert.equal(o[0].methods.length, 2);
+  const s = K.parseCsv('nombre;telefono\n"Paz; Diego";11 2222 3333\n\n');
+  assert.equal(s.length, 1); assert.equal(s[0].name, 'Paz; Diego');
+});
+
+test('findDuplicates: por nombre, teléfono o email', () => {
+  const cs = [
+    { id: 1, name: 'Paula Ríos', methods: [{ type: 'phone', value: '+54 9 11 5555 1111' }] },
+    { id: 2, name: 'paula rios' },
+    { id: 3, name: 'P. Ríos', phone: '11 5555-1111' },
+    { id: 4, name: 'Otro', email: 'o@x.com' },
+    { id: 5, name: 'Otra', methods: [{ type: 'email', value: 'O@X.com' }] },
+  ];
+  const pairs = K.findDuplicates(cs).map(([a, b, w]) => [[a.id, b.id].sort().join('-'), w]);
+  assert.deepEqual(pairs.sort(), [['1-2', 'mismo nombre'], ['1-3', 'mismo teléfono'], ['4-5', 'mismo email']]);
+  // contra contactos nuevos (importación)
+  assert.equal(K.findDuplicates(cs, [{ name: 'Paula Rios' }])[0][1].id, 1);
+});
+
+test('betweenness: el puente entre dos grupos tiene el valor más alto', () => {
+  const adj = new Map([[1, new Set([2, 3])], [2, new Set([1, 3])], [3, new Set([1, 2, 4])], [4, new Set([3, 5])], [5, new Set([4])]]);
+  const bc = K.betweenness(adj);
+  const top = [...bc.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  assert.ok(top === 3 || top === 4);
+  assert.equal(bc.get(5), 0);
+});
+
+test('warmPath: prefiere ir por alguien cercano antes que contactar en frío', () => {
+  const cs = [{ id: 1, closeness: 5 }, { id: 2, closeness: 1 }];
+  const adj = new Map([[1, new Set([2])], [2, new Set([1])]]);
+  assert.deepEqual(K.warmPath(cs, adj, 2).path, [0, 1, 2]); // 1+2=3 < 6-1=5
+  assert.equal(K.warmPath(cs, new Map([[1, new Set()], [2, new Set()]]), 2).path.length, 2);
+  assert.equal(K.warmPath([{ id: 1 }], new Map([[1, new Set()]]), 9), null);
+});

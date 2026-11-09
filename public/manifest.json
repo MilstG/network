@@ -1,3 +1,39 @@
-{"name":"Red","short_name":"Red","start_url":"/","display":"standalone","background_color":"#0F1115","theme_color":"#0F1115",
-"icons":[{"src":"/icon-192.png","sizes":"192x192","type":"image/png"},{"src":"/icon-512.png","sizes":"512x512","type":"image/png"},{"src":"/icon.svg","sizes":"any","type":"image/svg+xml"}],
-"share_target":{"action":"/share-target","method":"POST","enctype":"multipart/form-data","params":{"title":"title","text":"text","url":"url","files":[{"name":"files","accept":["text/plain",".txt"]}]}}}
+{
+  "id": "/",
+  "name": "Red — tu red de contactos",
+  "short_name": "Red",
+  "description": "Mapeá tu red, entendé sus dinámicas y conectá gente: por negocio, por un favor o por afinidad.",
+  "lang": "es-AR",
+  "dir": "ltr",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#0F1115",
+  "theme_color": "#0F1115",
+  "categories": ["productivity", "business", "social"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Registrar encuentro", "short_name": "Encuentro", "url": "/#/encuentro", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Buscar contacto", "short_name": "Buscar", "url": "/#/buscar", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Nuevo contacto", "short_name": "Nuevo", "url": "/#/editar/nuevo", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Conectar", "url": "/#/conectar", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "screenshots": [
+    { "src": "/screenshot-mobile.png", "sizes": "780x1688", "type": "image/png", "form_factor": "narrow", "label": "Tu red por cercanía y rubro" },
+    { "src": "/screenshot-wide.png", "sizes": "1280x800", "type": "image/png", "form_factor": "wide", "label": "Mapa de tu red" }
+  ],
+  "share_target": {
+    "action": "/share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "files", "accept": ["text/plain", ".txt"] }] }
+  }
+}

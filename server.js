@@ -8,13 +8,14 @@ const path = require('path');
 const multer = require('multer');
 const webpush = require('web-push');
 const { Pool } = require('pg');
+const lib = require('./lib');
+const { core } = lib;
 
 const PORT = process.env.PORT || 3000;
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
-const TZ_OFFSET = -3; // Argentina
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session.
 const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox'];
 
@@ -148,7 +149,7 @@ app.get('/api/all', async (req, res, next) => {
     const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [] };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -198,7 +199,90 @@ app.put('/api/settings', async (req, res, next) => {
   try {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
+    if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
     res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// ---------- importar, unir duplicados, vínculos en lote, backup ----------
+const cleanContact = (c) => {
+  const methods = core.methodsOf({ methods: Array.isArray(c.methods) ? c.methods.map((m) => ({ type: String(m.type || ''), value: String(m.value || '').slice(0, 300), label: String(m.label || '').slice(0, 40) })) : undefined, phone: c.phone, email: c.email });
+  return {
+    name: String(c.name || '').trim().slice(0, 200), rubros: (c.rubros || []).filter((r) => r && r.name).slice(0, 8).map((r) => ({ name: String(r.name).slice(0, 80), role: String(r.role || '').slice(0, 80) })),
+    methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
+    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
+  };
+};
+app.post('/api/contacts/bulk', async (req, res, next) => {
+  const list = (req.body.contacts || []).slice(0, 3000).map(cleanContact).filter((c) => c.name);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const out = [];
+    for (const c of list) { const { rows } = await client.query('INSERT INTO items(kind,data) VALUES ($1,$2) RETURNING *', ['contact', c]); out.push(row(rows[0])); }
+    await client.query('COMMIT');
+    scheduleTagging();
+    res.json({ created: out });
+  } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
+});
+
+app.post('/api/contacts/merge', async (req, res, next) => {
+  const keepId = +req.body.keep, dropId = +req.body.drop;
+  if (!keepId || !dropId || keepId === dropId) return res.status(400).json({ error: 'Elegí dos contactos distintos' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: cs } = await client.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) FOR UPDATE`, [[keepId, dropId]]);
+    const keep = cs.find((r) => r.id === keepId), drop = cs.find((r) => r.id === dropId);
+    if (!keep || !drop) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'No existe' }); }
+    const merged = lib.mergeContactData(row(keep), row(drop));
+    const { rows: upd } = await client.query(`UPDATE items SET data=$1, updated_at=now() WHERE id=$2 RETURNING *`, [merged, keepId]);
+    await client.query('DELETE FROM items WHERE id=$1', [dropId]);
+    // reescribir referencias al contacto borrado
+    const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1)`, [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact']]);
+    const relSeen = new Set();
+    for (const it of items) {
+      const nd = lib.remapRefs(it.kind, it.data, dropId, keepId);
+      const d = nd || it.data;
+      if (it.kind === 'relation') { // sin auto-vínculos ni repetidos
+        const k = [+d.a, +d.b].sort((x, y) => x - y).join('-');
+        if (+d.a === +d.b || relSeen.has(k)) { await client.query('DELETE FROM items WHERE id=$1', [it.id]); continue; }
+        relSeen.add(k);
+      }
+      if (it.kind === 'intro' && +d.a === +d.b) { await client.query('DELETE FROM items WHERE id=$1', [it.id]); continue; }
+      if (nd) await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, it.id]);
+    }
+    await client.query('COMMIT');
+    scheduleTagging();
+    res.json(row(upd[0]));
+  } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
+});
+
+// Vínculos en lote (ej: todos los que estuvieron en un encuentro se conocen entre sí)
+app.post('/api/relations/bulk', async (req, res, next) => {
+  try {
+    const source = String(req.body.source || 'manual');
+    const { rows } = await pool.query(`SELECT data FROM items WHERE kind='relation'`);
+    const have = new Set(rows.map((r) => [+r.data.a, +r.data.b].sort((x, y) => x - y).join('-')));
+    const { rows: cs } = await pool.query(`SELECT id FROM items WHERE kind='contact'`); const ids = new Set(cs.map((r) => r.id));
+    const out = [];
+    for (const [a, b] of (req.body.pairs || []).slice(0, 5000)) {
+      const k = [+a, +b].sort((x, y) => x - y).join('-');
+      if (+a === +b || have.has(k) || !ids.has(+a) || !ids.has(+b)) continue;
+      have.add(k); out.push(await insert('relation', { a: +a, b: +b, source }));
+    }
+    res.json({ created: out });
+  } catch (e) { next(e); }
+});
+
+app.get('/api/export', async (req, res, next) => {
+  try {
+    const d = await loadAll();
+    const out = { app: 'red', version: 1, exportedAt: new Date().toISOString(), data: {} };
+    KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
+    out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest') };
+    res.setHeader('content-disposition', `attachment; filename="red-backup-${localDate()}.json"`);
+    res.json(out);
   } catch (e) { next(e); }
 });
 
@@ -221,8 +305,8 @@ function extractJson(text) {
 }
 const claudeJson = async (system, user, max) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max));
 
-function localDate(d = new Date()) { return new Date(d.getTime() + TZ_OFFSET * 3600e3).toISOString().slice(0, 10); }
-const daysSince = (d) => Math.floor((Date.now() - new Date(d + 'T12:00:00Z').getTime()) / 864e5);
+const localDate = (d) => lib.localDate(d); // zona: APP_TZ (por defecto Buenos Aires)
+const daysSince = (d) => Math.floor((new Date(localDate() + 'T12:00:00Z').getTime() - new Date(String(d).slice(0, 10) + 'T12:00:00Z').getTime()) / 864e5);
 const SYS_BASE = 'Sos el copiloto de un superconector: alguien que conecta gente por negocios, favores puntuales o simple afinidad, convencido de que cuanta más gente conecta, más oportunidades surgen. Hablás en español rioplatense, directo y concreto.';
 
 // Perfil compacto de cada contacto para los prompts
@@ -239,6 +323,7 @@ function profile(c, names) {
   if (seeks) parts.push('busca: ' + seeks);
   if (ints) parts.push('le interesa: ' + ints);
   if (c.introducedBy && names[c.introducedBy]) parts.push('te lo presentó ' + names[c.introducedBy]);
+  if ((c.tags || []).length) parts.push('listas: ' + c.tags.join(', '));
   if (c.notes) parts.push('notas: ' + String(c.notes).slice(0, 160));
   return parts.join(' · ');
 }
@@ -262,7 +347,7 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
 }
 
 // --- etiquetado automático de contactos (normaliza ofrece/busca/intereses) ---
-const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes])).digest('hex');
+const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes, c.tags])).digest('hex');
 let tagTimer = null, tagging = false;
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; clearTimeout(tagTimer); tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
 async function tagContacts(force = false) {
@@ -456,6 +541,27 @@ Formato: {"targetIds":[ids, máx 4, del más al menos probable],"why":"1-2 líne
   } catch (e) { next(e); }
 });
 
+// --- excusa para escribirle a alguien que se enfría ---
+app.post('/api/ai/reconnect', async (req, res, next) => {
+  try {
+    const id = +req.body.contactId; const d = await loadAll();
+    const c = d.contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
+    const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 6);
+    const ctx = await networkContext(d);
+    const out = await claudeJson(SYS_BASE + ' Ayudás a retomar contacto con alguien con quien hace rato no se habla, sin que suene forzado. Mejor si el mensaje aporta algo (una intro, un dato, una ayuda con lo que busca) en lugar de solo "¿cómo andás?".',
+      `${ctx}
+
+PERSONA: ${profile(c, names)}
+${c.birthday ? 'Cumpleaños: ' + c.birthday : ''}
+Últimos encuentros: ${hist.map((i) => `${i.date}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`).join(' | ') || 'ninguno registrado'}
+Hoy es ${localDate()}.
+
+Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700);
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
 // ---------- resumen semanal ----------
 async function buildDigest() {
   const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
@@ -477,6 +583,7 @@ async function buildDigest() {
     ...cooling.map((c) => ({ kind: 'cooling', id: c.id, text: `${c.name}: ${daysSince(last[c.id])} días sin hablar` })),
     ...pendingOutcome.slice(0, 3).map((i) => ({ kind: 'outcome', id: i.id, text: `¿Qué pasó con la intro de ${names[i.a]} y ${names[i.b]}?` })),
   ];
+  core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? `Hoy cumple ${x.c.name}` : `${x.c.name} cumple en ${x.inDays} día${x.inDays > 1 ? 's' : ''}` }));
   if (inbox) items.push({ kind: 'inbox', text: `${inbox} encuentro${inbox > 1 ? 's' : ''} o chat${inbox > 1 ? 's' : ''} para registrar` });
   let text = `Semana: ${stats.encuentros} encuentros, ${stats.intros} intros, ${stats.nuevos} contactos nuevos.`;
   if (ANTHROPIC_API_KEY && items.length) {
@@ -519,33 +626,7 @@ app.post('/api/push/subscribe', async (req, res, next) => {
 app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: 'Las notificaciones funcionan.', url: '/#/resumen' }) }); } catch (e) { next(e); } });
 
 // ---------- calendario (ICS) ----------
-function parseIcsDate(v, params) {
-  if (!v) return null;
-  const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/); if (!m) return null;
-  const [, y, mo, d, h = '12', mi = '00', s = '00', z] = m;
-  const utc = Date.UTC(+y, +mo - 1, +d, +h, +mi, +s);
-  return new Date(z || !m[4] ? utc : utc - TZ_OFFSET * 3600e3); // sin zona: hora argentina
-}
-function parseIcs(text) {
-  const lines = text.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
-  const evs = []; let ev = null;
-  for (const line of lines) {
-    if (line === 'BEGIN:VEVENT') { ev = { attendees: [] }; continue; }
-    if (line === 'END:VEVENT') { if (ev) evs.push(ev); ev = null; continue; }
-    if (!ev) continue;
-    const i = line.indexOf(':'); if (i < 0) continue;
-    const [name, ...params] = line.slice(0, i).split(';'); const val = line.slice(i + 1);
-    if (name === 'SUMMARY') ev.title = val.replace(/\\,/g, ',').replace(/\\n/g, ' ');
-    else if (name === 'UID') ev.uid = val;
-    else if (name === 'DTSTART') ev.start = parseIcsDate(val, params);
-    else if (name === 'DTEND') ev.end = parseIcsDate(val, params);
-    else if (name === 'ATTENDEE') {
-      const cn = (params.find((p) => p.startsWith('CN=')) || '').slice(3).replace(/"/g, '');
-      ev.attendees.push({ name: cn, email: val.replace(/^mailto:/i, '').toLowerCase() });
-    }
-  }
-  return evs;
-}
+const parseIcs = lib.parseIcs;
 async function calendarPoll() {
   const url = process.env.CALENDAR_ICS_URL || (await getSetting('icsUrl'));
   if (!url) return { added: 0 };
@@ -562,7 +643,7 @@ async function calendarPoll() {
     if (end.getTime() > now || now - end.getTime() > 3 * 864e5) continue; // terminó en los últimos 3 días
     seen.add(key);
     const ids = new Set();
-    e.attendees.forEach((a) => d.contact.forEach((c) => { if ((a.email && c.email && norm(c.email) === a.email) || (a.name && norm(c.name) === norm(a.name))) ids.add(c.id); }));
+    e.attendees.forEach((a) => d.contact.forEach((c) => { if ((a.email && core.emailsOf(c).includes(a.email)) || (a.name && norm(c.name) === norm(a.name))) ids.add(c.id); }));
     d.contact.forEach((c) => { const fn = norm(c.name); if (fn.length > 4 && norm(e.title).includes(fn)) ids.add(c.id); });
     if (!e.attendees.length && !ids.size && !/(con |reuni|caf|almuer|cena|meet|call|llamada)/i.test(e.title || '')) continue; // eventos personales sin gente
     await insert('inbox', { type: 'calendar', title: e.title || 'Evento', date: localDate(end), contactIds: [...ids], attendees: e.attendees.filter((a) => a.name || a.email).map((a) => a.name || a.email).slice(0, 10) });
@@ -579,14 +660,30 @@ let lastCal = 0;
 async function tick() {
   try {
     if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPoll().catch((e) => console.error('cal', e.message)); }
-    // resumen: lunes 9-10 hs (Argentina), una vez por semana
-    const local = new Date(Date.now() + TZ_OFFSET * 3600e3);
-    if (local.getUTCDay() === 1 && local.getUTCHours() === 9) {
-      const wk = localDate();
-      if ((await getSetting('digestSent')) !== wk) {
-        await setSetting('digestSent', wk);
-        const dg = await buildDigest();
-        await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
+    const now = lib.localClock();
+    // resumen: lunes 9-10 hs (hora local), una vez por semana
+    if (now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
+      await setSetting('digestSent', now.date);
+      const dg = await buildDigest();
+      await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
+    }
+    // cumpleaños del día: una vez, desde las 9
+    if (now.hour >= 9 && (await getSetting('bdaySent')) !== now.date) {
+      await setSetting('bdaySent', now.date);
+      const { contact } = await loadAll();
+      const hoy = core.upcomingBirthdays(contact, now.date, 0);
+      if (hoy.length) await pushAll({ title: hoy.length === 1 ? `Hoy cumple ${hoy[0].c.name}` : `Hoy cumplen ${hoy.length} personas de tu red`, body: hoy.length === 1 ? 'Buen momento para escribirle.' : hoy.map((x) => x.c.name).join(', '), url: hoy.length === 1 ? `/#/contacto/${hoy[0].c.id}` : '/#/red' });
+    }
+    // seguimiento de intros: ~3 semanas después, preguntar cómo salió (una vez por intro)
+    if (now.hour >= 10 && (await getSetting('followupSent')) !== now.date) {
+      await setSetting('followupSent', now.date);
+      const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND data->>'status'='hecha' AND NOT (data ? 'followupPushed')`);
+      const due = rows.filter((r) => r.data.date && daysSince(r.data.date) >= 21);
+      if (due.length) {
+        const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c.name]));
+        const first = due[0].data;
+        await pushAll({ title: '¿Cómo salió la intro?', body: due.length === 1 ? `${nm[first.a] || '¿?'} y ${nm[first.b] || '¿?'}: ¿dio fruto?` : `${due.length} intros esperan resultado`, url: '/#/conectar' });
+        await pool.query(`UPDATE items SET data = data || '{"followupPushed": true}'::jsonb WHERE id = ANY($1)`, [due.map((r) => r.id)]);
       }
     }
   } catch (e) { console.error('tick', e.message); }
