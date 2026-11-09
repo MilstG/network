@@ -73,3 +73,10 @@ svg text{font-family:Inter,sans-serif}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--mut);margin:4px 0 12px}
 .legend span{display:inline-flex;align-items:center;gap:6px}
 .mic.on{background:var(--red);color:#0F1115;border-color:var(--red)}
+.banner{width:100%;margin:12px 0 4px;padding:12px 14px;border-radius:14px;border:1px solid #3A3350;background:#211D33;color:#D9CCFF;font-size:14px;text-align:left}
+.segtoggle{display:inline-grid;grid-template-columns:1fr 1fr;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+.segtoggle button{height:32px;padding:0 14px;border:none;border-radius:8px;background:transparent;color:var(--mut);font-size:13px}
+.segtoggle button.on{background:var(--tx);color:#0F1115;font-weight:600}
+.ai-tag{background:#2A2440;color:#C9B8FC}
+#gsvg{touch-action:none;user-select:none;-webkit-user-select:none;background:radial-gradient(circle at 50% 50%,#141720,transparent 70%);border-radius:14px}
+select[multiple] option{padding:6px 4px}
