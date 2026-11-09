@@ -39,6 +39,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Pasar el contacto:** desde la intro, mandale a uno la tarjeta (vCard) del otro, sin tus notas.
 - **Doble opt-in por WhatsApp:** Claude redacta los mensajes.
 - **Mesa óptima:** arma una cena o evento que maximiza las conexiones nuevas. Claude te dice cómo sentarlos y de qué pueden hablar.
+- **¿Quién hace…?:** preguntás en lenguaje natural ("¿qué contactos tengo que sean abogados o algo afín?", "alguien de UX en Madrid") y te muestra quién **lo hace** (por rubro, rol o lo que ofrece) y quién hace **algo afín** (le interesa, lo menciona en las notas o es del mismo rubro), entendiendo sinónimos (abogado ↔ legal ↔ jurídico, contador ↔ impuestos…) y siglas (UX, SEO, CFO). De cada uno, la data relacionada: qué hace, dónde vive, cercanía, cuándo hablaron, quién te lo presentó, favores, qué busca y a quién más de la lista conoce. Además: quién **lo busca** (con el botón para presentarlos), pedidos abiertos de eso, quién **te los puede presentar** y, si lo conocés poco, por quién pedir la intro. **Con IA**, Claude entiende mejor qué buscás, explica por qué encaja cada uno, suma a quienes seguramente conocen a alguien y propone búsquedas afines. Se abre desde Conectar o desde Buscar.
 - **Llegar a alguien:** la cadena de presentaciones más cálida hasta un contacto, o hasta una descripción (por ejemplo, "alguien de iGaming en Malta").
 
 **Ideas**
@@ -81,6 +82,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Duplicados:** detecta contactos con el mismo nombre, teléfono o email y los une, con su historial completo.
 - **Backups:** uno automático por semana (se guardan los últimos 8, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Resumen → Seguridad).
+- **Contacto por voz:** "Conocí a Juan Pérez en el cumple de Ana, es abogado societario, arma sociedades para startups, vive en Palermo, su WhatsApp es…". Lo dictás (o escribís) y Claude arma la ficha y la **guarda sola**: nombre, rubro y rol, qué ofrece, qué busca, qué le interesa, ciudad y país, teléfono, WhatsApp, mail y redes (entiende números dichos en palabras y "juan arroba gmail punto com"), cumpleaños, cercanía, quién te lo presentó (y los vincula) y dónde se conocieron. Te abre la ficha con un **Deshacer** por si algo salió mal. Si ya lo tenías cargado, te pregunta si sumar los datos (sin pisar nada) o crear otra persona. Está en Hoy (**Contacto**), en el **+** y en el formulario de contacto nuevo, y como acceso directo de la app instalada.
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
 - **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
 - **Cerrar el círculo:** cuando una intro da fruto, Hoy te propone contarle y agradecerle a quien te presentó a esa persona.
@@ -91,6 +93,10 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
 
 **Resumen semanal:** los lunes a las 9 (hora local), con notificación push. También avisa los cumpleaños del día.
+
+**Elegir personas:** en todos los lugares donde elegís a alguien (a quién conoce, quién te lo presentó, de quién es un pedido o una idea, con quién es un pendiente, quiénes van sí o sí a la mesa) se busca escribiendo nombre, rubro, ciudad o lista, con flechas y Enter en la compu. Arranca con sugeridos: para "a quién conoce", la gente con la que estuvo en encuentros, quien se lo presentó, los de su rubro y su ciudad. No ofrece a quien ya conoce ni a la persona misma, deja elegir varios de una vez y sumar a alguien nuevo sin salir.
+
+**En la compu:** barra lateral con las secciones, **Agregar**, Buscar y Resumen; el contenido usa el ancho de la pantalla y los paneles se abren centrados, no pegados abajo.
 
 **App instalable y sin conexión**
 - Se instala como app (Android, iPhone, escritorio), con accesos directos para registrar un encuentro o buscar.
