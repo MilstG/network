@@ -17,6 +17,7 @@ const PORT = process.env.PORT || 3000;
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT ?? 'medium'; // low | medium | high | xhigh | max; vacío = no mandarlo
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
 const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering'];
@@ -314,6 +315,31 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
 });
 
 app.use('/api', (req, res, next) => authed(req).then((ok) => (ok ? next() : res.status(401).json({ error: 'No autorizado' })), next));
+
+// ---------- pedidos a Claude en segundo plano ----------
+// Con el header "x-job: 1", un pedido a Claude contesta al toque con un id y sigue corriendo acá; el cliente
+// consulta /api/jobs/:id. Así podés cambiar de pantalla, o el teléfono puede dormir la app, sin perder la respuesta.
+// La ruta corre igual que siempre: solo se captura lo que manda con res.status/res.json en vez de enviarlo.
+const jobs = new Map(); const JOB_TTL = 60 * 60e3;
+const JOB_RE = /^\/api\/(ai\/[a-z-]+|digest)$/;
+app.use((req, res, next) => {
+  if (req.method !== 'POST' || req.get('x-job') !== '1' || !JOB_RE.test(req.path)) return next();
+  const now = Date.now(); for (const [k, j] of jobs) if (now - j.at > JOB_TTL) jobs.delete(k);
+  const id = crypto.randomUUID(); const job = { status: 'running', at: now }; jobs.set(id, job);
+  res.status(202).json({ jobId: id });
+  let code = 200;
+  res.status = (c) => { code = c; return res; };
+  res.json = res.send = (body) => {
+    if (job.status === 'running') Object.assign(job, code < 400 ? { status: 'done', result: body } : { status: 'error', error: body?.error || 'Error de Claude' }, { at: Date.now() });
+    return res;
+  };
+  next();
+});
+app.get('/api/jobs/:id', (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (!j) return res.status(404).json({ error: 'Se perdió el pedido a Claude (se reinició el servidor). Probá de nuevo.' });
+  res.json(j.status === 'done' ? { status: 'done', result: j.result } : j.status === 'error' ? { status: 'error', error: j.error } : { status: 'running' });
+});
 
 // ---------- con sesión: tokens, passkeys, backups (antes del CRUD genérico, que responde 404 a tipos que no conoce) ----------
 app.get('/api/tokens', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' ORDER BY id`); res.json(rows.map((r) => ({ id: r.id, name: r.data.name, hint: r.data.hint, lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
@@ -656,21 +682,36 @@ app.get('/api/export', async (req, res, next) => {
 });
 
 // ---------- Claude ----------
+// Los modelos actuales piensan antes de responder y ese razonamiento cuenta dentro de max_tokens:
+// con un tope chico se quedaban sin lugar y la respuesta llegaba cortada o vacía ("Claude no devolvió JSON").
+// Por eso el tope real tiene margen de sobra; la extensión de cada respuesta la marca el prompt.
+const MIN_MAX_TOKENS = 16000;
 async function claude(system, user, maxTokens = 1500) {
   if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
+  const body = { model: CLAUDE_MODEL, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system, messages: [{ role: 'user', content: user }] };
+  if (CLAUDE_EFFORT) body.output_config = { effort: CLAUDE_EFFORT };
   const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
+    body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
-  return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
+  if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
+  if (!text.trim()) throw Object.assign(new Error(j.stop_reason === 'max_tokens' ? 'Claude se quedó sin espacio para responder. Probá de nuevo.' : 'Claude devolvió una respuesta vacía'), { status: 502 });
+  return text;
 }
 function extractJson(text) {
   const s = text.indexOf('{'), e = text.lastIndexOf('}');
-  if (s < 0 || e < 0) throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
-  return JSON.parse(text.slice(s, e + 1));
+  try {
+    if (s < 0 || e < s) throw new Error('sin objeto');
+    return JSON.parse(text.slice(s, e + 1));
+  } catch {
+    console.error('claude: respuesta sin JSON válido:', text.slice(0, 500));
+    throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
+  }
 }
 const claudeJson = async (system, user, max) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max));
 
@@ -780,7 +821,7 @@ Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":".
   await setSetting('aiMatch', res);
   return res;
 }
-app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMatch()); } catch (e) { next(e); } });
+app.post('/api/ai/match', async (req, res, next) => { try { if (req.body?.force) await tagContacts(true); res.json(await runMatch()); } catch (e) { next(e); } });
 
 // --- procesar texto dictado / compartido / foto ---
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';

@@ -114,6 +114,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
    - `APP_PASSWORD` = tu contraseña
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
+   - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
    - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos).
    - Opcional, Face ID detrás de otro dominio o proxy: `RP_ID` (el dominio, ej. `red.midominio.com`) y `APP_ORIGIN` (`https://red.midominio.com`). Por defecto se toman del pedido.
