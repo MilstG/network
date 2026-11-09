@@ -165,67 +165,67 @@ function adjacency() {
   S.data.relations.forEach((r) => { if (adj.has(r.a) && adj.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
   return (_adj = adj);
 }
-function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; }
+function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 const introExists = (a, b) => S.data.intros.some((i) => pairKey(i.a, i.b) === pairKey(a, b));
 
 let _tok = null;
 function T(c) {
   if (!_tok) _tok = new Map();
-  if (!_tok.has(c.id)) _tok.set(c.id, { o: tokens(offersText(c)), s: tokens(seeksText(c)), i: tokens(interestsText(c)), hay: tokens([offersText(c), rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) });
+  if (!_tok.has(c.id)) { const O = K.phraseTokens(offersText(c)), Sk = K.phraseTokens(seeksText(c)), In = K.phraseTokens(interestsText(c)); _tok.set(c.id, { o: O.all, oh: O.head, s: Sk.all, sh: Sk.head, i: In.all, ih: In.head, hay: tokens([offersText(c), rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) }); }
   return _tok.get(c.id);
 }
 
 // Quién resuelve una necesidad: directo (cercanía ≥3) o a un salto vía alguien cercano.
+// Exigencia de las sugerencias (Resumen → Sugerencias de intros) y peso de cada palabra según qué tan específica es en tu red
+const sugLevel = () => (K.SUG_LEVELS[S.data.settings?.sugLevel] ? S.data.settings.sugLevel : 'normal');
+let _w = null;
+const wordWeight = (t) => (_w || (_w = K.tokenWeights(S.data.contacts.map((c) => T(c)))))(t);
 function whoSolves(need, excludeId) {
   const nt = tokens(need); if (!nt.size) return [];
   const adj = adjacency(); const res = [];
   S.data.contacts.forEach((c) => {
     if (c.id === +excludeId) return;
-    const ov = overlap(nt, T(c).hay); if (!ov.length) return;
+    // cada palabra del pedido vale según qué tan específica es; una coincidencia genérica sola no alcanza
+    const ov = overlap(nt, T(c).hay); const sc = ov.reduce((acc, t) => acc + wordWeight(t), 0); if (!ov.length || sc < K.SUG_LEVELS[sugLevel()].need) return;
     let via = null;
     if ((c.closeness || 0) < 3) {
       (adj.get(c.id) || new Set()).forEach((n) => { const nc = C(n); if (nc && nc.id !== +excludeId && (nc.closeness || 0) >= 3 && (!via || nc.closeness > via.closeness)) via = nc; });
     }
-    res.push({ c, score: ov.length + (c.closeness || 1) / 10, via, direct: (c.closeness || 0) >= 3 });
+    res.push({ c, score: sc + (c.closeness || 1) / 10, via, direct: (c.closeness || 0) >= 3 });
   });
   return res.sort((a, b) => b.score - a.score).slice(0, 4);
 }
 
 // Valor de que dos personas se conozcan (para sugerencias y mesa)
-function pairInfo(a, b) {
-  if (related(a.id, b.id)) return { score: 0.3, type: 'conocidos', reason: 'Ya se conocen.' };
-  const ta = T(a), tb = T(b);
-  const ab = overlap(ta.o, tb.s), ba = overlap(tb.o, ta.s);
-  const ai = overlap(ta.o, tb.i), bi = overlap(tb.o, ta.i);
-  const shared = overlap(ta.i, tb.i);
-  const ra = rubrosOf(a).map((r) => norm(r.name)), rb = rubrosOf(b).map((r) => norm(r.name));
-  const cross = ra.length && rb.length && !ra.some((x) => rb.includes(x)) ? 0.6 : 0;
+function pairInfo(a, b, level = sugLevel()) {
+  if (related(a.id, b.id)) return { score: 0.3, type: 'conocidos', reason: 'Ya se conocen.', ok: false };
+  const m = K.matchPair(T(a), T(b), wordWeight, level); const { ab, ba, ai, bi, shared } = m;
   const aiS = (S.data.aiMatch?.intros || []).find((x) => pairKey(x.a, x.b) === pairKey(a.id, b.id));
-  let score = (ab.length + ba.length) * 3 + (ai.length + bi.length) * 1.5 + shared.length * 1.2 + cross + (aiS ? 2 + (aiS.score || 5) / 5 : 0);
+  const aiOk = aiS && (+aiS.score || 6) >= K.SUG_LEVELS[level].ai;
+  const score = m.score + (aiOk ? 2 + (+aiS.score || 6) / 5 : 0);
   let type = 'afinidad', reason = '';
-  if (aiS) { type = aiS.type || 'negocio'; reason = aiS.reason; }
+  if (aiOk) { type = aiS.type || 'negocio'; reason = aiS.reason; }
   else if (ab.length || ba.length) { type = 'negocio'; reason = ab.length ? `${firstName(a.name)} ofrece ${words(offersText(a), new Set(ab)).join(', ')}, que ${firstName(b.name)} busca.` : `${firstName(b.name)} ofrece ${words(offersText(b), new Set(ba)).join(', ')}, que ${firstName(a.name)} busca.`; }
   else if (ai.length || bi.length) { type = 'negocio'; reason = ai.length ? `${firstName(a.name)} puede ayudar con ${words(offersText(a), new Set(ai)).join(', ')}, que a ${firstName(b.name)} le interesa.` : `${firstName(b.name)} puede ayudar con ${words(offersText(b), new Set(bi)).join(', ')}, que a ${firstName(a.name)} le interesa.`; }
   else if (shared.length) reason = `Comparten: ${words(interestsText(a), new Set(shared)).join(', ')}.`;
-  else if (cross) reason = 'Vienen de mundos distintos.';
-  return { score, type, reason };
+  return { score, type, reason, ok: aiOk || m.ok };
 }
 
 let _sugs = null;
-function suggestions() {
-  if (_sugs) return _sugs;
-  const cs = S.data.contacts; const out = []; const seen = new Set();
-  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id)) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (x.score || 5), ai: true }); });
-  // Solo se evalúan los pares que comparten alguna palabra entre ofrece/busca/le interesa (con 1.000 contactos son miles, no 500.000)
+function computeSuggestions(level) {
+  const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
+  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (+x.score || 6), ai: true }); });
+  // Solo se evalúan los pares que comparten alguna palabra entre ofrece/busca/le interesa
   for (const [ia, ib] of K.candidatePairs(cs.map((c) => ({ id: c.id, ...T(c) })))) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
-    const p = pairInfo(a, b); if (p.score < 1.2 || !p.reason || p.reason.startsWith('Vienen')) continue;
+    const p = pairInfo(a, b, level); if (!p.ok || !p.reason) continue;
     out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10 });
   }
-  return (_sugs = out.sort((p, q) => q.score - p.score).slice(0, 40));
+  return out.sort((p, q) => q.score - p.score).slice(0, 40);
 }
+function suggestions() { return _sugs || (_sugs = computeSuggestions(sugLevel())); }
 
 let _bc = null;
 const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
@@ -1220,6 +1220,8 @@ function vResumen() {
   b += `<div class="section">Tus datos</div><div class="card col"><button class="btn" data-go="importar">Importar contactos (vCard, CSV${'contacts' in navigator ? ', agenda' : ''})</button><button class="btn" data-go="duplicados">Revisar duplicados${dupes ? ` · ${dupes}` : ''}</button><a class="btn" href="/api/export" download>Descargar backup (JSON)</a><div class="tiny muted">El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.</div></div>`;
   { const opts = [2, 3, 4].map((n) => [n, S.data.contacts.filter((c) => isBridge(c, n)).length]);
     b += `<div class="section">Mapa</div><div class="card col"><div class="small">Quién cuenta como <b>puente</b>: alguien que conoce gente de…</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Mínimo de grupos para ser puente">${opts.map(([n, k]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${bridgeMin() === n ? 'on' : ''}" data-act="bridgemin" data-v="${n}" aria-pressed="${bridgeMin() === n}">${n}+ grupos<br><span style="font-weight:400">${k} persona${k === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted">Cambia el número de "Puentes", el filtro Puentes y el anillo que marca a los puentes en el mapa.</div></div>`; }
+  { const lv = sugLevel(); const n = (l) => (l === lv ? suggestions().length : computeSuggestions(l).length);
+    b += `<div class="section">Sugerencias de intros</div><div class="card col"><div class="small" style="line-height:1.45">Qué tanto tienen que coincidir dos personas para que la app sugiera presentarlas.</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Exigencia de las sugerencias">${[['estricta', 'Estricta'], ['normal', 'Normal'], ['amplia', 'Amplia']].map(([k, l]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${lv === k ? 'on' : ''}" data-act="suglevel" data-v="${k}" aria-pressed="${lv === k}">${l}<br><span style="font-weight:400">${n(k)} sugerencia${n(k) === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted" style="line-height:1.45">Estricta: solo cuando uno ofrece algo concreto que el otro busca. Normal: eso, o varias coincidencias de intereses. Amplia: cualquier coincidencia.</div></div>`; }
   b += adminCards();
   b += `<div class="section">Apariencia</div><div class="segtoggle" style="grid-template-columns:1fr 1fr 1fr">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button class="${theme() === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>`;
   b += installCard();
@@ -1710,6 +1712,7 @@ document.addEventListener('click', async (e) => {
         if (!confirm(`¿Unir ${x.name} dentro de ${k.name}? ${x.name} se borra y todo su historial pasa a ${k.name}.`)) return;
         await api('POST', '/api/contacts/merge', { keep: +d.keep, drop: +d.drop }); await reload(); toast('Contactos unidos'); render(); break;
       }
+      case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; toast(`Sugerencias: ${d.v}`); render(); break; }
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
