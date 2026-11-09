@@ -57,16 +57,16 @@ function offlineResult(method, url, body) {
   q.push(op); LS.set('red.queue', q); S.offline = true; offlineBar();
   return out;
 }
-async function api(method, url, body) {
+async function api(method, url, body, headers) {
   let r;
-  try { r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
+  try { r = await fetch(url, { method, headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
   catch (_) {
     if (method !== 'GET' && QUEUEABLE.test(url)) return offlineResult(method, url, body);
     throw new Error(navigator.onLine === false ? 'Sin conexión: probá de nuevo cuando vuelva la señal' : 'No pude conectar con el servidor');
   }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && url !== '/api/login') { renderLogin(); throw new Error('No autorizado'); }
-  if (!r.ok) throw new Error(j.error || 'Error');
+  if (!r.ok) throw Object.assign(new Error(j.error || 'Error'), { status: r.status });
   return j;
 }
 // Manda la cola en orden, cambiando los ids provisorios (negativos) por los reales
@@ -334,6 +334,7 @@ function render() {
   if (p === 'hoy') loadMeetings();
   // aviso de "en 30 min tenés reunión": abre la ficha con el brief
   if (p === 'contacto' && sub === 'brief') { history.replaceState(null, '', '#/contacto/' + id); render.last = location.hash; const c = C(+id); if (S.ai && c && !c.private) openBrief(c.id); }
+  markJobButtons();
   if (p === 'resumen' && !S.admin && S.authed && !S.offline) loadAdmin().then(() => { if (route()[0] === 'resumen') render(); }).catch(() => {});
 }
 
@@ -985,7 +986,7 @@ function requestCard(r) {
 }
 function askBox(ph) {
   if (!S.ai) return '';
-  return `<div class="section">Preguntale a tu red</div><div class="card col"><textarea id="ask" placeholder="${esc(ph)}" style="min-height:64px"></textarea><button class="btn primary" data-act="ask">Preguntar a Claude</button>${S.askAnswer ? `<div class="answer">${esc(S.askAnswer)}</div>` : ''}</div>`;
+  return `<div class="section">Preguntale a tu red</div><div class="card col"><textarea id="ask" placeholder="${esc(ph)}" style="min-height:64px">${esc(S.askAnswer ? S.askQ || '' : '')}</textarea><button class="btn primary" data-act="ask">Preguntar a Claude</button>${S.askAnswer ? `<div class="answer">${esc(S.askAnswer)}</div>` : ''}</div>`;
 }
 
 // ---------------- MESA ÓPTIMA ----------------
@@ -1361,6 +1362,7 @@ function openSheet(html) {
   $sheet.innerHTML = `<div class="panel" role="dialog" aria-modal="true"><div class="handle"></div>${html}</div>`; $sheet.classList.remove('hidden');
   document.body.style.overflow = 'hidden';
   const f = $sheet.querySelector('input:not([type=checkbox]):not([type=date]),textarea'); if (f && matchMedia('(pointer:fine)').matches) f.focus();
+  markJobButtons();
 }
 function closeSheet() { if (rec && $sheet.contains(document.getElementById('micbtn'))) rec.stop(); $sheet.classList.add('hidden'); $sheet.innerHTML = ''; document.body.style.overflow = ''; }
 // Teclado: Esc cierra, "/" busca, "n" agrega (fuera de campos de texto)
@@ -1428,6 +1430,7 @@ function sheetIntro(d) {
   <div class="col" style="margin-top:14px">${S.ai && !a.private && !b.private ? `<button class="btn full" data-act="introai" data-a="${a.id}" data-b="${b.id}" data-why="${esc(d.why || '')}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn ${both ? 'primary' : ''} full" data-act="introsave" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || 'negocio')}" data-why="${esc(d.why || '')}" data-req="${esc(d.req || '')}">${both ? 'Los presenté' : 'Ya los presenté'}</button>${no ? `<button class="btn danger full" data-act="introarchive">Alguno no quiso: archivar</button>` : ''}<button class="btn full" data-act="close">Cerrar</button></div>`);
   Object.entries(keep).forEach(([k, v]) => { const el = document.getElementById(k); if (el) el.value = v; });
+  const dr = S.drafts['ia:' + pairKey(a.id, b.id)]; if (dr) { delete S.drafts['ia:' + pairKey(a.id, b.id)]; fillIntro(dr); }
 }
 
 // Excusa para retomar contacto: plantilla al instante, Claude la mejora si está disponible
@@ -1453,6 +1456,7 @@ function sheetReconnect(id, o = {}) {
   <div class="col" style="margin-top:10px">${S.ai && !c.private ? `<button class="btn full" data-act="rcai" data-id="${id}" data-reason="${esc(o.reason || '')}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn amber full" data-act="wa" data-c="${id}" data-src="rc-msg">Enviar por WhatsApp</button>
   <button class="btn full" data-act="rcdone" data-id="${id}" data-task="${o.taskId || ''}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  S.rcOpen = { id, o }; const dr = S.drafts['rc:' + id]; if (dr) { delete S.drafts['rc:' + id]; fillReconnect(dr); }
 }
 
 // ---------------- pendientes (lo que quedaste en hacer) ----------------
@@ -1595,10 +1599,9 @@ function meetingsBlock() {
 }
 async function openBrief(id) {
   const c = C(id); if (!c) return;
-  openSheet(`<h2>Antes de ver a ${esc(firstName(c.name))}</h2><div class="empty" id="brief-box"><span class="spin"></span> Pensando…</div><button class="btn full" style="margin-top:14px" data-act="close">Cerrar</button>`);
-  let txt, cls = 'answer';
-  try { txt = (await api('POST', '/api/ai/brief', { contactId: id })).text; } catch (e) { txt = e.message; cls = 'small'; }
-  const box = document.getElementById('brief-box'); if (box) { box.className = cls; box.textContent = txt; }
+  const dr = S.drafts['brief:' + id]; const fresh = dr && Date.now() - dr.at < 30 * 60e3; S.briefFor = id;
+  openSheet(`<h2>Antes de ver a ${esc(firstName(c.name))}</h2><div class="${fresh ? 'answer' : 'empty'}" id="brief-box">${fresh ? esc(dr.text) : '<span class="spin"></span> Pensando…'}</div><button class="btn full" style="margin-top:14px" data-act="close">Cerrar</button>`);
+  if (!fresh) await aiJob('brief', '/api/ai/brief', { contactId: id }, { id }, { key: 'brief:' + id }).catch((e) => showBrief(e.message, 'small'));
 }
 
 // ---------------- REPASO SEMANAL ----------------
@@ -1646,6 +1649,7 @@ function sheetProfile(c) {
   <label for="pf-seeks">Ahora busca</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="clientes nuevos">
   <label for="pf-int">Le interesa</label><input id="pf-int" value="${esc(c.interests || '')}" placeholder="pádel">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+  const dr = S.drafts['pf:' + c.id]; if (dr) { delete S.drafts['pf:' + c.id]; fillProfile(dr); }
 }
 
 // ---------------- ÁRBOL DE PRESENTACIONES ----------------
@@ -1772,9 +1776,7 @@ async function processPhoto(file) {
   toast('Leyendo la foto…');
   try {
     const image = await photoToDataUrl(file);
-    S.parsed = await api('POST', '/api/ai/parse-image', { image }); S.prefill = S.prefill || {}; S.voiceText = S.voiceText || '';
-    if (route()[0] !== 'encuentro') go('encuentro'); else render();
-    setTimeout(() => document.getElementById('pv')?.scrollIntoView());
+    await aiJob('photo', '/api/ai/parse-image', { image });
   } catch (e) { toast(e.message || 'No pude leer la foto'); }
 }
 
@@ -1903,6 +1905,121 @@ async function busy(btn, fn) {
   try { await fn(); } catch (e) { toast(e.message); }
   finally { if (btn && document.body.contains(btn)) { btn.disabled = false; btn.removeAttribute('aria-busy'); btn.style.minWidth = ''; btn.innerHTML = t; } }
 }
+// ---------------- Claude en segundo plano ----------------
+// Cada pedido a Claude corre como trabajo en el servidor: podés cambiar de pantalla (o dejar la app de fondo)
+// y cuando termina el resultado queda guardado donde corresponde; si estás en otro lado, te avisa con "Ver".
+// Los trabajos en curso se guardan en el teléfono, así se retoman aunque la app se recargue.
+const JOBS = LS.get('red.jobs', []).filter((j) => Date.now() - j.at < 30 * 60e3);
+const jobRun = new Map(); // id -> promesa que sigue el trabajo
+const saveJobs = () => LS.set('red.jobs', JOBS);
+S.drafts = {}; // respuestas de Claude que esperan a que vuelvas a abrir su panel
+const sleepOrVisible = (ms) => new Promise((res) => {
+  const done = () => { clearTimeout(t); document.removeEventListener('visibilitychange', vis); res(); };
+  const vis = () => { if (document.visibilityState === 'visible') done(); };
+  const t = setTimeout(done, ms); document.addEventListener('visibilitychange', vis);
+});
+// Botones de trabajos en curso: siguen con el spinner aunque la pantalla se vuelva a dibujar
+function markJobButtons() {
+  const on = new Set(JOBS.map((j) => j.btn).filter(Boolean));
+  document.querySelectorAll('[data-job-busy]').forEach((b) => { if (!on.has(b.dataset.jobBusy)) { b.disabled = false; b.innerHTML = b.dataset.jobHtml; delete b.dataset.jobBusy; delete b.dataset.jobHtml; } });
+  on.forEach((sel) => document.querySelectorAll(sel).forEach((b) => {
+    if (b.dataset.jobBusy || b.getAttribute('aria-busy')) return;
+    b.dataset.jobBusy = sel; b.dataset.jobHtml = b.innerHTML; b.disabled = true; b.innerHTML = '<span class="spin"></span>Pensando…';
+  }));
+  let pill = document.getElementById('jobs');
+  if (!pill) { pill = document.createElement('div'); pill.id = 'jobs'; pill.className = 'jobs-pill hidden'; pill.setAttribute('role', 'status'); document.body.appendChild(pill); }
+  pill.innerHTML = `<span class="spin"></span>Claude está pensando${JOBS.length > 1 ? ` (${JOBS.length})` : ''}…`;
+  pill.classList.toggle('hidden', !JOBS.length);
+}
+// Arranca un pedido a Claude. kind elige qué hacer con la respuesta (AI_DONE); key evita lanzar dos veces lo mismo.
+async function aiJob(kind, url, body, ctx = {}, { key = kind, btn = '' } = {}) {
+  const dup = JOBS.find((j) => j.key === key);
+  if (dup) { toast('Claude ya está en eso'); return followJob(dup); }
+  const { jobId } = await api('POST', url, body, { 'x-job': '1' });
+  const j = { id: jobId, kind, key, btn, ctx: { from: location.hash, ...ctx }, at: Date.now() };
+  JOBS.push(j); saveJobs(); markJobButtons();
+  return followJob(j);
+}
+function followJob(j) {
+  if (jobRun.has(j.id)) return jobRun.get(j.id);
+  const p = (async () => {
+    let wait = 500, result, error;
+    try {
+      for (;;) {
+        await sleepOrVisible(wait); wait = Math.min(wait * 1.4, 4000);
+        let r;
+        try { r = await api('GET', '/api/jobs/' + j.id); }
+        catch (e) { if (e.status === 404 || e.status === 401 || Date.now() - j.at > 30 * 60e3) throw e; continue; } // sin señal: se reintenta
+        if (r.status === 'running') continue;
+        if (r.status === 'error') throw new Error(r.error || 'Error de Claude');
+        result = r.result; break;
+      }
+    } catch (e) { error = e; }
+    const i = JOBS.indexOf(j); if (i >= 0) JOBS.splice(i, 1); saveJobs(); jobRun.delete(j.id); markJobButtons();
+    const h = AI_DONE[j.kind];
+    try {
+      if (error) { if (h?.fail) h.fail(error.message, j.ctx); else toast(error.message); }
+      else if (h) await h.done(result, j.ctx);
+    } catch (e) { toast(e.message); }
+  })();
+  jobRun.set(j.id, p); return p;
+}
+const resumeJobs = () => { JOBS.forEach(followJob); markJobButtons(); };
+// Ya está la respuesta: si seguís en la misma pantalla se ve ahí; si no, aviso con acceso directo
+function aiReady(ctx, msg, open, after) {
+  if (location.hash === ctx.from && !open) { render(); if (after) setTimeout(after); return; }
+  toast(msg, { label: 'Ver', fn: open || (() => { go(ctx.from.replace(/^#\/?/, '')); if (after) setTimeout(after, 50); }) });
+}
+const AI_DONE = {
+  ask: { done: (r, x) => { S.askAnswer = r.answer; S.askQ = x.q; aiReady(x, 'Claude respondió tu pregunta', null, () => document.getElementById('ask')?.scrollIntoView({ block: 'center' })); } },
+  solve: { done: (r, x) => { S.solve[x.id] = r; aiReady(x, 'Claude encontró a quién preguntarle por tu pedido'); } },
+  match: { done: async (r, x) => { S.data.aiMatch = r; await reload().catch(() => {}); aiReady(x, 'Red analizada'); if (location.hash === x.from) toast('Red analizada'); } },
+  table: { done: (r, x) => {
+    if (!S.table || [...S.table.ids].sort().join() !== [...x.ids].sort().join()) return; // armaste otra mesa mientras tanto
+    S.tableAi = r; const ord = (r.order || []).map(Number).filter((id) => S.table.ids.includes(id)); if (ord.length === S.table.ids.length) S.table.ids = ord;
+    aiReady(x, 'Claude ordenó la mesa');
+  } },
+  reach: { done: (r, x) => { S.reach = { q: x.q, targets: r.targetIds?.length ? r.targetIds : reachTargets(x.q), ai: r }; aiReady(x, `Claude encontró caminos para llegar a ${x.q}`); } },
+  parse: { done: (r, x) => { S.voiceText = x.t; S.parsed = r; aiReady(x, 'Claude ordenó lo que contaste', null, () => document.getElementById('pv')?.scrollIntoView()); } },
+  photo: { done: (r, x) => {
+    S.parsed = r; S.prefill = S.prefill || {}; S.voiceText = S.voiceText || '';
+    const show = () => { if (route()[0] !== 'encuentro') go('encuentro'); else render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); };
+    if (route()[0] === 'encuentro' || location.hash === x.from) show(); else toast('Ya leí la foto', { label: 'Ver', fn: show });
+  }, fail: (m) => toast(m || 'No pude leer la foto') },
+  digest: { done: (r, x) => { S.data.digest = r; aiReady(x, 'Tu resumen está listo'); } },
+  profile: { done: (r, x) => {
+    const c = C(x.id); if (!c) return;
+    if (document.getElementById('fprof')?.dataset.id === String(x.id)) { fillProfile(r); toast('Listo, revisalo y guardá'); return; }
+    S.drafts['pf:' + x.id] = r; toast(`Claude ordenó el perfil de ${firstName(c.name)}`, { label: 'Ver', fn: () => sheetProfile(c) });
+  } },
+  reconnect: { done: (r, x) => {
+    const c = C(x.id); if (!c) return;
+    if (S.rcOpen?.id === x.id && document.getElementById('rc-msg')) { fillReconnect(r); return; }
+    S.drafts['rc:' + x.id] = r; toast(`Mensaje para ${firstName(c.name)} listo`, { label: 'Ver', fn: () => sheetReconnect(x.id, x.o) });
+  } },
+  intro: { done: (r, x) => {
+    const k = pairKey(x.d.a, x.d.b);
+    if (S.introCtx && pairKey(S.introCtx.a, S.introCtx.b) === k && document.getElementById('ia-a')) { fillIntro(r); toast('Listo, revisalos'); return; }
+    S.drafts['ia:' + k] = r; toast(`Mensajes para ${cname(x.d.a)} y ${cname(x.d.b)} listos`, { label: 'Ver', fn: () => sheetIntro(x.d) });
+  } },
+  brief: {
+    done: (r, x) => {
+      S.drafts['brief:' + x.id] = { text: r.text, at: Date.now() };
+      if (S.briefFor === x.id && document.getElementById('brief-box')) return showBrief(r.text, 'answer');
+      toast(`Brief de ${firstName(cname(x.id))} listo`, { label: 'Ver', fn: () => openBrief(x.id) });
+    },
+    fail: (m, x) => { if (S.briefFor === x.id && document.getElementById('brief-box')) showBrief(m, 'small'); else toast(m); },
+  },
+};
+function fillProfile(r) {
+  const set = (id, v) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = appendText(el2.value.trim(), v); };
+  set('pf-help', r.canHelp); set('pf-seeks', r.seeks); set('pf-int', r.interests);
+  [['pf-city', r.city], ['pf-country', r.country]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v && !el2.value) el2.value = v; });
+  const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; document.getElementById('pf-role').value = r.role || ''; }
+}
+function fillReconnect(r) { if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; }
+function fillIntro(r) { [['ia-a', r.toA], ['ia-b', r.toB], ['ia-g', r.group]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = v; }); }
+function showBrief(txt, cls) { const box = document.getElementById('brief-box'); if (box) { box.className = cls; box.textContent = txt; } }
 function readTableOpts() {
   const o = S.tableOpts || { rubros: [], tags: [], cities: [] };
   return { size: Math.max(3, Math.min(20, +document.getElementById('m-size').value || 8)), minClose: +document.getElementById('m-close').value || 1, occasion: document.getElementById('m-occ').value.trim(), rubros: o.rubros || [], tags: o.tags || [], cities: o.cities || [], anchors: [...document.getElementById('m-anch').selectedOptions].map((x) => +x.value) };
@@ -2069,10 +2186,7 @@ document.addEventListener('click', async (e) => {
       case 'profileskip': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, profileAskedAt: today() })); render(); break; }
       case 'profai': {
         const text = document.getElementById('voice').value.trim(); if (!text) { toast('Contame algo primero'); return; }
-        const r = await api('POST', '/api/ai/profile', { contactId: +d.id, text }); const set = (id, v) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = appendText(el2.value.trim(), v); };
-        set('pf-help', r.canHelp); set('pf-seeks', r.seeks); set('pf-int', r.interests);
-        [['pf-city', r.city], ['pf-country', r.country]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v && !el2.value) el2.value = v; }); const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; document.getElementById('pf-role').value = r.role || ''; }
-        toast('Listo, revisalo y guardá'); break;
+        await aiJob('profile', '/api/ai/profile', { contactId: +d.id, text }, { id: +d.id }, { key: 'pf:' + d.id, btn: `[data-act="profai"][data-id="${+d.id}"]` }); break;
       }
       case 'unlearn': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, tokens: [] })); toast('Olvidado'); render(); break; }
       case 'unlearnall': { if (!confirm('¿Olvidar todo lo que aprendió de tus descartes y de las intros que dieron fruto?')) return; await Promise.all(S.data.intros.filter((x) => (x.tokens || []).length).map(async (i) => Object.assign(i, await save('intro', { ...i, tokens: [] })))); toast('Empezamos de cero'); render(); break; }
@@ -2092,7 +2206,7 @@ document.addEventListener('click', async (e) => {
         closeSheet(); toast('Intro registrada'); render(); break;
       }
       case 'snooze': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, followupSnooze: today() })); render(); toast('Te pregunto en dos semanas'); break; }
-      case 'rcai': { const r = await api('POST', '/api/ai/reconnect', { contactId: +d.id, reason: d.reason || '' }); if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; break; }
+      case 'rcai': { const id = +d.id; await aiJob('reconnect', '/api/ai/reconnect', { contactId: id, reason: d.reason || '' }, { id, o: S.rcOpen?.id === id ? S.rcOpen.o : { reason: d.reason || '' } }, { key: 'rc:' + id, btn: `[data-act="rcai"][data-id="${id}"]` }); break; }
       case 'rcdone': { if (d.task) { const t = S.data.tasks.find((x) => x.id === +d.task); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); } S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
       case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v, ...(d.v === 'dio_fruto' ? { fruitAt: today(), ...(!i.tokens ? { tokens: pairTokens(i.a, i.b) } : {}) } : {}) })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
       case 'introasked': case 'introok': {
@@ -2103,22 +2217,21 @@ document.addEventListener('click', async (e) => {
         sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }); render(); break;
       }
       case 'introarchive': { const x = S.introCtx; const i = x && introFor(x.a, x.b); if (i) Object.assign(i, await save('intro', { ...i, status: 'descartada' })); closeSheet(); toast('Intro archivada'); render(); break; }
-      case 'introai': { const r = await api('POST', '/api/ai/intro', { a: +d.a, b: +d.b, reason: d.why }); if (r.toA) document.getElementById('ia-a').value = r.toA; if (r.toB) document.getElementById('ia-b').value = r.toB; if (r.group) document.getElementById('ia-g').value = r.group; toast('Listo, revisalos'); break; }
-      case 'ask': { const q = document.getElementById('ask').value.trim(); if (!q) return; S.askAnswer = (await api('POST', '/api/ai/ask', { question: q })).answer; render(); setTimeout(() => { const t = document.getElementById('ask'); if (t) { t.value = q; t.scrollIntoView({ block: 'center' }); } }); break; }
-      case 'solve': { const r = S.data.requests.find((x) => x.id === +d.id); S.solve[r.id] = await api('POST', '/api/ai/solve', { need: r.need, fromId: r.fromId }); render(); break; }
-      case 'aimatch': S.data.aiMatch = await api('POST', '/api/ai/match'); await reload(); toast('Red analizada'); render(); break;
-      case 'aianalyze': await api('POST', '/api/ai/tag', { force: true }); S.data.aiMatch = await api('POST', '/api/ai/match'); await reload(); toast('Red analizada'); render(); break;
+      case 'introai': { const x = S.introCtx && pairKey(S.introCtx.a, S.introCtx.b) === pairKey(d.a, d.b) ? { ...S.introCtx } : { a: +d.a, b: +d.b, why: d.why || '' }; await aiJob('intro', '/api/ai/intro', { a: +d.a, b: +d.b, reason: d.why }, { d: x }, { key: 'ia:' + pairKey(d.a, d.b), btn: '[data-act="introai"]' }); break; }
+      case 'ask': { const q = document.getElementById('ask').value.trim(); if (!q) return; S.askQ = q; await aiJob('ask', '/api/ai/ask', { question: q }, { q }, { btn: '[data-act="ask"]' }); break; }
+      case 'solve': { const r = S.data.requests.find((x) => x.id === +d.id); await aiJob('solve', '/api/ai/solve', { need: r.need, fromId: r.fromId }, { id: r.id }, { key: 'solve:' + r.id, btn: `[data-act="solve"][data-id="${r.id}"]` }); break; }
+      case 'aimatch': case 'aianalyze': await aiJob('match', '/api/ai/match', { force: a === 'aianalyze' }, {}, { btn: '[data-act="aimatch"],[data-act="aianalyze"]' }); break;
       case 'saveaiidea': { const x = S.data.aiMatch.ideas[+d.i]; S.data.ideas.push(await save('idea', { title: x.title, notes: x.why, fromId: null, needs: (x.people || []).filter((p) => C(p.id)).map((p) => ({ label: p.role || 'participa', contactId: p.id })) })); toast('Idea guardada'); render(); break; }
-      case 'mai': { S.tableAi = await api('POST', '/api/ai/table', { ids: S.table.ids, occasion: S.tableOpts.occasion }); if ((S.tableAi.order || []).length) { const ord = S.tableAi.order.map(Number).filter((x) => S.table.ids.includes(x)); if (ord.length === S.table.ids.length) S.table.ids = ord; } render(); break; }
-      case 'lai': { const q = document.getElementById('l-q').value.trim(); if (!q) return; const r = await api('POST', '/api/ai/reach', { target: q }); S.reach = { q, targets: r.targetIds.length ? r.targetIds : reachTargets(q), ai: r }; render(); break; }
-      case 'digest': S.data.digest = await api('POST', '/api/digest'); render(); break;
+      case 'mai': await aiJob('table', '/api/ai/table', { ids: S.table.ids, occasion: S.tableOpts.occasion }, { ids: [...S.table.ids] }, { btn: '[data-act="mai"]' }); break;
+      case 'lai': { const q = document.getElementById('l-q').value.trim(); if (!q) return; await aiJob('reach', '/api/ai/reach', { target: q }, { q }, { btn: '[data-act="lai"]' }); break; }
+      case 'digest': await aiJob('digest', '/api/digest', {}, {}, { btn: '[data-act="digest"]' }); break;
       case 'pushon': await enablePush(); break;
       case 'pushtest': { const r = await api('POST', '/api/push/test'); toast(r.sent ? 'Enviada' : 'No hay dispositivos suscriptos'); break; }
       case 'saveics': await api('PUT', '/api/settings', { icsUrl: document.getElementById('s-ics').value }); S.data.settings.icsUrl = document.getElementById('s-ics').value; S.meetAt = 0; toast('Guardado'); break;
       case 'calsync': { const r = await api('POST', '/api/calendar/sync'); await reload(); toast(r.added ? `${r.added} reuniones para registrar` : 'Nada nuevo'); render(); break; }
       case 'saveabout': await api('PUT', '/api/settings', { about: document.getElementById('s-about').value }); S.data.settings.about = document.getElementById('s-about').value; toast('Guardado'); break;
-      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = normData({}); S.sync = null; S.admin = null; S.newToken = null; invalidate(); history.replaceState(null, '', '#/hoy'); renderLogin(); break;
-      case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; S.parsed = await api('POST', '/api/ai/parse', { text: t }); render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); break; }
+      case 'logout': await api('POST', '/api/logout'); JOBS.length = 0; ['red.queue', 'red.tmpmap', 'red.jobs'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = normData({}); S.sync = null; S.admin = null; S.newToken = null; invalidate(); history.replaceState(null, '', '#/hoy'); renderLogin(); break;
+      case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; await aiJob('parse', '/api/ai/parse', { text: t }, { t }, { btn: '[data-act="parse"]' }); break; }
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
         const close = +document.getElementById('imp-close').value || 2; const tag = document.getElementById('imp-tag').value.trim().toLowerCase();
@@ -2286,7 +2399,7 @@ async function boot() {
   if (cache?.data && cache.sync) { S.data = normData(cache.data); S.sync = cache.sync; } // se completa con los cambios
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
-  offlineBar(); await pickShared(); render();
+  offlineBar(); await pickShared(); render(); resumeJobs();
 }
 // Chat compartido desde WhatsApp mientras no había conexión (lo guardó el service worker)
 async function pickShared() {

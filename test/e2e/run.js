@@ -15,12 +15,13 @@ const ok = (cond, msg) => { checks++; if (!cond) { fails.push(msg); console.log(
 const mock = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
     const j = JSON.parse(b || '{}'); const sys = j.system || ''; const msg = JSON.stringify(j.messages || '');
-    let text = 'Brief de prueba.';
+    let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
+    if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
     else if (/mejor conector/.test(msg)) text = JSON.stringify({ intros: [], ideas: [], gaps: [] });
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
-    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text }] }));
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: 'end_turn' })); }, slow ? 1500 : 0);
   });
 });
 
@@ -64,7 +65,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
 
     console.log('Completar perfil con Claude');
     await p.click(`[data-act=profile][data-id="${sofi.id}"]`); await p.fill('#voice', 'Es contadora, busca clientes y juega al pádel');
-    await p.click('[data-act=profai]'); await wait(700);
+    await p.click('[data-act=profai]'); await p.waitForFunction(() => document.getElementById('pf-help')?.value, null, { timeout: 5000 }).catch(() => {});
     ok(await p.inputValue('#pf-help') === 'impuestos', 'Claude ordena lo dictado en "ofrece"');
     await p.fill('#pf-rub', 'Contabilidad'); await p.click('#fprof button[type=submit]'); await wait(700);
     let d = await data(); const s2 = d.contacts.find((c) => c.id === sofi.id);
@@ -127,6 +128,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const vb2 = await vb(); ok(+vb2.split(' ')[2] < +vb0.split(' ')[2] * 0.7, 'pellizcar con dos dedos acerca');
     await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(80); await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(300);
     ok(await vb() === vb0, 'doble toque vuelve a ver todo');
+
+    console.log('Claude en segundo plano');
+    await p.goto(U + '#/conectar'); await wait(400);
+    await p.fill('#ask', '¿A quién le presento a Ana? (lento)'); await p.click('[data-act=ask]'); await wait(300);
+    ok(await p.locator('#jobs:not(.hidden)').count() === 1, 'se ve que Claude está pensando');
+    await p.click('.nav [data-go=red]'); await wait(3500);
+    ok(/#\/red/.test(p.url()) && await p.locator('#toast:has-text("Claude respondió")').count() === 1, 'cambiar de pestaña no corta el pedido: avisa al terminar');
+    ok(await p.locator('#jobs.hidden').count() === 1, 'al terminar deja de decir que está pensando');
+    await p.click('#toast button'); await wait(600);
+    ok(/#\/conectar/.test(p.url()) && await p.locator('.answer:has-text("Respuesta lenta")').count() === 1 && await p.inputValue('#ask') === '¿A quién le presento a Ana? (lento)', '"Ver" vuelve a la respuesta con la pregunta');
+
+    await p.fill('#ask', '¿Y a Beto? (lento)'); await p.click('[data-act=ask]'); await wait(300); await p.reload(); await wait(3500);
+    ok(await p.locator('.answer:has-text("Respuesta lenta")').count() === 1 && await p.inputValue('#ask') === '¿Y a Beto? (lento)', 'si la app se recarga, retoma el pedido y muestra la respuesta');
 
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
