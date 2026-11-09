@@ -65,3 +65,32 @@ test('emailToText arma el texto de mails de distintos proveedores', () => {
   assert.match(lib.emailToText({ HtmlBody: '<p>Uno</p><p>Dos &amp; tres</p>' }), /Uno\nDos & tres/);
   assert.equal(lib.emailToText({}), '');
 });
+
+test('hideContacts saca al contacto y limpia todo lo que lo menciona', () => {
+  const by = {
+    contact: [{ id: 1, name: 'Ana' }, { id: 2, name: 'Beto', introducedBy: 1 }, { id: 3, name: 'Caro' }],
+    relation: [{ a: 1, b: 2 }, { a: 2, b: 3 }], intro: [{ a: 1, b: 3 }], favor: [{ contactId: 1 }, { contactId: 3 }],
+    interaction: [{ contactIds: [1, 3] }], inbox: [], task: [{ contactId: 1, title: 'x' }],
+    request: [{ fromId: 1, need: 'algo' }, { fromId: 3, resolvedBy: 1 }], idea: [{ fromId: 1, needs: [{ label: 'x', contactId: 1 }] }],
+  };
+  const v = lib.hideContacts(by, new Set([1]));
+  assert.deepEqual(v.contact.map((c) => c.id), [2, 3]); assert.equal(v.contact[0].introducedBy, null);
+  assert.deepEqual(v.relation, [{ a: 2, b: 3 }]); assert.deepEqual(v.intro, []); assert.deepEqual(v.favor, [{ contactId: 3 }]);
+  assert.deepEqual(v.interaction[0].contactIds, [3]); assert.equal(v.task[0].contactId, null);
+  assert.equal(v.request[0].fromId, null); assert.equal(v.request[0].fromName, 'Ana'); assert.equal(v.request[1].resolvedBy, null);
+  assert.equal(v.idea[0].fromId, null); assert.equal(v.idea[0].needs[0].contactId, null);
+  assert.equal(by.contact.length, 3); // no toca el original
+  assert.equal(lib.hideContacts(by, new Set()), by);
+});
+
+test('matchEventContacts cruza invitados por mail, nombre o título', () => {
+  const cs = [{ id: 1, name: 'Paula Gómez', email: 'paula@x.com' }, { id: 2, name: 'Juan' }, { id: 3, name: 'Martín Ríos' }];
+  assert.deepEqual(lib.matchEventContacts({ title: 'Café', attendees: [{ email: 'paula@x.com' }] }, cs), [1]);
+  assert.deepEqual(lib.matchEventContacts({ title: 'Almuerzo con Martin Rios', attendees: [] }, cs), [3]);
+  assert.deepEqual(lib.matchEventContacts({ title: 'Juan', attendees: [] }, cs), []); // nombres cortos solo por invitado
+});
+
+test('parseIcs marca los eventos de día completo', () => {
+  const ev = lib.parseIcs('BEGIN:VEVENT\nUID:1\nDTSTART;VALUE=DATE:20261110\nSUMMARY:Feriado\nEND:VEVENT\nBEGIN:VEVENT\nUID:2\nDTSTART:20261110T150000Z\nSUMMARY:Café\nEND:VEVENT');
+  assert.equal(ev[0].allDay, true); assert.equal(ev[1].allDay, false);
+});

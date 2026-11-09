@@ -44,7 +44,7 @@ function parseIcs(text) {
     const [name, ...params] = line.slice(0, i).split(';'); const val = line.slice(i + 1);
     if (name === 'SUMMARY') ev.title = val.replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\n/gi, ' ');
     else if (name === 'UID') ev.uid = val;
-    else if (name === 'DTSTART') ev.start = parseIcsDate(val, params);
+    else if (name === 'DTSTART') { ev.start = parseIcsDate(val, params); ev.allDay = /^\d{8}$/.test(val); }
     else if (name === 'DTEND') ev.end = parseIcsDate(val, params);
     else if (name === 'ATTENDEE') {
       const cn = (params.find((p) => p.startsWith('CN=')) || '').slice(3).replace(/"/g, '');
@@ -116,4 +116,33 @@ function emailToText(b = {}) {
   return text.length > 15000 ? text.slice(0, 15000) + '…' : text;
 }
 
-module.exports = { remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// Vista de los datos sin ciertos contactos (papelera, o privados para Claude): saca al contacto y limpia lo que lo menciona.
+function hideContacts(by, ids) {
+  const gone = ids instanceof Set ? ids : new Set([...ids].map(Number));
+  if (!gone.size) return by;
+  const g = (v) => v != null && v !== '' && gone.has(+v);
+  const names = Object.fromEntries((by.contact || []).map((c) => [c.id, c.name]));
+  const out = { ...by };
+  out.contact = (by.contact || []).filter((c) => !gone.has(c.id)).map((c) => (g(c.introducedBy) ? { ...c, introducedBy: null } : c));
+  out.relation = (by.relation || []).filter((r) => !g(r.a) && !g(r.b));
+  out.intro = (by.intro || []).filter((r) => !g(r.a) && !g(r.b));
+  out.favor = (by.favor || []).filter((f) => !g(f.contactId));
+  const arr = (x) => (Array.isArray(x.contactIds) && x.contactIds.some(g) ? { ...x, contactIds: x.contactIds.filter((v) => !g(v)) } : x);
+  out.interaction = (by.interaction || []).map(arr);
+  out.inbox = (by.inbox || []).map(arr);
+  out.task = (by.task || []).map((t) => (g(t.contactId) ? { ...t, contactId: null } : t));
+  out.request = (by.request || []).map((r) => (g(r.fromId) || g(r.resolvedBy) ? { ...r, fromId: g(r.fromId) ? null : r.fromId, fromName: g(r.fromId) ? r.fromName || names[r.fromId] || 'Alguien' : r.fromName, resolvedBy: g(r.resolvedBy) ? null : r.resolvedBy } : r));
+  out.idea = (by.idea || []).map((i) => (g(i.fromId) || (i.needs || []).some((n) => g(n.contactId)) ? { ...i, fromId: g(i.fromId) ? null : i.fromId, needs: (i.needs || []).map((n) => (g(n.contactId) ? { ...n, contactId: null } : n)) } : i));
+  return out;
+}
+
+// Qué contactos están en un evento del calendario (por mail, nombre exacto o nombre en el título)
+function matchEventContacts(e, contacts) {
+  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const ids = new Set(); const title = norm(e.title);
+  (e.attendees || []).forEach((a) => contacts.forEach((c) => { if ((a.email && core.emailsOf(c).includes(a.email)) || (a.name && norm(c.name) === norm(a.name))) ids.add(c.id); }));
+  contacts.forEach((c) => { const fn = norm(c.name); if (fn.length > 4 && title.includes(fn)) ids.add(c.id); });
+  return [...ids];
+}
+
+module.exports = { hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

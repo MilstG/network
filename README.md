@@ -31,7 +31,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Conectar**
 - **Pedidos abiertos:** quién lo resuelve, directo o a un salto. Con IA, además, te explica por qué.
-- **Intros sugeridas:** por reglas y por Claude.
+- **Intros sugeridas:** por reglas y por Claude. Al descartar una te pregunta **¿por qué no?**: *ya se conocen* (queda el vínculo), *no tiene sentido* (aprende y sugiere menos cruces de ese tipo), *no es el momento* (vuelve en un mes) o *no me animo*. Las intros que dan fruto también le enseñan qué funciona.
+- **Pasar el contacto:** desde la intro, mandale a uno la tarjeta (vCard) del otro, sin tus notas.
 - **Doble opt-in por WhatsApp:** Claude redacta los mensajes.
 - **Mesa óptima:** arma una cena o evento que maximiza las conexiones nuevas. Claude te dice cómo sentarlos y de qué pueden hablar.
 - **Llegar a alguien:** la cadena de presentaciones más cálida hasta un contacto, o hasta una descripción (por ejemplo, "alguien de iGaming en Malta").
@@ -49,7 +50,10 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Excusa para escribir:** para los que se enfrían, un mensaje listo (cumpleaños, algo que busca y alguien de tu red que lo ayuda, o un pendiente). Con IA, lo redacta Claude.
 - Quién te lo presentó y a quién te presentó.
 - Balance de favores e historial.
-- **Brief con IA** antes de verlo.
+- **Brief con IA** antes de verlo. Si conectaste el calendario, ~30 minutos antes de una reunión con alguien de tu red te llega un aviso que abre el brief, y en Hoy ves las reuniones del día.
+- **Edición rápida:** tocá qué ofrece, qué busca, qué le interesa o las notas y se editan ahí mismo.
+- **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Resumen → Papelera con sus vínculos e intros.
+- **Elegir varios** en Buscar: agregar a una lista, cambiar la cercanía, marcar como privados o borrar.
 
 **Intros paso a paso**
 - Doble opt-in con estado: le preguntaste a A, A dijo que sí, le preguntaste a B… La app te recuerda si alguno no contesta, y si alguno dice que no, la archivás.
@@ -69,6 +73,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Backups:** uno automático por semana (se guardan los últimos 8, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Resumen → Seguridad).
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
+- **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
+- **Devolvé la mano:** en Hoy aparece quién te hizo un favor que todavía no devolviste, y si busca algo, quién de tu red lo puede ayudar.
 - **Calendario:** cada 30 minutos revisa las reuniones que terminaron y te pregunta cómo fueron.
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
 
@@ -82,6 +88,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 ## IA (Claude)
 - **Etiquetado automático:** cada vez que guardás un contacto, Claude normaliza qué ofrece, qué busca, qué le interesa y su sector, con términos canónicos. Así "capital" y "fondos" coinciden, y también "busca local" con "tiene planta baja comercial". Con esas etiquetas trabaja también el matching local.
 - **Matchmaker semanal:** propone intros, ideas y huecos de la red. Se guarda en cache y se puede refrescar con "Pensar con IA".
+- **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Resumen → Privacidad con Claude podés dejar de mandar tus notas.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
 ## Deploy en Railway

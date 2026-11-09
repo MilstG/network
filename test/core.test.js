@@ -201,3 +201,27 @@ test('matchPair: coincidir en un adjetivo ("comercial") no alcanza; en la palabr
   assert.equal(K.matchPair(red[2], red[3], w).ok, true); // locales comerciales ↔ busca local comercial
   assert.deepEqual([...K.phraseTokens('pastelería y eventos, local comercial').head], ['pastel', 'event', 'local']);
 });
+
+test('learnedWeights: descartar baja el peso de esas palabras, lo que dio fruto lo sube', () => {
+  const f = K.learnedWeights([
+    { status: 'descartada', why: 'sin-sentido', tokens: ['vino'] }, { status: 'descartada', why: 'sin-sentido', tokens: ['vino', 'padel'] },
+    { status: 'descartada', why: 'miedo', tokens: ['inmobil'] }, { status: 'dio_fruto', tokens: ['padel'] }, { status: 'hecha', tokens: ['x'] },
+  ]);
+  assert.ok(Math.abs(f('vino') - 0.36) < 1e-9); assert.ok(Math.abs(f('padel') - 0.69) < 1e-9);
+  assert.equal(f('inmobil'), 1); assert.equal(f('x'), 1); assert.equal(f('otra'), 1);
+  const low = K.learnedWeights(Array.from({ length: 10 }, () => ({ status: 'descartada', why: 'sin-sentido', tokens: ['a'] })));
+  assert.equal(low('a'), 0.2);
+  const high = K.learnedWeights(Array.from({ length: 10 }, () => ({ status: 'dio_fruto', tokens: ['a'] })));
+  assert.equal(high('a'), 1.5);
+});
+
+test('buildVcard arma una tarjeta sin notas y escapa caracteres especiales', () => {
+  const v = K.buildVcard({ name: 'Ana María López', notes: 'secreto', rubros: [{ name: 'Vinos, gastro', role: 'dueña' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 5555' }, { type: 'email', value: 'ana@x.com' }, { type: 'instagram', value: '@ana' }] });
+  assert.match(v, /^BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana María López\r\nN:López;Ana María;;;\r\n/);
+  assert.match(v, /ORG:Vinos\\, gastro\r\n/); assert.match(v, /TEL;TYPE=CELL:\+54 9 11 5555 5555/); assert.match(v, /EMAIL;TYPE=INTERNET:ana@x.com/);
+  assert.match(v, /URL:https:\/\/instagram.com\/ana/); assert.ok(!v.includes('secreto')); assert.ok(v.endsWith('END:VCARD\r\n'));
+});
+
+test('matchTokens junta las palabras que hicieron coincidir a dos personas', () => {
+  assert.deepEqual(K.matchTokens({ ab: ['a'], ba: [], ai: ['b', 'a'], bi: [], shared: ['c'] }), ['a', 'b', 'c']);
+});

@@ -182,3 +182,14 @@ details summary::-webkit-details-marker{display:none}
 details summary::before{content:'▸ ';color:var(--mut)}
 details[open] summary::before{content:'▾ '}
 .nav button{font-size:10.5px}
+
+/* elegir varios en Buscar */
+.selbar{position:fixed;left:0;right:0;bottom:0;z-index:12;background:var(--card);border-top:1px solid var(--line);padding:10px max(16px,calc(50% - 264px)) calc(10px + var(--safe-b));display:flex;flex-direction:column;gap:8px;box-shadow:0 -6px 20px var(--shadow)}
+.selbox{width:22px;height:22px;flex:none;border-radius:7px;border:2px solid var(--line2);display:flex;align-items:center;justify-content:center;color:var(--on-tx)}
+.selbox svg{width:14px;height:14px}
+.card.sel{border-color:var(--teal)}
+.card.sel .selbox{background:var(--teal);border-color:var(--teal)}
+/* privados (no se comparten con Claude) */
+.priv-tag{display:inline-flex;align-items:center;gap:4px;margin-top:6px;background:var(--tv-bg);color:var(--tv)}
+/* opciones con explicación (ej: ¿por qué no?) */
+.btn.opt{height:auto;padding:10px 14px;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;line-height:1.35}
