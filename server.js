@@ -5,6 +5,8 @@ const express = require('express');
 const cookieParser = require('cookie-parser');
 const crypto = require('crypto');
 const path = require('path');
+const multer = require('multer');
+const webpush = require('web-push');
 const { Pool } = require('pg');
 
 const PORT = process.env.PORT || 3000;
@@ -12,12 +14,12 @@ const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
-const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro'];
+const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
+const TZ_OFFSET = -3; // Argentina
+// Tipos que maneja el cliente. Internos (no se exponen): setting, pushsub.
+const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox'];
 
-if (!process.env.DATABASE_URL) {
-  console.error('Falta DATABASE_URL (agregá Postgres en Railway).');
-  process.exit(1);
-}
+if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');
 
 const pool = new Pool({
@@ -38,71 +40,94 @@ async function migrate() {
   `);
 }
 
+// ---------- helpers DB ----------
+const row = (r) => ({ id: r.id, ...r.data, createdAt: r.created_at, updatedAt: r.updated_at });
+async function loadAll() {
+  const { rows } = await pool.query(`SELECT * FROM items WHERE kind = ANY($1) ORDER BY id`, [KINDS]);
+  const by = {}; KINDS.forEach((k) => (by[k] = []));
+  rows.forEach((r) => by[r.kind].push(row(r)));
+  return by;
+}
+async function getSetting(key) {
+  const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key'=$1 LIMIT 1`, [key]);
+  return rows[0] ? rows[0].data.value : null;
+}
+async function setSetting(key, value) {
+  const r = await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE kind='setting' AND data->>'key'=$1`, [key, { key, value }]);
+  if (!r.rowCount) await pool.query(`INSERT INTO items(kind,data) VALUES ('setting',$1)`, [{ key, value }]);
+}
+async function insert(kind, data) {
+  const { rows } = await pool.query('INSERT INTO items(kind, data) VALUES ($1,$2) RETURNING *', [kind, data]);
+  return row(rows[0]);
+}
+
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
 
 // ---------- auth ----------
 const token = () => crypto.createHmac('sha256', SESSION_SECRET).update('red-ok:' + APP_PASSWORD).digest('hex');
-function safeEq(a, b) {
-  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
-  return x.length === y.length && crypto.timingSafeEqual(x, y);
-}
+function safeEq(a, b) { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); }
 const authed = (req) => !!APP_PASSWORD && safeEq(req.cookies.sid || '', token());
 
 app.post('/api/login', (req, res) => {
-  if (!APP_PASSWORD || !safeEq(req.body.password || '', APP_PASSWORD)) {
-    return res.status(401).json({ error: 'Contraseña incorrecta' });
-  }
-  res.cookie('sid', token(), {
-    httpOnly: true, sameSite: 'lax', secure: req.secure || req.headers['x-forwarded-proto'] === 'https',
-    maxAge: 1000 * 60 * 60 * 24 * 180,
-  });
+  if (!APP_PASSWORD || !safeEq(req.body.password || '', APP_PASSWORD)) return res.status(401).json({ error: 'Contraseña incorrecta' });
+  res.cookie('sid', token(), { httpOnly: true, sameSite: 'lax', secure: req.secure || req.headers['x-forwarded-proto'] === 'https', maxAge: 1000 * 60 * 60 * 24 * 180 });
   res.json({ ok: true });
 });
 app.post('/api/logout', (req, res) => { res.clearCookie('sid'); res.json({ ok: true }); });
 app.get('/api/me', (req, res) => res.json({ authed: authed(req), ai: !!ANTHROPIC_API_KEY }));
 
+// ---------- compartir desde otras apps (PWA share target) ----------
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
+app.post('/share-target', upload.any(), async (req, res, next) => {
+  try {
+    if (!authed(req)) return res.redirect(303, '/');
+    let text = [req.body.title, req.body.text, req.body.url].filter(Boolean).join('\n');
+    (req.files || []).forEach((f) => { if (/text|plain|octet/.test(f.mimetype) || /\.txt$/i.test(f.originalname)) text += '\n' + f.buffer.toString('utf8'); });
+    text = text.trim();
+    if (text.length > 15000) text = '…' + text.slice(-15000); // chats exportados: lo más reciente
+    if (!text) return res.redirect(303, '/');
+    const it = await insert('inbox', { type: 'share', text, date: localDate() });
+    res.redirect(303, '/#/bandeja/' + it.id);
+  } catch (e) { next(e); }
+});
+
 app.use('/api', (req, res, next) => (authed(req) ? next() : res.status(401).json({ error: 'No autorizado' })));
 
 // ---------- CRUD ----------
-const row = (r) => ({ id: r.id, ...r.data, createdAt: r.created_at, updatedAt: r.updated_at });
-
 app.get('/api/all', async (req, res, next) => {
   try {
-    const { rows } = await pool.query('SELECT * FROM items ORDER BY id');
-    const out = {};
-    KINDS.forEach((k) => (out[k + 's'] = []));
-    rows.forEach((r) => out[r.kind + 's'] && out[r.kind + 's'].push(row(r)));
+    const d = await loadAll();
+    const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
+    out.aiMatch = await getSetting('aiMatch');
+    out.digest = await getSetting('digest');
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL };
     res.json(out);
   } catch (e) { next(e); }
 });
 
-function checkKind(req, res) {
-  if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; }
-  return true;
-}
+function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 
 app.post('/api/:kind', async (req, res, next) => {
-  if (!checkKind(req, res)) return;
-  try {
-    const { rows } = await pool.query('INSERT INTO items(kind, data) VALUES ($1,$2) RETURNING *', [req.params.kind, clean(req.body)]);
-    res.json(row(rows[0]));
-  } catch (e) { next(e); }
+  if (!KINDS.includes(req.params.kind)) return next(); // rutas como /api/digest se definen más abajo
+  try { const r = await insert(req.params.kind, clean(req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); res.json(r); } catch (e) { next(e); }
 });
-
 app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
   try {
-    const { rows } = await pool.query(
-      'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *',
-      [clean(req.body), Number(req.params.id), req.params.kind]);
+    const data = clean(req.body);
+    // el campo ai lo escribe solo el servidor: conservar el que esté en la base
+    const sql = req.params.kind === 'contact'
+      ? `UPDATE items SET data = ($1::jsonb - 'ai') || (CASE WHEN data ? 'ai' THEN jsonb_build_object('ai', data->'ai') ELSE '{}'::jsonb END), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
+      : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
+    const { rows } = await pool.query(sql, [data, Number(req.params.id), req.params.kind]);
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
+    if (req.params.kind === 'contact') scheduleTagging();
     res.json(row(rows[0]));
   } catch (e) { next(e); }
 });
-
 app.delete('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
   const id = Number(req.params.id);
@@ -111,110 +136,425 @@ app.delete('/api/:kind/:id', async (req, res, next) => {
     await client.query('BEGIN');
     await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, req.params.kind]);
     if (req.params.kind === 'contact') {
-      // borrar relaciones e intros que lo incluyen; sacarlo de encuentros
       await client.query(`DELETE FROM items WHERE kind IN ('relation','intro') AND ((data->>'a')::int=$1 OR (data->>'b')::int=$1)`, [id]);
+      await client.query(`DELETE FROM items WHERE kind='favor' AND (data->>'contactId')::int=$1`, [id]);
       await client.query(`UPDATE items SET data = jsonb_set(data,'{contactIds}',
         COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
-        WHERE kind='interaction'`, [id]);
+        WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
+      await client.query(`UPDATE items SET data = data - 'introducedBy' WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
     }
     await client.query('COMMIT');
     res.json({ ok: true });
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });
 
+app.put('/api/settings', async (req, res, next) => {
+  try {
+    if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
+    if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
 // ---------- Claude ----------
 async function claude(system, user, maxTokens = 1500) {
   if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
-  const r = await fetch((process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com') + '/v1/messages', {
+  const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
   });
-  const j = await r.json();
+  const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
   return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
 }
-
 function extractJson(text) {
   const s = text.indexOf('{'), e = text.lastIndexOf('}');
   if (s < 0 || e < 0) throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
   return JSON.parse(text.slice(s, e + 1));
 }
+const claudeJson = async (system, user, max) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max));
 
-async function loadAll() {
-  const { rows } = await pool.query('SELECT * FROM items ORDER BY id');
-  const by = {}; KINDS.forEach((k) => (by[k] = []));
-  rows.forEach((r) => by[r.kind].push(row(r)));
-  return by;
+function localDate(d = new Date()) { return new Date(d.getTime() + TZ_OFFSET * 3600e3).toISOString().slice(0, 10); }
+const daysSince = (d) => Math.floor((Date.now() - new Date(d + 'T12:00:00Z').getTime()) / 864e5);
+const SYS_BASE = 'Sos el copiloto de un superconector: alguien que conecta gente por negocios, favores puntuales o simple afinidad, convencido de que cuanta más gente conecta, más oportunidades surgen. Hablás en español rioplatense, directo y concreto.';
+
+// Perfil compacto de cada contacto para los prompts
+function profile(c, names) {
+  const ai = c.ai || {};
+  const parts = [`#${c.id} ${c.name}`];
+  const rub = (c.rubros || []).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
+  if (rub) parts.push('rubros: ' + rub);
+  parts.push('cercanía ' + (c.closeness || 2) + '/5');
+  const offers = [c.canHelp, (ai.offers || []).join(', ')].filter(Boolean).join(' | ');
+  const seeks = [c.seeks, (ai.seeks || []).join(', ')].filter(Boolean).join(' | ');
+  const ints = [c.interests, (ai.interests || []).join(', ')].filter(Boolean).join(' | ');
+  if (offers) parts.push('ofrece: ' + offers);
+  if (seeks) parts.push('busca: ' + seeks);
+  if (ints) parts.push('le interesa: ' + ints);
+  if (c.introducedBy && names[c.introducedBy]) parts.push('te lo presentó ' + names[c.introducedBy]);
+  if (c.notes) parts.push('notas: ' + String(c.notes).slice(0, 160));
+  return parts.join(' · ');
+}
+async function networkContext(d, { maxContacts = 350, withInteractions = false } = {}) {
+  const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name]));
+  const cs = d.contact.slice().sort((a, b) => (b.closeness || 0) - (a.closeness || 0)).slice(0, maxContacts);
+  const about = await getSetting('about');
+  const lines = [];
+  if (about) lines.push('SOBRE EL USUARIO: ' + about);
+  lines.push('CONTACTOS:', ...cs.map((c) => '- ' + profile(c, names)));
+  lines.push('SE CONOCEN ENTRE SÍ (pares de ids): ' + (d.relation.map((r) => `${r.a}-${r.b}`).join(', ') || 'ninguno'));
+  const open = d.request.filter((r) => r.status !== 'resuelto');
+  if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
+  if (d.idea.length) lines.push('IDEAS DEL USUARIO:', ...d.idea.map((i) => `- ${i.title}: necesita ${(i.needs || []).map((n) => n.label).join(', ')}`));
+  if (d.intro.length) lines.push('INTROS YA HECHAS O DESCARTADAS (no repetir): ' + d.intro.map((i) => `${i.a}-${i.b}`).join(', '));
+  if (withInteractions) {
+    const last = d.interaction.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 40);
+    lines.push('ÚLTIMOS ENCUENTROS:', ...last.map((i) => `- ${i.date} con ${(i.contactIds || []).map((x) => names[x]).filter(Boolean).join(', ')}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`));
+  }
+  return lines.join('\n');
 }
 
+// --- etiquetado automático de contactos (normaliza ofrece/busca/intereses) ---
+const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes])).digest('hex');
+let tagTimer = null, tagging = false;
+function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; clearTimeout(tagTimer); tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
+async function tagContacts(force = false) {
+  if (!ANTHROPIC_API_KEY || tagging) return 0;
+  tagging = true;
+  try {
+    const { contact } = await loadAll();
+    const todo = contact.filter((c) => force || !c.ai || c.ai.hash !== hashContact(c));
+    let n = 0;
+    for (let i = 0; i < todo.length; i += 25) {
+      const batch = todo.slice(i, i + 25);
+      const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n');
+      const out = await claudeJson(SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.',
+        `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
+${list}
+
+Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000);
+      for (const c of batch) {
+        const t = out[String(c.id)] || out['#' + c.id]; if (!t) continue;
+        const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash: hashContact(c) };
+        await pool.query(`UPDATE items SET data = data || jsonb_build_object('ai', $1::jsonb) WHERE id=$2 AND kind='contact'`, [ai, c.id]);
+        n++;
+      }
+    }
+    return n;
+  } finally { tagging = false; }
+}
+app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force) }); } catch (e) { next(e); } });
+
+// --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---
+async function runMatch() {
+  await tagContacts();
+  const d = await loadAll();
+  if (d.contact.length < 2) return { intros: [], ideas: [], at: new Date().toISOString() };
+  const ctx = await networkContext(d);
+  const out = await claudeJson(SYS_BASE,
+    `${ctx}
+
+Pensá como el mejor conector de Buenos Aires. Proponé:
+1) "intros": hasta 15 pares de contactos que NO se conocen y NO fueron presentados, que ganarían conociéndose. Tipos: "puntual" (uno resuelve un pedido o necesidad concreta del otro), "negocio" (oferta↔búsqueda, socios, clientes, proveedores, inversión), "afinidad" (se van a llevar bien: intereses, momento de vida, barrio, hobbies). Priorizá cruces entre grupos distintos y lazos débiles. Razón concreta, máx. 25 palabras.
+2) "ideas": hasta 5 ideas o proyectos que podrían nacer juntando a 2-4 personas de la red (y al usuario si encaja). Cada una con quiénes y qué rol cumple cada uno.
+3) "gaps": hasta 3 tipos de persona que le faltan a la red para lo que el usuario y sus contactos buscan.
+
+Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000);
+  const ids = new Set(d.contact.map((c) => c.id));
+  const known = new Set([...d.relation, ...d.intro].map((r) => [r.a, r.b].sort().join('-')));
+  const res = {
+    intros: (out.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && +x.a !== +x.b && !known.has([+x.a, +x.b].sort().join('-'))).map((x) => ({ ...x, a: +x.a, b: +x.b })),
+    ideas: (out.ideas || []).map((i) => ({ ...i, people: (i.people || []).filter((p) => ids.has(+p.id)).map((p) => ({ ...p, id: +p.id })) })),
+    gaps: out.gaps || [],
+    at: new Date().toISOString(),
+  };
+  await setSetting('aiMatch', res);
+  return res;
+}
+app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMatch()); } catch (e) { next(e); } });
+
+// --- procesar texto dictado / compartido ---
 app.post('/api/ai/parse', async (req, res, next) => {
   try {
-    const text = String(req.body.text || '').slice(0, 8000);
+    const text = String(req.body.text || '').slice(0, 15000);
     if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
     const { contact } = await loadAll();
     const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
-    const today = new Date().toISOString().slice(0, 10);
-    const system = `Sos el asistente de una app personal de red de contactos. El usuario te dicta (en español rioplatense) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados. Respondé SOLO un objeto JSON, sin texto alrededor.`;
-    const user = `Hoy es ${today}.
+    const out = await claudeJson(SYS_BASE + ' El usuario te cuenta (dictado, o pegando un chat de WhatsApp) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.',
+      `Hoy es ${localDate()}.
 Contactos existentes (id: nombre (rubros)):
 ${list || '(ninguno)'}
 
-Nota del usuario:
+Texto:
 """${text}"""
 
-Devolvé este JSON:
+Devolvé:
 {
   "date": "YYYY-MM-DD del encuentro (hoy si no se dice)",
-  "summary": "resumen breve de qué se habló",
+  "summary": "resumen breve",
   "pending": "qué quedó pendiente, o vacío",
-  "existingIds": [ids de contactos existentes mencionados que estuvieron presentes o se habló con ellos],
-  "newContacts": [{"name": "...", "rubros": [{"name": "Rubro", "role": "rol corto"}], "canHelp": "...", "interests": "...", "closeness": 1-5}],
+  "existingIds": [ids de contactos existentes con los que estuvo o habló],
+  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null}],
   "togetherKnow": true si las personas mencionadas estaban juntas o se conocen entre sí,
-  "updates": [{"id": id existente, "canHelp": "agregar si se aprendió algo", "interests": "agregar si se aprendió algo"}],
-  "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName": "nombre si es un contacto nuevo", "need": "qué necesita"}],
-  "ideas": [{"title": "...", "needs": ["qué hace falta"]}]
+  "updates": [{"id": id existente, "canHelp":"lo nuevo que se supo","seeks":"...","interests":"..."}],
+  "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName":"nombre si es nuevo", "need":"qué necesita"}],
+  "favors": [{"contactId": id existente, "dir":"di|recibi", "desc":"..."}],
+  "ideas": [{"title":"...","needs":["qué hace falta"]}]
 }
-Usá solo ids de la lista. Si alguien no está en la lista, va en newContacts. Campos vacíos como "" o [].`;
-    const out = extractJson(await claude(system, user));
+Usá solo ids de la lista. En un chat de WhatsApp, el usuario es quien exportó el chat. Campos vacíos como "" o [].`, 2500);
     res.json(out);
   } catch (e) { next(e); }
 });
 
+// --- preguntas libres ---
 app.post('/api/ai/ask', async (req, res, next) => {
   try {
     const q = String(req.body.question || '').slice(0, 2000);
     if (!q.trim()) return res.status(400).json({ error: 'Pregunta vacía' });
-    const d = await loadAll();
-    const name = Object.fromEntries(d.contact.map((c) => [c.id, c.name]));
-    const last = {};
-    d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
-    const ctx = [
-      'CONTACTOS:',
-      ...d.contact.map((c) => `- ${c.name} | rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} | cercanía ${c.closeness || '?'}/5 | puede ayudar con: ${c.canHelp || '-'} | le interesa: ${c.interests || '-'} | último contacto: ${last[c.id] || 'nunca'}${c.notes ? ' | notas: ' + c.notes : ''}`),
-      'SE CONOCEN ENTRE SÍ:',
-      ...d.relation.map((r) => `- ${name[r.a]} ↔ ${name[r.b]}`),
-      'PEDIDOS ABIERTOS:',
-      ...d.request.filter((r) => r.status !== 'resuelto').map((r) => `- ${r.fromId ? name[r.fromId] : 'El usuario'} necesita: ${r.need}`),
-      'IDEAS:',
-      ...d.idea.map((i) => `- ${i.title}: necesita ${(i.needs || []).map((n) => n.label).join(', ')}`),
-      'INTROS YA HECHAS:',
-      ...d.intro.map((i) => `- ${name[i.a]} × ${name[i.b]} (${i.type}, ${i.status})`),
-    ].join('\n');
-    const system = `Sos el copiloto de un superconector: alguien que conecta gente por negocios, favores puntuales o afinidad. Respondés en español rioplatense, directo y breve (máximo ~150 palabras), usando SOLO los datos de su red. Proponé nombres concretos y por qué. Si para algo no hay nadie, decilo y sugerí qué tipo de persona sumar.`;
-    const answer = await claude(system, `${ctx}\n\nPREGUNTA: ${q}`, 800);
+    const ctx = await networkContext(await loadAll(), { withInteractions: true });
+    const answer = await claude(SYS_BASE + ' Respondés breve (máx. ~180 palabras) usando SOLO los datos de la red. Proponé nombres concretos y por qué. Si no hay nadie, decilo y sugerí qué tipo de persona sumar.', `${ctx}\n\nPREGUNTA: ${q}`, 900);
     res.json({ answer });
   } catch (e) { next(e); }
 });
 
+// --- quién resuelve un pedido o necesidad ---
+app.post('/api/ai/solve', async (req, res, next) => {
+  try {
+    const need = String(req.body.need || '').slice(0, 500);
+    const fromId = req.body.fromId ? +req.body.fromId : null;
+    const d = await loadAll();
+    const ctx = await networkContext(d);
+    const from = fromId ? d.contact.find((c) => c.id === fromId)?.name : 'el usuario';
+    const out = await claudeJson(SYS_BASE, `${ctx}
+
+${from} necesita: "${need}".
+¿Quién de la red lo resuelve, directo o porque seguramente conoce a alguien? Si es a través de otro contacto, indicá por quién ("via").
+Formato: {"candidates":[{"id":id,"via":id o null,"why":"máx 20 palabras"}],"missing":"si nadie encaja, qué tipo de persona habría que conseguir, si no vacío"}  (máx. 4 candidatos, excluí a quien pide)`, 1200);
+    const ids = new Set(d.contact.map((c) => c.id));
+    out.candidates = (out.candidates || []).filter((c) => ids.has(+c.id) && +c.id !== fromId).map((c) => ({ ...c, id: +c.id, via: ids.has(+c.via) ? +c.via : null }));
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
+// --- brief antes de ver a alguien ---
+app.post('/api/ai/brief', async (req, res, next) => {
+  try {
+    const id = +req.body.contactId; const d = await loadAll();
+    const c = d.contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
+    const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
+    const knows = d.relation.filter((r) => r.a === id || r.b === id).map((r) => names[r.a === id ? r.b : r.a]);
+    const favs = d.favor.filter((f) => f.contactId === id);
+    const ctx = await networkContext(d);
+    const text = await claude(SYS_BASE + ' Escribí un brief para leer en 30 segundos antes de ver a alguien.',
+      `${ctx}
+
+PERSONA: ${profile(c, names)}
+Conoce a: ${knows.join(', ') || 'nadie cargado'}
+Historial: ${hist.map((i) => `${i.date}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`).join(' | ') || 'sin encuentros'}
+Favores: ${favs.map((f) => (f.dir === 'di' ? 'le diste: ' : 'te dio: ') + f.desc).join(' | ') || 'ninguno registrado'}
+
+Secciones cortas con viñetas: "Contexto" (2 líneas), "Pendientes", "Para preguntarle", "A quién le podés presentar" (nombres de la red y por qué), "Qué le podés pedir". Máx. 170 palabras.`, 900);
+    res.json({ text });
+  } catch (e) { next(e); }
+});
+
+// --- redactar mensajes de intro (doble opt-in) ---
+app.post('/api/ai/intro', async (req, res, next) => {
+  try {
+    const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const a = d.contact.find((x) => x.id === +req.body.a), b = d.contact.find((x) => x.id === +req.body.b);
+    if (!a || !b) return res.status(404).json({ error: 'No existe' });
+    const out = await claudeJson(SYS_BASE + ' Escribís mensajes de WhatsApp naturales, cálidos y cortos, como los escribiría el usuario (tuteo/voseo rioplatense, sin emojis exagerados).',
+      `Quiero presentar a:
+A: ${profile(a, names)}
+B: ${profile(b, names)}
+Motivo: ${req.body.reason || 'a definir'}
+
+Devolvé {"toA":"mensaje privado para A pidiéndole permiso para presentarlo a B, explicando en 1-2 líneas por qué","toB":"lo mismo para B","group":"mensaje para el grupo de los tres, presentando a uno con el otro"} (máx. 60 palabras cada uno)`, 900);
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
+// --- mesa: cómo sentar y de qué hablar ---
+app.post('/api/ai/table', async (req, res, next) => {
+  try {
+    const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const ids = (req.body.ids || []).map(Number);
+    const people = d.contact.filter((c) => ids.includes(c.id));
+    const rel = d.relation.filter((r) => ids.includes(r.a) && ids.includes(r.b)).map((r) => `${names[r.a]} y ${names[r.b]}`);
+    const out = await claudeJson(SYS_BASE + ' Armás mesas donde se generan conexiones.',
+      `Ocasión: ${req.body.occasion || 'cena'}.
+Invitados:
+${people.map((c) => '- ' + profile(c, names)).join('\n')}
+Ya se conocen: ${rel.join('; ') || 'nadie'}
+
+Devolvé {"order":[ids en el orden en que se sientan alrededor de la mesa, contando al usuario como "0"],"pairs":[{"a":id,"b":id,"why":"de qué pueden hablar o qué pueden hacer juntos, máx 18 palabras"}],"opening":"cómo abrir la mesa o presentar al grupo, 2 líneas"}`, 1500);
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
+// --- llegar a alguien que no está (o buscar el objetivo en la red) ---
+app.post('/api/ai/reach', async (req, res, next) => {
+  try {
+    const d = await loadAll(); const ctx = await networkContext(d);
+    const out = await claudeJson(SYS_BASE, `${ctx}
+
+El usuario quiere llegar a: "${String(req.body.target || '').slice(0, 300)}".
+Identificá qué contactos de la red son ese objetivo o están más cerca de él (por rubro, rol, lo que ofrecen o a quién seguramente conocen).
+Formato: {"targetIds":[ids, máx 4, del más al menos probable],"why":"1-2 líneas","ask":"qué pedirle a esa persona para llegar al objetivo final si no es ella misma"}`, 1000);
+    const ids = new Set(d.contact.map((c) => c.id));
+    out.targetIds = (out.targetIds || []).map(Number).filter((x) => ids.has(x));
+    res.json(out);
+  } catch (e) { next(e); }
+});
+
+// ---------- resumen semanal ----------
+async function buildDigest() {
+  const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+  const last = {}; d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
+  const cad = (c) => +c.cadence || { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 }[c.closeness || 2];
+  const cooling = d.contact.filter((c) => (c.closeness || 0) >= 3 && last[c.id] && daysSince(last[c.id]) / cad(c) >= 1.2)
+    .sort((a, b) => daysSince(last[b.id]) / cad(b) - daysSince(last[a.id]) / cad(a)).slice(0, 3);
+  const open = d.request.filter((r) => r.status !== 'resuelto');
+  const pendingOutcome = d.intro.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 21);
+  const inbox = d.inbox.length;
+  let match = await getSetting('aiMatch');
+  if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch(); } catch (e) { console.error('match', e.message); } }
+  const intros = (match?.intros || []).filter((x) => !d.intro.some((i) => [i.a, i.b].sort().join() === [x.a, x.b].sort().join())).slice(0, 3);
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
+  const items = [
+    ...intros.map((x) => ({ kind: 'intro', a: x.a, b: x.b, type: x.type, text: `Presentá a ${names[x.a]} con ${names[x.b]}: ${x.reason}` })),
+    ...open.slice(0, 3).map((r) => ({ kind: 'request', id: r.id, text: `${r.fromId ? names[r.fromId] : 'Vos'} necesita ${r.need}` })),
+    ...cooling.map((c) => ({ kind: 'cooling', id: c.id, text: `${c.name}: ${daysSince(last[c.id])} días sin hablar` })),
+    ...pendingOutcome.slice(0, 3).map((i) => ({ kind: 'outcome', id: i.id, text: `¿Qué pasó con la intro de ${names[i.a]} y ${names[i.b]}?` })),
+  ];
+  if (inbox) items.push({ kind: 'inbox', text: `${inbox} encuentro${inbox > 1 ? 's' : ''} o chat${inbox > 1 ? 's' : ''} para registrar` });
+  let text = `Semana: ${stats.encuentros} encuentros, ${stats.intros} intros, ${stats.nuevos} contactos nuevos.`;
+  if (ANTHROPIC_API_KEY && items.length) {
+    try {
+      text = await claude(SYS_BASE + ' Escribís el resumen semanal del usuario: motivador sin exagerar, concreto.',
+        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${items.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400);
+    } catch (e) { console.error('digest', e.message); }
+  }
+  const digest = { text: text.trim(), items, stats, at: new Date().toISOString() };
+  await setSetting('digest', digest);
+  return digest;
+}
+app.post('/api/digest', async (req, res, next) => { try { res.json(await buildDigest()); } catch (e) { next(e); } });
+
+// ---------- push ----------
+async function vapid() {
+  let k = await getSetting('vapid');
+  if (!k) { k = webpush.generateVAPIDKeys(); await setSetting('vapid', k); }
+  webpush.setVapidDetails('mailto:red@example.com', k.publicKey, k.privateKey);
+  return k;
+}
+async function pushAll(payload) {
+  await vapid();
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`);
+  for (const r of rows) {
+    try { await webpush.sendNotification(r.data, JSON.stringify(payload)); }
+    catch (e) { if (e.statusCode === 404 || e.statusCode === 410) await pool.query('DELETE FROM items WHERE id=$1', [r.id]); else console.error('push', e.message); }
+  }
+  return rows.length;
+}
+app.get('/api/push/key', async (req, res, next) => { try { res.json({ key: (await vapid()).publicKey }); } catch (e) { next(e); } });
+app.post('/api/push/subscribe', async (req, res, next) => {
+  try {
+    const sub = req.body; if (!sub?.endpoint) return res.status(400).json({ error: 'Suscripción inválida' });
+    await pool.query(`DELETE FROM items WHERE kind='pushsub' AND data->>'endpoint'=$1`, [sub.endpoint]);
+    await insert('pushsub', sub);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: 'Las notificaciones funcionan.', url: '/#/resumen' }) }); } catch (e) { next(e); } });
+
+// ---------- calendario (ICS) ----------
+function parseIcsDate(v, params) {
+  if (!v) return null;
+  const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/); if (!m) return null;
+  const [, y, mo, d, h = '12', mi = '00', s = '00', z] = m;
+  const utc = Date.UTC(+y, +mo - 1, +d, +h, +mi, +s);
+  return new Date(z || !m[4] ? utc : utc - TZ_OFFSET * 3600e3); // sin zona: hora argentina
+}
+function parseIcs(text) {
+  const lines = text.replace(/\r\n[ \t]/g, '').split(/\r?\n/);
+  const evs = []; let ev = null;
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') { ev = { attendees: [] }; continue; }
+    if (line === 'END:VEVENT') { if (ev) evs.push(ev); ev = null; continue; }
+    if (!ev) continue;
+    const i = line.indexOf(':'); if (i < 0) continue;
+    const [name, ...params] = line.slice(0, i).split(';'); const val = line.slice(i + 1);
+    if (name === 'SUMMARY') ev.title = val.replace(/\\,/g, ',').replace(/\\n/g, ' ');
+    else if (name === 'UID') ev.uid = val;
+    else if (name === 'DTSTART') ev.start = parseIcsDate(val, params);
+    else if (name === 'DTEND') ev.end = parseIcsDate(val, params);
+    else if (name === 'ATTENDEE') {
+      const cn = (params.find((p) => p.startsWith('CN=')) || '').slice(3).replace(/"/g, '');
+      ev.attendees.push({ name: cn, email: val.replace(/^mailto:/i, '').toLowerCase() });
+    }
+  }
+  return evs;
+}
+async function calendarPoll() {
+  const url = process.env.CALENDAR_ICS_URL || (await getSetting('icsUrl'));
+  if (!url) return { added: 0 };
+  const r = await fetch(url); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
+  const evs = parseIcs(await r.text());
+  const seen = new Set((await getSetting('calSeen')) || []);
+  const d = await loadAll();
+  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const now = Date.now(); let added = 0; const newOnes = [];
+  for (const e of evs) {
+    const end = e.end || e.start; if (!end || !e.uid) continue;
+    const key = e.uid + '|' + end.toISOString();
+    if (seen.has(key)) continue;
+    if (end.getTime() > now || now - end.getTime() > 3 * 864e5) continue; // terminó en los últimos 3 días
+    seen.add(key);
+    const ids = new Set();
+    e.attendees.forEach((a) => d.contact.forEach((c) => { if ((a.email && c.email && norm(c.email) === a.email) || (a.name && norm(c.name) === norm(a.name))) ids.add(c.id); }));
+    d.contact.forEach((c) => { const fn = norm(c.name); if (fn.length > 4 && norm(e.title).includes(fn)) ids.add(c.id); });
+    if (!e.attendees.length && !ids.size && !/(con |reuni|caf|almuer|cena|meet|call|llamada)/i.test(e.title || '')) continue; // eventos personales sin gente
+    await insert('inbox', { type: 'calendar', title: e.title || 'Evento', date: localDate(end), contactIds: [...ids], attendees: e.attendees.filter((a) => a.name || a.email).map((a) => a.name || a.email).slice(0, 10) });
+    added++; newOnes.push(e.title);
+  }
+  await setSetting('calSeen', [...seen].slice(-2000));
+  if (added) await pushAll({ title: '¿Cómo te fue?', body: newOnes.length === 1 ? `Registrá en 10 segundos: ${newOnes[0]}` : `${added} encuentros para registrar`, url: '/#/bandeja' }).catch(() => {});
+  return { added };
+}
+app.post('/api/calendar/sync', async (req, res, next) => { try { res.json(await calendarPoll()); } catch (e) { next(Object.assign(e, { status: 400 })); } });
+
+// ---------- tareas periódicas ----------
+let lastCal = 0;
+async function tick() {
+  try {
+    if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPoll().catch((e) => console.error('cal', e.message)); }
+    // resumen: lunes 9-10 hs (Argentina), una vez por semana
+    const local = new Date(Date.now() + TZ_OFFSET * 3600e3);
+    if (local.getUTCDay() === 1 && local.getUTCHours() === 9) {
+      const wk = localDate();
+      if ((await getSetting('digestSent')) !== wk) {
+        await setSetting('digestSent', wk);
+        const dg = await buildDigest();
+        await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
+      }
+    }
+  } catch (e) { console.error('tick', e.message); }
+}
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'No existe' }));
+
 // ---------- static ----------
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
 
-app.use((err, req, res, next) => {
-  console.error(err);
-  res.status(err.status || 500).json({ error: err.message || 'Error' });
-});
-
-migrate().then(() => app.listen(PORT, () => console.log('Red escuchando en :' + PORT)))
-  .catch((e) => { console.error('Error migrando DB', e); process.exit(1); });
+migrate().then(() => {
+  app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
+  setInterval(tick, 10 * 60e3); setTimeout(tick, 20e3);
+  scheduleTagging();
+}).catch((e) => { console.error('Error migrando DB', e); process.exit(1); });
