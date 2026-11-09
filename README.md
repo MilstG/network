@@ -94,6 +94,10 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Resumen semanal:** los lunes a las 9 (hora local), con notificación push. También avisa los cumpleaños del día.
 
+**Elegir personas:** en todos los lugares donde elegís a alguien (a quién conoce, quién te lo presentó, de quién es un pedido o una idea, con quién es un pendiente, quiénes van sí o sí a la mesa) se busca escribiendo nombre, rubro, ciudad o lista, con flechas y Enter en la compu. Arranca con sugeridos: para "a quién conoce", la gente con la que estuvo en encuentros, quien se lo presentó, los de su rubro y su ciudad. No ofrece a quien ya conoce ni a la persona misma, deja elegir varios de una vez y sumar a alguien nuevo sin salir.
+
+**En la compu:** barra lateral con las secciones, **Agregar**, Buscar y Resumen; el contenido usa el ancho de la pantalla y los paneles se abren centrados, no pegados abajo.
+
 **App instalable y sin conexión**
 - Se instala como app (Android, iPhone, escritorio), con accesos directos para registrar un encuentro o buscar.
 - Sin señal, abre con los últimos datos y guarda lo que cargues; lo sincroniza solo cuando vuelve la conexión. Los chats que compartas sin conexión quedan esperando para procesarse.

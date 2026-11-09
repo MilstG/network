@@ -207,3 +207,64 @@ svg.zoomed:active{cursor:grabbing}
 /* pedidos a Claude en curso: siguen aunque cambies de pantalla */
 .jobs-pill{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top, 0px));z-index:25;background:var(--card);color:var(--tx);border:1px solid var(--line2);padding:7px 14px;border-radius:999px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;box-shadow:0 6px 20px var(--shadow);pointer-events:none;animation:fade .18s ease-out}
 .jobs-pill .spin{width:13px;height:13px}
+
+/* selector de contactos con búsqueda */
+.cpick{margin-top:2px}
+.cp-sel{display:flex;flex-wrap:wrap;gap:6px}
+.cp-sel:not(:empty){margin-bottom:8px}
+.cp-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 3px;border-radius:999px;background:var(--card);border:1px solid var(--line2);font-size:14px;max-width:100%}
+.cp-chip>span:not(.av){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-chip button{width:26px;height:26px;border-radius:13px;border:none;background:transparent;color:var(--mut);display:flex;align-items:center;justify-content:center;flex:none;padding:0}
+.cp-chip button:hover{background:var(--line);color:var(--tx)}
+.cp-chip button svg{width:14px;height:14px}
+.cp-list{display:none;margin-top:6px;border:1px solid var(--line2);border-radius:12px;background:var(--card);max-height:min(320px,42vh);overflow:auto;padding:4px;overscroll-behavior:contain}
+.cpick.open .cp-list{display:block}
+.cp-item{display:flex;width:100%;gap:10px;align-items:center;padding:8px;border:none;background:none;border-radius:8px;text-align:left;color:var(--tx);font:inherit;font-size:14px;min-height:44px}
+.cp-item .grow{display:flex;flex-direction:column;min-width:0}
+.cp-item .cp-n{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cp-item.hi,.cp-item:hover{background:var(--line)}
+.cp-plus{background:var(--line);color:var(--tx)}
+.cp-plus svg{width:14px;height:14px}
+.cp-head{font-size:11px;font-weight:600;color:var(--mut);letter-spacing:.04em;text-transform:uppercase;padding:8px 8px 4px}
+.cp-empty{font-size:14px;color:var(--mut);padding:12px 8px}
+.sheet-actions{margin-top:14px;position:sticky;bottom:calc(-20px - var(--safe-b));background:var(--card);padding:10px 0 calc(4px + var(--safe-b));margin-bottom:calc(-4px - var(--safe-b))}
+.btn:disabled{opacity:.45;cursor:default}
+/* menú de agregar */
+.add-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px}
+.add-tile{display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin:0;padding:12px;min-height:72px;line-height:1.25;color:var(--tx);font:inherit;font-size:14px;font-weight:500;text-align:left}
+.add-tile svg{width:20px;height:20px}
+/* títulos de sección con botones: los botones no se parten */
+.sec-row .btn{white-space:nowrap;flex:none}
+.sec-row .section{min-width:0}
+/* en el celular la barra lateral no existe */
+.nav .nav-top,.nav .nav-extra,.nav .nav-sep{display:none}
+/* paneles: en pantallas anchas, centrados (no pegados abajo) */
+@media (min-width:700px){
+  .sheet{align-items:center;padding:24px}
+  .sheet .panel{border-radius:20px;max-height:min(88vh,820px);padding:20px 24px 24px;animation:pop .16s ease-out;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+  .sheet .handle{display:none}
+  .sheet-actions{bottom:-24px;padding-bottom:4px;margin-bottom:-4px}
+}
+@keyframes pop{from{transform:scale(.97);opacity:0}to{transform:none;opacity:1}}
+/* escritorio: barra lateral y contenido más ancho */
+@media (min-width:1000px){
+  .nav{top:0;bottom:0;right:auto;width:232px;height:auto;padding:20px 12px;border-top:none;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:2px}
+  .nav button{flex-direction:row;justify-content:flex-start;gap:12px;height:42px;padding:0 12px;border-radius:10px;font-size:14px;flex:none;color:var(--tx2)}
+  .nav button:hover{background:var(--card)}
+  .nav button.on{background:var(--card);color:var(--tx);font-weight:600;box-shadow:inset 0 0 0 1px var(--line)}
+  .nav button svg{width:18px;height:18px}
+  .nav .nav-top{display:block;padding:4px 4px 14px}
+  .nav-top .brand{font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:22px;padding:0 8px 14px}
+  .nav .nav-add{flex-direction:row;justify-content:center;gap:8px;height:42px;color:var(--on-tx);font-weight:600}
+  .nav .nav-add:hover{background:var(--tx);opacity:.9}
+  .nav .nav-extra{display:flex}
+  .nav .nav-sep{display:block;height:1px;background:var(--line);margin:10px 8px}
+  .fab{display:none}
+  .wrap.has-nav{max-width:none;margin:0 0 0 232px;padding:28px max(32px,calc((100vw - 232px - 860px) / 2)) 64px}
+  .wrap:not(.has-nav){max-width:680px;padding-top:28px}
+  .toast{bottom:24px;left:calc(50% + 116px)}
+  .jobs-pill{left:calc(50% + 116px)}
+  .m-only{display:none!important}
+  .wrap.has-nav svg[role=img]{max-height:calc(100vh - 170px)}
+  .mapwrap:not(.fs) #mapbox{max-width:min(100%,calc(100vh - 200px));margin:0 auto}
+}
