@@ -322,5 +322,34 @@
     return { ab, ba, ai, bi, shared, score: biz + help + aff, ok };
   }
 
-  return { phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // Palabras que hicieron coincidir a dos personas (para aprender de lo que descartás o de lo que funcionó)
+  const matchTokens = (m) => [...new Set([...(m.ab || []), ...(m.ba || []), ...(m.ai || []), ...(m.bi || []), ...(m.shared || [])])].slice(0, 20);
+  // Aprendizaje: cada sugerencia descartada por "no tiene sentido" baja el peso de sus palabras (×0.6, mínimo 0.2);
+  // cada intro que dio fruto lo sube (×1.15, máximo 1.5)
+  function learnedWeights(intros) {
+    const f = new Map();
+    (intros || []).forEach((i) => {
+      const k = i.status === 'descartada' && i.why === 'sin-sentido' ? 0.6 : i.status === 'dio_fruto' ? 1.15 : 0;
+      if (!k || !Array.isArray(i.tokens)) return;
+      i.tokens.forEach((t) => f.set(t, Math.min(1.5, Math.max(0.2, (f.get(t) || 1) * k))));
+    });
+    return (t) => f.get(t) || 1;
+  }
+  // vCard 3.0 para pasar un contacto (sin notas: solo nombre, rubro y medios de contacto)
+  function buildVcard(c) {
+    const e = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1');
+    const name = String(c.name || '').trim(); const parts = name.split(/\s+/);
+    const last = parts.length > 1 ? parts.slice(-1)[0] : ''; const first = parts.length > 1 ? parts.slice(0, -1).join(' ') : name;
+    const L = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + e(name), `N:${e(last)};${e(first)};;;`];
+    const r = (c.rubros || []).find((x) => x && x.name);
+    if (r) { L.push('ORG:' + e(r.name)); if (r.role) L.push('TITLE:' + e(r.role)); }
+    methodsOf(c).forEach((m) => {
+      if (m.type === 'phone' || m.type === 'whatsapp') L.push(`TEL;TYPE=${m.type === 'whatsapp' ? 'CELL' : 'VOICE'}:${e(m.value)}`);
+      else if (m.type === 'email') L.push('EMAIL;TYPE=INTERNET:' + e(m.value));
+      else { const h = methodHref(m); if (h) L.push('URL:' + e(h)); }
+    });
+    L.push('END:VCARD');
+    return L.join('\r\n') + '\r\n';
+  }
+  return { matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

@@ -45,12 +45,33 @@ async function migrate() {
 
 // ---------- helpers DB ----------
 const row = (r) => ({ id: r.id, ...r.data, createdAt: r.created_at, updatedAt: r.updated_at });
-async function loadAll() {
+// Contactos borrados: quedan 30 días en la papelera (deletedAt) y no aparecen en ningún lado; después se borran de verdad.
+const TRASH_DAYS = 30;
+async function loadAll({ raw = false } = {}) {
   const { rows } = await pool.query(`SELECT * FROM items WHERE kind = ANY($1) ORDER BY id`, [KINDS]);
   const by = {}; KINDS.forEach((k) => (by[k] = []));
   rows.forEach((r) => by[r.kind].push(row(r)));
-  return by;
+  if (raw) return by;
+  const trash = by.contact.filter((c) => c.deletedAt);
+  const out = lib.hideContacts(by, new Set(trash.map((c) => c.id)));
+  out.trash = trash;
+  return out;
 }
+// Lo que puede ver Claude: sin contactos privados y, si así lo elegiste, sin las notas de cada contacto
+async function aiView(d) {
+  const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
+  const v = lib.hideContacts(d, priv);
+  if (priv.size) {
+    // el texto de un encuentro con un privado habla de él, y su pedido no es "del usuario": no van
+    v.interaction = d.interaction.filter((i) => !(i.contactIds || []).some((x) => priv.has(+x)));
+    v.request = d.request.filter((r) => !priv.has(+r.fromId)).map((r) => (priv.has(+r.resolvedBy) ? { ...r, resolvedBy: null } : r));
+    v.inbox = [];
+  }
+  if ((await getSetting('aiNotes')) === false) v.contact = v.contact.map((c) => ({ ...c, notes: '' }));
+  return v;
+}
+const aiData = async () => aiView(await loadAll());
+const PRIVATE_ERR = () => Object.assign(new Error('Este contacto es privado: no se comparte con Claude'), { status: 400 });
 async function getSetting(key) {
   const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key'=$1 LIMIT 1`, [key]);
   return rows[0] ? rows[0].data.value : null;
@@ -276,10 +297,10 @@ app.post('/api/passkey/register/verify', async (req, res, next) => {
 
 // ---------- backups automáticos y restaurar ----------
 async function exportData() {
-  const d = await loadAll();
+  const d = await loadAll({ raw: true });
   const out = { app: 'red', version: 2, exportedAt: new Date().toISOString(), data: {} };
   KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
-  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup') };
+  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes') };
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
@@ -318,7 +339,7 @@ app.post('/api/restore', async (req, res, next) => {
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     const st = b.settings || {};
-    for (const k of ['about', 'icsUrl', 'bridgeMin']) if (st[k] != null) await setSetting(k, st[k]);
+    for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes']) if (st[k] != null) await setSetting(k, st[k]);
     await setSetting('aiMatch', null); await setSetting('notDup', []);
     scheduleTagging();
     res.json({ ok: true, counts: countsOf(b) });
@@ -331,13 +352,29 @@ app.get('/api/all', async (req, res, next) => {
   try {
     const d = await loadAll();
     const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
+    out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink() };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
 
+// La app no ve a los contactos en la papelera (ver loadAll): al guardar algo que los mencionaba, se los devuelve
+// para que recuperar un contacto lo deje exactamente como estaba.
+async function keepTrashedRefs(kind, id, data) {
+  if (!['interaction', 'inbox', 'task', 'request', 'idea', 'contact'].includes(kind)) return data;
+  const { rows: t } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND data ? 'deletedAt'`); if (!t.length) return data;
+  const { rows } = await pool.query('SELECT data FROM items WHERE id=$1', [id]); const old = rows[0]?.data; if (!old) return data;
+  const gone = new Set(t.map((r) => r.id)); const g = (v) => v != null && v !== '' && gone.has(+v); const out = { ...data };
+  if (Array.isArray(old.contactIds)) { const keep = old.contactIds.filter(g); if (keep.length) out.contactIds = [...new Set([...(out.contactIds || []), ...keep])]; }
+  if (kind === 'task' && g(old.contactId) && !out.contactId) out.contactId = old.contactId;
+  if (kind === 'contact' && g(old.introducedBy) && !out.introducedBy) out.introducedBy = old.introducedBy;
+  if ((kind === 'request' || kind === 'idea') && g(old.fromId) && !out.fromId) { out.fromId = old.fromId; if (kind === 'request') out.fromName = old.fromName || ''; }
+  if (kind === 'request' && g(old.resolvedBy) && !out.resolvedBy) out.resolvedBy = old.resolvedBy;
+  if (kind === 'idea' && Array.isArray(out.needs)) { const was = new Map((old.needs || []).filter((n) => g(n.contactId)).map((n) => [n.label, n.contactId])); out.needs = out.needs.map((n) => (!n.contactId && was.has(n.label) ? { ...n, contactId: was.get(n.label) } : n)); }
+  return out;
+}
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 
@@ -348,11 +385,11 @@ app.post('/api/:kind', async (req, res, next) => {
 app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
   try {
-    const data = clean(req.body);
-    // campos que escribe solo el servidor (etiquetas de IA, aviso de seguimiento ya enviado): conservar los de la base
-    const own = { contact: 'ai', intro: 'followupPushed' }[req.params.kind];
+    const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
+    // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
+    const own = { contact: ['ai', 'deletedAt'], intro: ['followupPushed'] }[req.params.kind];
     const sql = own
-      ? `UPDATE items SET data = ($1::jsonb - '${own}') || (CASE WHEN data ? '${own}' THEN jsonb_build_object('${own}', data->'${own}') ELSE '{}'::jsonb END), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
+      ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
     const { rows } = await pool.query(sql, [data, Number(req.params.id), req.params.kind]);
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
@@ -360,26 +397,52 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     res.json(row(rows[0]));
   } catch (e) { next(e); }
 });
+// Borra un contacto de verdad y todo lo que cuelga de él (dentro de una transacción)
+async function purgeContact(client, id) {
+  await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, 'contact']);
+  await client.query(`DELETE FROM items WHERE kind IN ('relation','intro') AND ((data->>'a')::int=$1 OR (data->>'b')::int=$1)`, [id]);
+  await client.query(`DELETE FROM items WHERE kind='favor' AND (data->>'contactId')::int=$1`, [id]);
+  await client.query(`UPDATE items SET data = jsonb_set(data,'{contactIds}',
+    COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
+    WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
+  await client.query(`UPDATE items SET data = data - 'introducedBy' WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
+  await client.query(`UPDATE items SET data = data - 'contactId' WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
+}
+app.post('/api/contacts/:id/restore', async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(`UPDATE items SET data = data - 'deletedAt', updated_at=now() WHERE id=$1 AND kind='contact' RETURNING *`, [+req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Ya no está en la papelera' });
+    res.json(row(rows[0]));
+  } catch (e) { next(e); }
+});
 app.delete('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
   const id = Number(req.params.id);
+  // un contacto va primero a la papelera; ?hard=1 (o si ya estaba en la papelera) lo borra del todo
+  if (req.params.kind === 'contact' && req.query.hard !== '1') {
+    try {
+      const { rowCount } = await pool.query(`UPDATE items SET data = data || jsonb_build_object('deletedAt', $2::text), updated_at=now() WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [id, new Date().toISOString()]);
+      if (rowCount) return res.json({ ok: true, trashed: true });
+    } catch (e) { return next(e); }
+  }
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, req.params.kind]);
-    if (req.params.kind === 'contact') {
-      await client.query(`DELETE FROM items WHERE kind IN ('relation','intro') AND ((data->>'a')::int=$1 OR (data->>'b')::int=$1)`, [id]);
-      await client.query(`DELETE FROM items WHERE kind='favor' AND (data->>'contactId')::int=$1`, [id]);
-      await client.query(`UPDATE items SET data = jsonb_set(data,'{contactIds}',
-        COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
-        WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
-      await client.query(`UPDATE items SET data = data - 'introducedBy' WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
-      await client.query(`UPDATE items SET data = data - 'contactId' WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
-    }
+    if (req.params.kind === 'contact') await purgeContact(client, id);
+    else await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, req.params.kind]);
     await client.query('COMMIT');
     res.json({ ok: true });
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });
+async function purgeTrash() {
+  const { rows } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND data ? 'deletedAt' AND (data->>'deletedAt')::timestamptz < now() - make_interval(days => $1)`, [TRASH_DAYS]);
+  for (const r of rows) {
+    const client = await pool.connect();
+    try { await client.query('BEGIN'); await purgeContact(client, r.id); await client.query('COMMIT'); }
+    catch (e) { await client.query('ROLLBACK'); console.error('papelera', e.message); } finally { client.release(); }
+  }
+  return rows.length;
+}
 
 app.put('/api/settings', async (req, res, next) => {
   try {
@@ -387,6 +450,8 @@ app.put('/api/settings', async (req, res, next) => {
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
+    if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
+    if ('reviewAt' in req.body) await setSetting('reviewAt', /^\d{4}-\d{2}-\d{2}$/.test(req.body.reviewAt) ? req.body.reviewAt : localDate());
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
@@ -450,13 +515,36 @@ app.post('/api/contacts/merge', async (req, res, next) => {
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });
 
+// Cambios en lote desde Buscar: cercanía, agregar/quitar una lista, mandar a la papelera, privado
+app.post('/api/contacts/bulk-update', async (req, res, next) => {
+  try {
+    const ids = [...new Set((req.body.ids || []).map(Number).filter(Boolean))].slice(0, 3000);
+    if (!ids.length) return res.status(400).json({ error: 'No elegiste contactos' });
+    const b = req.body; const now = new Date().toISOString();
+    const { rows } = await pool.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt')`, [ids]);
+    const ch = rows.map((r) => {
+      const d = { ...r.data };
+      if (b.trash) d.deletedAt = now;
+      if (b.closeness != null) d.closeness = Math.min(5, Math.max(1, Math.round(+b.closeness) || 2));
+      if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
+      if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
+      if (b.private != null) d.private = !!b.private;
+      return [r.id, d];
+    });
+    const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(x[1]))]) : { rows: [] };
+    const out = u.map(row);
+    if (b.addTag || b.removeTag || b.private != null) scheduleTagging();
+    res.json({ updated: out });
+  } catch (e) { next(e); }
+});
+
 // Vínculos en lote (ej: todos los que estuvieron en un encuentro se conocen entre sí)
 app.post('/api/relations/bulk', async (req, res, next) => {
   try {
     const source = String(req.body.source || 'manual');
     const { rows } = await pool.query(`SELECT data FROM items WHERE kind='relation'`);
     const have = new Set(rows.map((r) => [+r.data.a, +r.data.b].sort((x, y) => x - y).join('-')));
-    const { rows: cs } = await pool.query(`SELECT id FROM items WHERE kind='contact'`); const ids = new Set(cs.map((r) => r.id));
+    const { rows: cs } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`); const ids = new Set(cs.map((r) => r.id));
     const out = [];
     for (const [a, b] of (req.body.pairs || []).slice(0, 5000)) {
       const k = [+a, +b].sort((x, y) => x - y).join('-');
@@ -524,7 +612,11 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
   const open = d.request.filter((r) => r.status !== 'resuelto');
   if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
   if (d.idea.length) lines.push('IDEAS DEL USUARIO:', ...d.idea.map((i) => `- ${i.title}: necesita ${(i.needs || []).map((n) => n.label).join(', ')}`));
-  if (d.intro.length) lines.push('INTROS YA HECHAS O DESCARTADAS (no repetir): ' + d.intro.map((i) => `${i.a}-${i.b}`).join(', '));
+  const today = localDate();
+  const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
+  if (skip.length) lines.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
+  const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
+  if (nonsense.length) lines.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
   if (withInteractions) {
     const last = d.interaction.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 40);
     lines.push('ÚLTIMOS ENCUENTROS:', ...last.map((i) => `- ${i.date} con ${(i.contactIds || []).map((x) => names[x]).filter(Boolean).join(', ')}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`));
@@ -540,7 +632,7 @@ async function tagContacts(force = false) {
   if (!ANTHROPIC_API_KEY || tagging) return 0;
   tagging = true;
   try {
-    const { contact } = await loadAll();
+    const { contact } = await aiData();
     const todo = contact.filter((c) => force || !c.ai || c.ai.hash !== hashContact(c));
     let n = 0;
     for (let i = 0; i < todo.length; i += 25) {
@@ -566,7 +658,7 @@ app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: awa
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---
 async function runMatch() {
   await tagContacts();
-  const d = await loadAll();
+  const d = await aiData();
   if (d.contact.length < 2) return { intros: [], ideas: [], at: new Date().toISOString() };
   const ctx = await networkContext(d);
   const out = await claudeJson(SYS_BASE,
@@ -580,9 +672,10 @@ Pensá como el mejor conector de Buenos Aires. Proponé:
 
 Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000);
   const ids = new Set(d.contact.map((c) => c.id));
-  const known = new Set([...d.relation, ...d.intro].map((r) => [r.a, r.b].sort().join('-')));
+  const today = localDate();
+  const known = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today))].map((r) => [+r.a, +r.b].sort((x, y) => x - y).join('-')));
   const res = {
-    intros: (out.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && +x.a !== +x.b && !known.has([+x.a, +x.b].sort().join('-'))).map((x) => ({ ...x, a: +x.a, b: +x.b })),
+    intros: (out.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && +x.a !== +x.b && !known.has([+x.a, +x.b].sort((p, q) => p - q).join('-'))).map((x) => ({ ...x, a: +x.a, b: +x.b })),
     ideas: (out.ideas || []).map((i) => ({ ...i, people: (i.people || []).filter((p) => ids.has(+p.id)).map((p) => ({ ...p, id: +p.id })) })),
     gaps: out.gaps || [],
     at: new Date().toISOString(),
@@ -595,7 +688,7 @@ app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMa
 // --- procesar texto dictado / compartido / foto ---
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
 async function parseInstructions() {
-  const { contact } = await loadAll();
+  const { contact } = await aiData();
   const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
   return `Hoy es ${localDate()} (${new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date())}).
 Contactos existentes (id: nombre (rubros)):
@@ -641,7 +734,7 @@ app.post('/api/ai/ask', async (req, res, next) => {
   try {
     const q = String(req.body.question || '').slice(0, 2000);
     if (!q.trim()) return res.status(400).json({ error: 'Pregunta vacía' });
-    const ctx = await networkContext(await loadAll(), { withInteractions: true });
+    const ctx = await networkContext(await aiData(), { withInteractions: true });
     const answer = await claude(SYS_BASE + ' Respondés breve (máx. ~180 palabras) usando SOLO los datos de la red. Proponé nombres concretos y por qué. Si no hay nadie, decilo y sugerí qué tipo de persona sumar.', `${ctx}\n\nPREGUNTA: ${q}`, 900);
     res.json({ answer });
   } catch (e) { next(e); }
@@ -652,9 +745,9 @@ app.post('/api/ai/solve', async (req, res, next) => {
   try {
     const need = String(req.body.need || '').slice(0, 500);
     const fromId = req.body.fromId ? +req.body.fromId : null;
-    const d = await loadAll();
+    const d = await aiData();
     const ctx = await networkContext(d);
-    const from = fromId ? d.contact.find((c) => c.id === fromId)?.name : 'el usuario';
+    const from = fromId ? d.contact.find((c) => c.id === fromId)?.name || 'un contacto' : 'el usuario';
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 ${from} necesita: "${need}".
@@ -669,8 +762,10 @@ Formato: {"candidates":[{"id":id,"via":id o null,"why":"máx 20 palabras"}],"mis
 // --- brief antes de ver a alguien ---
 app.post('/api/ai/brief', async (req, res, next) => {
   try {
-    const id = +req.body.contactId; const d = await loadAll();
-    const c = d.contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
+    const id = +req.body.contactId; const all = await loadAll();
+    const c0 = all.contact.find((x) => x.id === id); if (!c0) return res.status(404).json({ error: 'No existe' });
+    if (c0.private) throw PRIVATE_ERR();
+    const d = await aiView(all); const c = d.contact.find((x) => x.id === id);
     const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
     const knows = d.relation.filter((r) => r.a === id || r.b === id).map((r) => names[r.a === id ? r.b : r.a]);
@@ -692,9 +787,12 @@ Secciones cortas con viñetas: "Contexto" (2 líneas), "Pendientes", "Para pregu
 // --- redactar mensajes de intro (doble opt-in) ---
 app.post('/api/ai/intro', async (req, res, next) => {
   try {
-    const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
-    const a = d.contact.find((x) => x.id === +req.body.a), b = d.contact.find((x) => x.id === +req.body.b);
-    if (!a || !b) return res.status(404).json({ error: 'No existe' });
+    const all = await loadAll();
+    const a0 = all.contact.find((x) => x.id === +req.body.a), b0 = all.contact.find((x) => x.id === +req.body.b);
+    if (!a0 || !b0) return res.status(404).json({ error: 'No existe' });
+    if (a0.private || b0.private) throw PRIVATE_ERR();
+    const d = await aiView(all); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const a = d.contact.find((x) => x.id === a0.id), b = d.contact.find((x) => x.id === b0.id);
     const out = await claudeJson(SYS_BASE + ' Escribís mensajes de WhatsApp naturales, cálidos y cortos, como los escribiría el usuario (tuteo/voseo rioplatense, sin emojis exagerados).',
       `Quiero presentar a:
 A: ${profile(a, names)}
@@ -709,7 +807,7 @@ Devolvé {"toA":"mensaje privado para A pidiéndole permiso para presentarlo a B
 // --- mesa: cómo sentar y de qué hablar ---
 app.post('/api/ai/table', async (req, res, next) => {
   try {
-    const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
+    const d = await aiData(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const ids = (req.body.ids || []).map(Number);
     const people = d.contact.filter((c) => ids.includes(c.id));
     const rel = d.relation.filter((r) => ids.includes(r.a) && ids.includes(r.b)).map((r) => `${names[r.a]} y ${names[r.b]}`);
@@ -727,7 +825,7 @@ Devolvé {"order":[ids en el orden en que se sientan alrededor de la mesa, conta
 // --- llegar a alguien que no está (o buscar el objetivo en la red) ---
 app.post('/api/ai/reach', async (req, res, next) => {
   try {
-    const d = await loadAll(); const ctx = await networkContext(d);
+    const d = await aiData(); const ctx = await networkContext(d);
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 El usuario quiere llegar a: "${String(req.body.target || '').slice(0, 300)}".
@@ -742,8 +840,10 @@ Formato: {"targetIds":[ids, máx 4, del más al menos probable],"why":"1-2 líne
 // --- excusa para escribirle a alguien que se enfría ---
 app.post('/api/ai/reconnect', async (req, res, next) => {
   try {
-    const id = +req.body.contactId; const d = await loadAll();
-    const c = d.contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
+    const id = +req.body.contactId; const all = await loadAll();
+    const c0 = all.contact.find((x) => x.id === id); if (!c0) return res.status(404).json({ error: 'No existe' });
+    if (c0.private) throw PRIVATE_ERR();
+    const d = await aiView(all); const c = d.contact.find((x) => x.id === id);
     const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 6);
     const ctx = await networkContext(d);
@@ -772,7 +872,9 @@ async function buildDigest() {
   const inbox = d.inbox.length;
   let match = await getSetting('aiMatch');
   if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch(); } catch (e) { console.error('match', e.message); } }
-  const intros = (match?.intros || []).filter((x) => !d.intro.some((i) => [i.a, i.b].sort().join() === [x.a, x.b].sort().join())).slice(0, 3);
+  const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
+  const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
+  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
   const items = [
@@ -784,10 +886,14 @@ async function buildDigest() {
   core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? `Hoy cumple ${x.c.name}` : `${x.c.name} cumple en ${x.inDays} día${x.inDays > 1 ? 's' : ''}` }));
   if (inbox) items.push({ kind: 'inbox', text: `${inbox} encuentro${inbox > 1 ? 's' : ''} o chat${inbox > 1 ? 's' : ''} para registrar` });
   let text = `Semana: ${stats.encuentros} encuentros, ${stats.intros} intros, ${stats.nuevos} contactos nuevos.`;
-  if (ANTHROPIC_API_KEY && items.length) {
+  const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
+  const shareable = items.filter((i) => !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
+    && !(i.kind === 'request' && priv.has(d.request.find((r) => r.id === i.id)?.fromId))
+    && !(i.kind === 'outcome' && (() => { const x = d.intro.find((r) => r.id === i.id); return x && (priv.has(x.a) || priv.has(x.b)); })()));
+  if (ANTHROPIC_API_KEY && shareable.length) {
     try {
       text = await claude(SYS_BASE + ' Escribís el resumen semanal del usuario: motivador sin exagerar, concreto.',
-        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${items.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400);
+        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400);
     } catch (e) { console.error('digest', e.message); }
   }
   const digest = { text: text.trim(), items, stats, at: new Date().toISOString() };
@@ -830,9 +936,9 @@ async function calendarPoll() {
   if (!url) return { added: 0 };
   const r = await fetch(url); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
   const evs = parseIcs(await r.text());
+  calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
   const d = await loadAll();
-  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const now = Date.now(); let added = 0; const newOnes = [];
   for (const e of evs) {
     const end = e.end || e.start; if (!end || !e.uid) continue;
@@ -840,9 +946,7 @@ async function calendarPoll() {
     if (seen.has(key)) continue;
     if (end.getTime() > now || now - end.getTime() > 3 * 864e5) continue; // terminó en los últimos 3 días
     seen.add(key);
-    const ids = new Set();
-    e.attendees.forEach((a) => d.contact.forEach((c) => { if ((a.email && core.emailsOf(c).includes(a.email)) || (a.name && norm(c.name) === norm(a.name))) ids.add(c.id); }));
-    d.contact.forEach((c) => { const fn = norm(c.name); if (fn.length > 4 && norm(e.title).includes(fn)) ids.add(c.id); });
+    const ids = new Set(lib.matchEventContacts(e, d.contact));
     if (!e.attendees.length && !ids.size && !/(con |reuni|caf|almuer|cena|meet|call|llamada)/i.test(e.title || '')) continue; // eventos personales sin gente
     await insert('inbox', { type: 'calendar', title: e.title || 'Evento', date: localDate(end), contactIds: [...ids], attendees: e.attendees.filter((a) => a.name || a.email).map((a) => a.name || a.email).slice(0, 10) });
     added++; newOnes.push(e.title);
@@ -851,7 +955,43 @@ async function calendarPoll() {
   if (added) await pushAll({ title: '¿Cómo te fue?', body: newOnes.length === 1 ? `Registrá en 10 segundos: ${newOnes[0]}` : `${added} encuentros para registrar`, url: '/#/bandeja' }).catch(() => {});
   return { added };
 }
-app.post('/api/calendar/sync', async (req, res, next) => { try { res.json(await calendarPoll()); } catch (e) { next(Object.assign(e, { status: 400 })); } });
+let calCache = { at: 0, events: [] }, calPolling = null;
+// un solo sondeo a la vez (el tick, Hoy y "sincronizar" pueden coincidir): si no, se duplican bandeja y avisos
+const calendarPollOnce = () => calPolling || (calPolling = calendarPoll().finally(() => { calPolling = null; }));
+async function calendarEvents(maxAgeMs = 30 * 60e3) {
+  if (Date.now() - calCache.at > maxAgeMs) { try { await calendarPollOnce(); } catch (e) { calCache.at = Date.now(); throw e; } }
+  return calCache.events;
+}
+// Reuniones de hoy con gente de tu red (para Hoy y para el brief)
+async function todayMeetings(date = localDate(), only = () => true) {
+  const url = process.env.CALENDAR_ICS_URL || (await getSetting('icsUrl')); if (!url) return [];
+  const evs = (await calendarEvents()).filter((e) => !e.allDay && localDate(e.start) === date && only(e));
+  if (!evs.length) return [];
+  const { contact } = await loadAll();
+  return evs
+    .map((e) => ({ key: (e.uid || e.title) + '|' + e.start.toISOString(), title: e.title || 'Reunión', start: e.start.toISOString(), end: (e.end || e.start).toISOString(), contactIds: lib.matchEventContacts(e, contact) }))
+    .filter((m) => m.contactIds.length).sort((a, b) => a.start.localeCompare(b.start));
+}
+app.get('/api/calendar/today', async (req, res, next) => { try { res.json({ meetings: await todayMeetings() }); } catch (e) { next(Object.assign(e, { status: 400 })); } });
+// ~30 minutos antes de una reunión con alguien de la red: aviso con el brief
+async function briefPush() {
+  const soon = await todayMeetings(localDate(), (e) => { const t = e.start.getTime() - Date.now(); return t > 0 && t <= 45 * 60e3; });
+  if (!soon.length) return 0;
+  const sent = new Set((await getSetting('briefSent')) || []); if (soon.every((m) => sent.has(m.key))) return 0;
+  const { contact } = await loadAll(); let n = 0;
+  for (const m of soon) {
+    if (sent.has(m.key)) continue; sent.add(m.key);
+    const cs = m.contactIds.map((id) => contact.find((x) => x.id === id)).filter(Boolean); const c = cs.find((x) => !x.private) || cs[0]; if (!c) continue;
+    const mins = Math.max(1, Math.round((new Date(m.start).getTime() - Date.now()) / 60e3));
+    const others = m.contactIds.length > 1 ? ` y ${m.contactIds.length - 1} más` : '';
+    const brief = ANTHROPIC_API_KEY && !c.private; // a los privados no se les arma brief con Claude
+    await pushAll({ title: `En ${mins} min: ${m.title}`.slice(0, 80), body: `Con ${c.name}${others}.${brief ? ' Tocá para leer el brief.' : ''}`, url: `/#/contacto/${c.id}${brief ? '/brief' : ''}`, tag: 'brief-' + m.key }).catch(() => {});
+    n++;
+  }
+  await setSetting('briefSent', [...sent].slice(-300));
+  return n;
+}
+app.post('/api/calendar/sync', async (req, res, next) => { try { res.json(await calendarPollOnce()); } catch (e) { next(Object.assign(e, { status: 400 })); } });
 
 // ---------- tareas periódicas ----------
 const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
@@ -862,13 +1002,18 @@ async function todayItems(date) {
   const late = (i, s) => i[s + 'Asked'] && i[s + 'Ok'] == null && daysSince(i[s + 'AskedAt'] || i.askedAt || i.date) >= 3;
   d.intro.filter((i) => i.status === 'consultando' && (late(i, 'a') || late(i, 'b'))).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
   if (d.inbox.length) out.push(`${d.inbox.length} para registrar`);
+  const rev = (await getSetting('reviewAt')) || '';
+  const fresh = (c) => !c.reviewedAt || daysSince(c.reviewedAt) >= 30; // mismo criterio que reviewList() en la app
+  if ((!rev || daysSince(rev) >= 7) && d.contact.some((c) => fresh(c) && (c.seeks || (c.closeness || 2) >= 3))) out.push('Repaso de 5 minutos');
   return out;
 }
 let lastCal = 0;
 async function tick() {
   try {
-    if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPoll().catch((e) => console.error('cal', e.message)); }
+    if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPollOnce().catch((e) => console.error('cal', e.message)); }
+    await briefPush().catch((e) => console.error('brief push', e.message));
     const now = lib.localClock();
+    if ((await getSetting('trashPurged')) !== now.date) { await setSetting('trashPurged', now.date); await purgeTrash(); }
     // resumen: lunes 9-10 hs (hora local), una vez por semana
     if (now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
