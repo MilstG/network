@@ -148,6 +148,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await wait(300);
     ok((await p.textContent('#sheet')).includes('Respondió por el link: sí'), 'la app muestra que respondió por el link');
     await p.click('#sheet [data-act=close]');
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(edu.id), String(beto.id)]); await wait(300);
+    ok((await p.locator('label[for=ia-a]').textContent()).includes('Beto') && (await p.textContent('#sheet')).includes('Respondió por el link: sí'), 'abierta al revés, cada lado sigue siendo el mismo');
+    await p.click('#sheet [data-act=close]');
     await pub.goto(U + 'si/token-que-no-existe-123'); ok((await pub.textContent('body')).includes('ya no existe'), 'un link inventado no muestra nada');
     await pub.close();
 

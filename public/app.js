@@ -1421,6 +1421,8 @@ function sheetFavor(id) {
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetIntro(d) {
+  // si la intro ya existe, usar su orden: los botones de cada lado (preguntado, sí/no, link) van a esa persona
+  const ex = introFor(+d.a, +d.b); if (ex && +ex.a !== +d.a) d = { ...d, a: ex.a, b: ex.b };
   const a = C(+d.a), b = C(+d.b); if (!a || !b) return;
   // si el panel ya está abierto para este par, se conservan los mensajes que editaste
   const prev = S.introCtx; const keep = {};
