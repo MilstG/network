@@ -20,7 +20,7 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT ?? 'medium'; // low | medium | high | xhigh | max; vacío = no mandarlo
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
-const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task'];
+const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering'];
 
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');
@@ -224,6 +224,44 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
 
 // ---------- link público para que te pidan una intro ----------
 async function requestLink() { return (await getSetting('requestLink')) || null; }
+async function optinByToken(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(token)) return null;
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND (data->'optin'->'a'->>'token' = $1 OR data->'optin'->'b'->>'token' = $1)`, [token]);
+  if (!rows[0]) return null; const d = rows[0].data; const side = d.optin.a?.token === token ? 'a' : 'b';
+  if (Date.now() - Date.parse(d.optin[side].createdAt || 0) > 45 * 864e5) return null; // los links duran 45 días
+  return { id: rows[0].id, d, side, other: side === 'a' ? 'b' : 'a' };
+}
+app.get('/si/:token', async (req, res, next) => { try { if (!(await optinByToken(req.params.token))) return res.status(404).send('Este link ya no existe.'); res.sendFile(path.join(__dirname, 'public', 'si.html')); } catch (e) { next(e); } });
+app.get('/api/public/optin/:token', async (req, res, next) => {
+  try {
+    const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1)`, [[+o.d[o.side], +o.d[o.other]]]);
+    const me = rows.find((r) => r.id === +o.d[o.side])?.data, ot = rows.find((r) => r.id === +o.d[o.other])?.data;
+    if (!me || !ot) return res.status(404).json({ error: 'Este link ya no existe' });
+    const r0 = (ot.rubros || []).find((r) => r && r.name);
+    // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
+    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status });
+  } catch (e) { next(e); }
+});
+app.post('/api/public/optin/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'optin', 30, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
+    const answer = req.body?.answer === 'si' ? 'si' : req.body?.answer === 'no' ? 'no' : null; if (!answer) return res.status(400).json({ error: 'Elegí sí o no' });
+    if (o.d.status && !['consultando', 'propuesta'].includes(o.d.status)) return res.status(409).json({ error: 'Esta intro ya está cerrada' });
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    const s = o.side; const today = localDate();
+    const patch = { [s + 'Ok']: answer === 'si', [s + 'Asked']: true, [s + 'AskedAt']: o.d[s + 'AskedAt'] || today };
+    const entry = { ...o.d.optin[s], answer, note, answeredAt: new Date().toISOString() };
+    const { rows } = await pool.query(`UPDATE items SET data = jsonb_set(data || $2::jsonb, $3::text[], $4::jsonb), updated_at = now() WHERE id=$1 RETURNING data`, [o.id, patch, `{optin,${s}}`, entry]);
+    const d = rows[0].data;
+    const { rows: cs } = await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1)`, [[+d.a, +d.b]]); const nm = Object.fromEntries(cs.map((r) => [r.id, r.name]));
+    const who = nm[+d[s]] || 'Alguien', with_ = nm[+d[o.other]] || 'la otra persona';
+    const both = d.aOk === true && d.bOk === true;
+    pushAll({ title: both ? `¡Los dos dijeron que sí!` : answer === 'si' ? `${who} dijo que sí` : `${who} prefiere no`, body: both ? `Ya podés presentar a ${nm[+d.a] || ''} y ${nm[+d.b] || ''}.` : `A conocer a ${with_}.${note ? ' "' + note.slice(0, 100) + '"' : ''}`, url: '/#/conectar', tag: 'optin-' + o.id }).catch(() => {});
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
 app.get('/pedir/:token', async (req, res, next) => {
   try { const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).send('Este link no existe o fue desactivado.'); res.sendFile(path.join(__dirname, 'public', 'pedir.html')); } catch (e) { next(e); }
 });
@@ -336,7 +374,7 @@ async function exportData() {
   const d = await loadAll({ raw: true });
   const out = { app: 'red', version: 2, exportedAt: new Date().toISOString(), data: {} };
   KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
-  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes') };
+  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes'), myName: await getSetting('myName') };
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
@@ -356,6 +394,19 @@ app.get('/api/backups', async (req, res, next) => { try { const { rows } = await
 app.post('/api/backups', async (req, res, next) => { try { const s2 = await snapshot('manual'); let mailed = false; try { mailed = await mailBackup(s2.data); } catch (e) { console.error('mail backup', e.message); } res.json({ id: s2.id, mailed }); } catch (e) { next(e); } });
 app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(rows[0].data.data); } catch (e) { next(e); } });
 // Reemplaza todos los datos por los del backup (antes guarda una copia de lo actual). Los ids se renuevan y se reescriben las referencias.
+// Link para que cada lado de una intro diga sí o no sin ida y vuelta: /si/<token>
+app.post('/api/intro/:id/optin', async (req, res, next) => {
+  try {
+    const side = req.body.side === 'b' ? 'b' : req.body.side === 'a' ? 'a' : null; if (!side) return res.status(400).json({ error: 'Lado inválido' });
+    const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='intro'`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' });
+    const cur = rows[0].data.optin?.[side];
+    const why = String(req.body.why ?? cur?.why ?? rows[0].data.reason ?? '').trim().slice(0, 400);
+    const entry = cur?.token && !cur.answer ? { ...cur, why } : { token: crypto.randomBytes(16).toString('base64url'), createdAt: new Date().toISOString(), why };
+    await pool.query(`UPDATE items SET data = jsonb_set(data || jsonb_build_object('optin', COALESCE(data->'optin', '{}'::jsonb)), $2::text[], $3::jsonb), updated_at = now() WHERE id=$1`, [+req.params.id, `{optin,${side}}`, entry]);
+    res.json({ token: entry.token, path: '/si/' + entry.token });
+  } catch (e) { next(e); }
+});
+
 app.post('/api/restore', async (req, res, next) => {
   try {
     const b = req.body && req.body.backupId ? (await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data?.data : req.body;
@@ -375,7 +426,7 @@ app.post('/api/restore', async (req, res, next) => {
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     const st = b.settings || {};
-    for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes']) if (st[k] != null) await setSetting(k, st[k]);
+    for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
     await setSetting('aiMatch', null); await setSetting('notDup', []);
     scheduleTagging();
     res.json({ ok: true, counts: countsOf(b) });
@@ -410,7 +461,7 @@ app.get('/api/all', async (req, res, next) => {
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -431,6 +482,11 @@ async function keepTrashedRefs(kind, id, data) {
   return out;
 }
 const taskTitle = (t, byId) => { const c = t.contactId && byId[t.contactId]; return t.type === 'escribir' && c ? `Escribirle a ${c.name.split(' ')[0]}${t.reason ? ': ' + t.reason : ''}` : t.title; };
+// Una intro respondida por link: si la app manda una copia sin esa respuesta, se conserva la del link
+async function keepOptinAnswers(id, data) {
+  const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='intro'`, [id]); const o = rows[0]?.data?.optin; if (!o) return;
+  for (const side of ['a', 'b']) if (o[side]?.answer && data[side + 'Ok'] == null) { data[side + 'Ok'] = o[side].answer === 'si'; data[side + 'Asked'] = true; }
+}
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 
@@ -443,7 +499,8 @@ app.put('/api/:kind/:id', async (req, res, next) => {
   try {
     const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
     // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
-    const own = { contact: ['ai', 'deletedAt'], intro: ['followupPushed'] }[req.params.kind];
+    if (req.params.kind === 'intro') await keepOptinAnswers(Number(req.params.id), data);
+    const own = { contact: ['ai', 'deletedAt'], intro: ['followupPushed', 'optin'] }[req.params.kind];
     const sql = own
       ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
@@ -463,6 +520,11 @@ async function purgeContact(client, id) {
     WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
   await client.query(`UPDATE items SET data = data - 'introducedBy', updated_at = now() WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
   await client.query(`UPDATE items SET data = data - 'contactId', updated_at = now() WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
+  for (const k of ['seen', 'attendees', 'met', 'followed']) {
+    await client.query(`UPDATE items SET updated_at = now(), data = jsonb_set(data, $2::text[],
+      COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->$3) x WHERE x::text <> $4), '[]'::jsonb))
+      WHERE kind IN ('trip','gathering') AND jsonb_typeof(data->$3) = 'array' AND data->$3 @> to_jsonb($1::int)`, [id, `{${k}}`, k, String(id)]);
+  }
 }
 app.post('/api/contacts/:id/restore', async (req, res, next) => {
   try {
@@ -507,6 +569,7 @@ app.put('/api/settings', async (req, res, next) => {
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
+    if ('myName' in req.body) await setSetting('myName', String(req.body.myName || '').trim().slice(0, 80));
     if ('reviewAt' in req.body) await setSetting('reviewAt', /^\d{4}-\d{2}-\d{2}$/.test(req.body.reviewAt) ? req.body.reviewAt : localDate());
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
@@ -554,8 +617,8 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     const sid = String(dropId);
     const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1) AND (
         data->>'a' = $2 OR data->>'b' = $2 OR data->>'contactId' = $2 OR data->>'fromId' = $2 OR data->>'resolvedBy' = $2 OR data->>'introducedBy' = $2
-        OR data->'contactIds' @> $3::jsonb OR data->'needs' @> $4::jsonb)`,
-      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact', 'task'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
+        OR data->'contactIds' @> $3::jsonb OR data->'needs' @> $4::jsonb OR data->'seen' @> $3::jsonb OR data->'attendees' @> $3::jsonb OR data->'met' @> $3::jsonb OR data->'followed' @> $3::jsonb)`,
+      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact', 'task', 'trip', 'gathering'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
     for (const it of items) {
       const nd = lib.remapRefs(it.kind, it.data, dropId, keepId);
       if (!nd) continue;
@@ -875,6 +938,44 @@ Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","ro
   } catch (e) { next(e); }
 });
 
+// --- viajes: a quién ver y quién te puede abrir puertas en el lugar ---
+app.post('/api/ai/trip', async (req, res, next) => {
+  try {
+    const t = (await pool.query(`SELECT * FROM items WHERE id=$1 AND kind='trip'`, [+req.body.id])).rows.map(row)[0]; if (!t) return res.status(404).json({ error: 'No existe' });
+    const d = await aiData();
+    const ctx = await networkContext(d);
+    const out = await claudeJson(SYS_BASE, `${ctx}
+
+El usuario viaja a ${[t.city, t.country].filter(Boolean).join(', ')} del ${t.from || '?'} al ${t.to || '?'}.${t.notes ? ' Para qué: ' + t.notes : ''}
+1) "see": a quién de la red conviene ver allá (vive ahí, viaja seguido, o tiene algo que ver con ese lugar), máx. 6, con por qué en 15 palabras.
+2) "ask": a quién de la red pedirle que le presente gente allá, y qué tipo de gente, máx. 4.
+3) "tip": una línea con cómo aprovechar el viaje como conector.
+Formato: {"see":[{"id":id,"why":"..."}],"ask":[{"id":id,"why":"..."}],"tip":"..."}. Usá solo ids de la red.`, 1200);
+    const ids = new Set(d.contact.map((c) => c.id));
+    res.json({ see: (out.see || []).filter((x) => ids.has(+x.id)).map((x) => ({ id: +x.id, why: String(x.why || '') })), ask: (out.ask || []).filter((x) => ids.has(+x.id)).map((x) => ({ id: +x.id, why: String(x.why || '') })), tip: String(out.tip || '') });
+  } catch (e) { next(e); }
+});
+// --- eventos: a quién buscar, qué intros hacer ahí mismo y de qué hablar ---
+app.post('/api/ai/gathering', async (req, res, next) => {
+  try {
+    const ev = (await pool.query(`SELECT * FROM items WHERE id=$1 AND kind='gathering'`, [+req.body.id])).rows.map(row)[0]; if (!ev) return res.status(404).json({ error: 'No existe' });
+    const d = await aiData();
+    const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const ids = new Set(d.contact.map((c) => c.id));
+    const att = (ev.attendees || []).filter((x) => ids.has(+x));
+    const ctx = await networkContext(d);
+    const out = await claudeJson(SYS_BASE, `${ctx}
+
+Evento: "${ev.title}"${ev.date ? ' el ' + ev.date : ''}${ev.place ? ' en ' + ev.place : ''}.${ev.notes ? ' Notas: ' + ev.notes : ''}
+Van (de la red): ${att.map((x) => `#${x} ${names[x]}`).join(', ') || 'nadie cargado'}.
+1) "seek": a quién de los que van conviene buscar y para qué (máx. 5).
+2) "intros": pares de los que van que conviene presentar ahí mismo (máx. 4), con razón concreta.
+3) "talk": 2-3 temas o preguntas para abrir conversaciones en este evento.
+Formato: {"seek":[{"id":id,"why":"..."}],"intros":[{"a":id,"b":id,"why":"..."}],"talk":["..."]}. Usá solo ids de los que van.`, 1200);
+    const ok = new Set(att.map(Number));
+    res.json({ seek: (out.seek || []).filter((x) => ok.has(+x.id)).map((x) => ({ id: +x.id, why: String(x.why || '') })), intros: (out.intros || []).filter((x) => ok.has(+x.a) && ok.has(+x.b) && +x.a !== +x.b).map((x) => ({ a: +x.a, b: +x.b, why: String(x.why || '') })), talk: (out.talk || []).map(String).slice(0, 3) });
+  } catch (e) { next(e); }
+});
+
 // --- redactar mensajes de intro (doble opt-in) ---
 app.post('/api/ai/intro', async (req, res, next) => {
   try {
@@ -1104,6 +1205,9 @@ const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDat
 async function todayItems(date) {
   const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const byId = Object.fromEntries(d.contact.map((c) => [c.id, c])); const out = [];
   d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.time && t.due === date ? t.time + ' ' : ''}${taskTitle(t, byId)}${t.contactId && nm[t.contactId] && t.type !== 'escribir' ? ' (' + nm[t.contactId] + ')' : ''}`));
+  const until = (x) => Math.round((Date.parse(x + 'T12:00:00Z') - Date.parse(date + 'T12:00:00Z')) / 864e5);
+  d.trip.filter((t) => t.from && until(t.from) >= 1 && until(t.from) <= 3).forEach((t) => out.push(`Viaje a ${t.city || t.country} en ${until(t.from)} día${until(t.from) > 1 ? 's' : ''}`));
+  d.gathering.filter((e) => e.date && until(e.date) >= 0 && until(e.date) <= 1).forEach((e) => out.push(`${until(e.date) ? 'Mañana' : 'Hoy'}: ${e.title}`));
   const stale = d.request.filter((r) => r.status !== 'resuelto' && r.date && daysSince(r.date) >= 14 && (!r.checkedAt || daysSince(r.checkedAt) >= 14)).length;
   if (stale) out.push(`${stale} pedido${stale > 1 ? 's' : ''} sin novedad`);
   core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(`Cumple ${x.c.name}`));

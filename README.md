@@ -33,6 +33,9 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **Conectar**
 - **Pedidos abiertos:** quién lo resuelve, directo o a un salto. Con IA, además, te explica por qué.
 - **Intros sugeridas:** por reglas y por Claude. Al descartar una te pregunta **¿por qué no?**: *ya se conocen* (queda el vínculo), *no tiene sentido* (aprende y sugiere menos cruces de ese tipo), *no es el momento* (vuelve en un mes) o *no me animo*. Las intros que dan fruto también le enseñan qué funciona.
+- **Confirmar la intro con un link:** en cada mensaje de la intro podés sumar un link (`/si/…`) para que la persona responda *Sí, presentame* o *Ahora no* (y deje un comentario) sin bajarse nada. La respuesta queda anotada en la intro y te llega un aviso; cuando dicen que sí los dos, te avisa que ya los podés presentar. Tu nombre para esos links se pone en Resumen → Tu nombre.
+- **Viajes:** "Voy a Madrid del 10 al 15" → a quién de tu red ver allá (y por qué: se enfría, tiene un pedido, un pendiente…), el mensaje listo para avisar que vas, a quién presentar en persona, quién te puede abrir puertas allá, y Claude te ayuda a pensar el viaje. Hoy te avisa unos días antes.
+- **Eventos:** cargás un evento y quiénes van (elegidos de tu red o pegando la lista de asistentes; los que no están se agregan como contactos). Antes: a quién buscar, qué intros hacer ahí mismo y temas para abrir conversaciones. Después: con quién hablaste (queda como encuentro) y los seguimientos con mensaje listo o pendientes para todos.
 - **Pasar el contacto:** desde la intro, mandale a uno la tarjeta (vCard) del otro, sin tus notas.
 - **Doble opt-in por WhatsApp:** Claude redacta los mensajes.
 - **Mesa óptima:** arma una cena o evento que maximiza las conexiones nuevas. Claude te dice cómo sentarlos y de qué pueden hablar.

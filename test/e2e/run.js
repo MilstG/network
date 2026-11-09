@@ -44,7 +44,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   const beto = await api('POST', '/api/contact', { name: 'Beto Local', closeness: 3, canHelp: 'local comercial en Núñez', seeks: 'socio gastronómico', introducedBy: ana.id, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0002' }] });
   const caro = await api('POST', '/api/contact', { name: 'Caro Chef', closeness: 3, canHelp: 'cocina, socio gastronómico', seeks: 'local comercial' });
   const sofi = await api('POST', '/api/contact', { name: 'Sofía Vacía', closeness: 4, rubros: [] });
-  await api('POST', '/api/contact', { name: 'Edu Busca', closeness: 3, canHelp: 'diseño de interiores', seeks: 'local comercial en Núñez' });
+  const edu = await api('POST', '/api/contact', { name: 'Edu Busca', closeness: 3, canHelp: 'diseño de interiores', seeks: 'local comercial en Núñez' });
   await api('POST', '/api/intro', { a: beto.id, b: caro.id, type: 'negocio', date: days(-10), status: 'dio_fruto' });
   await api('POST', '/api/request', { fromId: beto.id, need: 'un contador', status: 'abierto', date: days(-30) });
 
@@ -107,7 +107,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/editar/' + beto.id); await wait(300); await p.fill('#f-city', 'Montevideo'); await p.fill('#f-country', 'Uruguay'); await p.click('#fc button[type=submit]'); await wait(700);
     ok((await p.locator('[data-act=placesearch]').first().innerText()).includes('Montevideo, Uruguay'), 'la ficha muestra ciudad y país');
     await p.goto(U + '#/buscar'); await wait(300); await p.click('[data-act=selmode]'); await p.click(`[data-act=selt][data-id="${caro.id}"]`); await p.click(`[data-act=selt][data-id="${ana.id}"]`);
-    await p.click('[data-act=bulk][data-v=place]'); await p.fill('#bp-city', 'Montevideo'); await p.dispatchEvent('#bp-city', 'change'); await wait(100);
+    await p.click('[data-act=bulk][data-v=place]'); await p.fill('#bp-city', 'Montevideo'); await wait(100);
     ok(await p.inputValue('#bp-country') === 'Uruguay', 'al elegir una ciudad conocida completa el país');
     await p.click('#fbulkplace button[type=submit]'); await wait(800);
     d = await data(); ok(d.contacts.filter((c) => c.city === 'Montevideo' && c.country === 'Uruguay').length === 3, 'cambio de lugar en lote');
@@ -128,6 +128,58 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const vb2 = await vb(); ok(+vb2.split(' ')[2] < +vb0.split(' ')[2] * 0.7, 'pellizcar con dos dedos acerca');
     await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(80); await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(300);
     ok(await vb() === vb0, 'doble toque vuelve a ver todo');
+
+    console.log('Intro con link para responder');
+    await api('PUT', '/api/settings', { myName: 'Gus' });
+    await p.goto(U + '#/conectar'); await wait(400);
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; x.dataset.t = 'negocio'; x.dataset.why = 'Edu busca local y Beto tiene uno'; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await wait(300);
+    await p.click('[data-act=optinlink][data-side=a]'); await wait(700);
+    const link = ((await p.inputValue('#ia-a')).match(/https?:\/\/\S+\/si\/[\w-]+/) || [])[0];
+    ok(!!link, 'el mensaje lleva el link para responder');
+    const pub = await (await browser.newContext()).newPage(); await pub.goto(link); await pub.waitForTimeout(600);
+    ok((await pub.textContent('main')).includes('Gus te quiere presentar a alguien') && (await pub.textContent('main')).includes('Edu Busca'), 'la página pública muestra quién y por qué (sin entrar a la app)');
+    await pub.fill('#note', 'dale, la semana que viene'); await pub.click('button.yes'); await pub.waitForTimeout(600);
+    ok((await pub.textContent('main')).includes('Genial'), 'responder sí desde el link');
+    d = await data(); let it = d.intros.find((i) => i.status === 'consultando' && [i.a, i.b].sort().join() === [beto.id, edu.id].sort().join());
+    ok(it && it.aOk === true && it.optin.a.note === 'dale, la semana que viene', 'la respuesta queda anotada en la intro');
+    const { aOk, ...stale } = it; await api('PUT', `/api/intro/${it.id}`, { ...stale, bAsked: true });
+    d = await data(); it = d.intros.find((i) => i.id === it.id); ok(it.aOk === true && it.optin.a.answer === 'si', 'guardar una copia vieja no borra la respuesta del link');
+    await p.reload(); await wait(1000); await p.goto(U + '#/conectar'); await wait(400);
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await wait(300);
+    ok((await p.textContent('#sheet')).includes('Respondió por el link: sí'), 'la app muestra que respondió por el link');
+    await p.click('#sheet [data-act=close]');
+    await pub.goto(U + 'si/token-que-no-existe-123'); ok((await pub.textContent('body')).includes('ya no existe'), 'un link inventado no muestra nada');
+    await pub.close();
+
+    console.log('Viajes');
+    await p.goto(U + '#/viajes'); await wait(300); await p.click('[data-act=newtrip]'); await p.fill('#tr-city', 'Montevideo'); await p.fill('#tr-country', 'Uruguay'); await p.fill('#tr-from', days(5)); await p.fill('#tr-to', days(8)); await p.click('#ftrip button[type=submit]'); await wait(700);
+    ok(/Para ver · 3/.test(await p.textContent('.wrap')), 'el viaje muestra a los 3 que viven ahí');
+    await p.click('[data-act=tripseen] >> nth=0'); await wait(700); d = await data();
+    ok(d.trips[0].seen.length === 1 && d.interactions.some((i) => i.summary === 'Nos vimos en Montevideo'), '"Lo vi" lo anota como encuentro');
+    await p.click('[data-act=tripwrite] >> nth=0'); await wait(300); ok((await p.inputValue('#rc-msg')).includes('Voy a estar en Montevideo'), 'mensaje listo para avisar que vas'); await p.click('#sheet [data-act=close]');
+    await p.click('[data-act=tripai]'); await wait(800); ok(await p.locator('[data-act=tripai]:has-text("Pensar de nuevo")').count() === 1, 'Claude piensa el viaje');
+    await p.goto(U + '#/hoy'); await wait(400); ok(await p.locator('.card:has-text("Viajás a Montevideo en 5 días")').count() === 1, 'Hoy avisa del viaje que se viene');
+
+    console.log('Eventos');
+    await p.goto(U + '#/eventos'); await wait(300); await p.click('[data-act=newgathering]'); await p.fill('#ga-t', 'Cumbre Fintech'); await p.fill('#ga-d', days(0)); await p.click('#fgath button[type=submit]'); await wait(700);
+    await p.click('[data-act=gathatt]'); await p.fill('#att-paste', 'Ana Abre\nCaro Chef\nZoe Nueva'); await p.fill('#att-q', 'beto'); await wait(100);
+    ok(await p.locator('.att-row:visible').count() === 1, 'buscar en la lista de tu red');
+    await p.check(`.att-c[value="${beto.id}"]`); await p.click('#fatt button[type=submit]'); await wait(700);
+    ok(/Van de tu red · 3/.test(await p.textContent('.wrap')) && (await p.textContent('.wrap')).includes('No están en tu red: Zoe Nueva'), 'pegar la lista de asistentes encuentra a los conocidos');
+    await p.click('[data-act=gathcreate]'); await wait(800); d = await data(); const zoe = d.contacts.find((c) => c.name === 'Zoe Nueva');
+    ok(zoe && d.gatherings[0].attendees.includes(zoe.id), 'los que no estaban se agregan como contactos');
+    await p.check(`.ev-met[value="${zoe.id}"]`); await p.check(`.ev-met[value="${ana.id}"]`); await p.click('[data-act=gathmet]'); await wait(800);
+    d = await data(); ok(d.interactions.some((i) => i.summary === 'En Cumbre Fintech' && i.contactIds.length === 2), 'con quién hablaste queda como encuentro');
+    await p.click('[data-act=gathwrite] >> nth=0'); await wait(300); ok((await p.inputValue('#rc-msg')).includes('verte en Cumbre Fintech'), 'mensaje de seguimiento listo');
+    await p.click('#sheet [data-act=rcdone]'); await wait(800); await p.click('[data-act=gathtasks]'); await wait(800);
+    d = await data(); ok(d.gatherings[0].followed.length === 1 && d.tasks.filter((t) => t.gatherId === d.gatherings[0].id).length === 1, 'seguimientos: uno escrito, pendiente para el otro');
+
+    console.log('Borrar para siempre e intros cerradas');
+    await api('DELETE', `/api/contact/${zoe.id}`); const purged = await api('DELETE', `/api/contact/${zoe.id}?hard=1`);
+    d = await data(); ok(purged.ok && !d.trash.some((c) => c.id === zoe.id) && !d.gatherings[0].attendees.includes(zoe.id) && !d.gatherings[0].met.includes(zoe.id), 'borrar para siempre lo saca también de eventos');
+    { const it2 = d.intros.find((i) => i.optin && i.status === 'consultando'); await api('PUT', `/api/intro/${it2.id}`, { ...it2, status: 'descartada' });
+      const tok = it2.optin.a.token; const r = await fetch(U + 'api/public/optin/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: 'no' }) });
+      ok(r.status === 409, 'una intro cerrada no acepta respuestas por link'); }
 
     console.log('Claude en segundo plano');
     await p.goto(U + '#/conectar'); await wait(400);

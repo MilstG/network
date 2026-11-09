@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>¿Te presento?</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--on:#0F1115;--ok:#7DD87D;--err:#F47C7C;--acc:#F2A541}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--on:#FFFFFF;--ok:#2E9A44;--err:#D64545;--acc:#C77A12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(32px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 10px;line-height:1.2}
+p{color:var(--mut);line-height:1.5;margin:0 0 16px;font-size:15px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 16px}
+.who{font-size:20px;font-weight:700;color:var(--tx)}
+.what{color:var(--mut);font-size:14px;margin-top:4px}
+.why{margin-top:12px;font-size:15px;line-height:1.5;color:var(--tx)}
+label{display:block;font-size:13px;color:var(--mut);margin:8px 0 6px}
+textarea{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:70px;resize:vertical}
+textarea:focus-visible,button:focus-visible{outline:2px solid #4FB3BF;outline-offset:2px}
+.btns{display:flex;flex-direction:column;gap:10px;margin-top:16px}
+button{width:100%;height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer}
+.yes{background:var(--acc);color:#0F1115}
+.no{background:transparent;color:var(--tx);border:1px solid var(--line)}
+button:disabled{opacity:.6}
+#msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
+.done{text-align:center;padding-top:30px}
+.prev{font-size:14px;margin-bottom:12px}
+</style>
+</head>
+<body>
+<main id="m"><p>Cargando…</p></main>
+<script>
+(function () {
+  var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  function done(answer) {
+    m.innerHTML = '<div class="done"><h1>' + (answer === 'si' ? '¡Genial!' : 'Entendido') + '</h1><p>' + (answer === 'si' ? 'Ya le avisé. En breve los presento.' : 'Gracias por avisar. Queda acá.') + '</p></div>';
+  }
+  fetch('/api/public/optin/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Este link ya no existe'); return j; }); }).then(function (d) {
+    var from = d.from ? esc(d.from) : 'Te';
+    var html = '<h1>Hola' + (d.you ? ' ' + esc(d.you) : '') + '!</h1><p>' + (d.from ? from + ' te quiere presentar a alguien.' : 'Te quiero presentar a alguien.') + '</p>';
+    html += '<div class="card"><div class="who">' + esc(d.other.name) + '</div>' + (d.other.what || d.other.place ? '<div class="what">' + esc([d.other.what, d.other.place].filter(Boolean).join(' · ')) + '</div>' : '') + (d.why ? '<div class="why">' + esc(d.why) + '</div>' : '') + '</div>';
+    if (!d.open) { m.innerHTML = html + '<p>Esta intro ya está cerrada.</p>'; return; }
+    if (d.answer) html += '<p class="prev">Ya respondiste que <b>' + (d.answer === 'si' ? 'sí' : 'no') + '</b>. Si cambiaste de idea, elegí de nuevo.</p>';
+    html += '<label for="note">¿Algo que quieras agregar? (opcional)</label><textarea id="note" placeholder="Ej: buenísimo, pero mejor la semana que viene"></textarea>';
+    html += '<div class="btns"><button class="yes" data-a="si">Sí, presentame</button><button class="no" data-a="no">Ahora no</button></div><div id="msg" role="status" aria-live="polite"></div>';
+    m.innerHTML = html;
+    m.querySelectorAll('button[data-a]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var answer = b.getAttribute('data-a'); m.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
+        fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: answer, note: document.getElementById('note').value.trim() }) })
+          .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); })
+          .then(function () { done(answer); })
+          .catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); });
+      });
+    });
+  }).catch(function (err) { m.innerHTML = '<div class="done"><h1>Ups</h1><p>' + esc(err.message) + '</p></div>'; });
+})();
+</script>
+</body>
+</html>

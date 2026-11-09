@@ -89,6 +89,8 @@ function remapRefs(kind, data, from, to) {
   if (kind === 'interaction' || kind === 'inbox') fixArr(d, 'contactIds');
   if (kind === 'request') { fix(d, 'fromId'); fix(d, 'resolvedBy'); }
   if (kind === 'idea') { fix(d, 'fromId'); (d.needs || []).forEach((n) => fix(n, 'contactId')); }
+  if (kind === 'trip') fixArr(d, 'seen');
+  if (kind === 'gathering') ['attendees', 'met', 'followed'].forEach((k) => fixArr(d, k));
   if (kind === 'contact') fix(d, 'introducedBy');
   return ch ? d : null;
 }
@@ -103,6 +105,8 @@ function remapAll(kind, data, map) {
   if (kind === 'interaction' || kind === 'inbox') arr(d, 'contactIds');
   if (kind === 'request') { one(d, 'fromId'); one(d, 'resolvedBy'); }
   if (kind === 'idea') { one(d, 'fromId'); (d.needs || []).forEach((n) => one(n, 'contactId')); }
+  if (kind === 'trip') arr(d, 'seen');
+  if (kind === 'gathering') ['attendees', 'met', 'followed'].forEach((k) => arr(d, k));
   if (kind === 'contact') one(d, 'introducedBy');
   return d;
 }
@@ -133,6 +137,9 @@ function hideContacts(by, ids) {
   out.inbox = (by.inbox || []).map(arr);
   out.task = (by.task || []).map((t) => (g(t.contactId) ? { ...t, contactId: null } : t));
   out.request = (by.request || []).map((r) => (g(r.fromId) || g(r.resolvedBy) ? { ...r, fromId: g(r.fromId) ? null : r.fromId, fromName: g(r.fromId) ? r.fromName || names[r.fromId] || 'Alguien' : r.fromName, resolvedBy: g(r.resolvedBy) ? null : r.resolvedBy } : r));
+  const arrs = (x, ks) => (ks.some((k) => Array.isArray(x[k]) && x[k].some(g)) ? { ...x, ...Object.fromEntries(ks.filter((k) => Array.isArray(x[k])).map((k) => [k, x[k].filter((v) => !g(v))])) } : x);
+  out.trip = (by.trip || []).map((t) => arrs(t, ['seen']));
+  out.gathering = (by.gathering || []).map((e) => arrs(e, ['attendees', 'met', 'followed']));
   out.idea = (by.idea || []).map((i) => (g(i.fromId) || (i.needs || []).some((n) => g(n.contactId)) ? { ...i, fromId: g(i.fromId) ? null : i.fromId, needs: (i.needs || []).map((n) => (g(n.contactId) ? { ...n, contactId: null } : n)) } : i));
   return out;
 }

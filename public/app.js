@@ -43,7 +43,8 @@ const IDB = (() => {
   const tx = (mode, fn) => db().then((d) => new Promise((res, rej) => { const t = d.transaction('kv', mode); const q = fn(t.objectStore('kv')); t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); }));
   return { get: (k) => tx('readonly', (st) => st.get(k)).catch(() => null), set: (k, v) => tx('readwrite', (st) => st.put(v, k)).catch(() => {}), del: (k) => tx('readwrite', (st) => st.delete(k)).catch(() => {}) };
 })();
-const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|settings|relations\/bulk)(\/|$)/;
+// solo el CRUD (y ajustes) se guarda en cola sin conexión; acciones como /api/intro/5/optin necesitan red
+const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|trip|gathering|settings|relations\/bulk)(\/-?\d+)?(\?.*)?$/;
 let tmpSeq = LS.get('red.tmpseq', -1);
 const nextTmp = () => { tmpSeq -= 1; LS.set('red.tmpseq', tmpSeq); return tmpSeq; };
 const queue = () => LS.get('red.queue', []);
@@ -79,11 +80,11 @@ async function flushQueue() {
   try {
     for (;;) {
       const q = queue(); if (!q.length) break; const op = q[0];
-      const url = op.url.replace(/\/(-\d+)(?=\/|$)/g, (m, id) => '/' + (map[id] ?? id));
+      const url = op.url.replace(/\/(-\d+)(?=[/?]|$)/g, (m, id) => '/' + (map[id] ?? id));
       const body = op.body ? fix(op.body) : undefined;
       // depende de algo creado sin conexión que no se pudo guardar: no mandar ids provisorios al servidor
       const hasTmp = (v) => (typeof v === 'number' ? v < 0 : Array.isArray(v) ? v.some(hasTmp) : v && typeof v === 'object' ? Object.values(v).some(hasTmp) : false);
-      if (/\/-\d+(\/|$)/.test(url) || hasTmp(body)) { failed++; LS.set('red.queue', queue().slice(1)); continue; }
+      if (/\/-\d+([/?]|$)/.test(url) || hasTmp(body)) { failed++; LS.set('red.queue', queue().slice(1)); continue; }
       let r;
       try { r = await fetch(url, { method: op.method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
       catch (_) { break; } // sigue sin conexión
@@ -114,7 +115,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
 // Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
-function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
+function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
 // Sincronización liviana: con lo guardado en el teléfono, se piden solo los cambios (y la lista de ids, para ver lo borrado).
 // Una vez por semana, o si algo no cierra, se baja todo.
 async function reload(full) {
@@ -321,7 +322,7 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 function render() {
   const [p, id, sub] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
-  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null) };
+  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null), viajes: vViajes, viaje: () => vViaje(+id), eventos: vEventos, evento: () => vEvento(+id) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
   if (!same && !$sheet.classList.contains('hidden')) closeSheet(); // al cambiar de pantalla no queda un panel abierto encima
@@ -948,7 +949,8 @@ function vDin() {
 function vCon() {
   const f = S.connFilter;
   let b = `<div class="eyebrow">Conectar</div><h1>A quién presentar</h1><p class="sub">Por negocio, por un favor puntual o porque se van a llevar bien.</p>
-  <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="mesa">Mesa óptima</button><button class="btn" data-go="llegar">Llegar a alguien</button></div>`;
+  <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="mesa">Mesa óptima</button><button class="btn" data-go="llegar">Llegar a alguien</button></div>
+  <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="viajes">Viajes</button><button class="btn" data-go="eventos">Eventos</button></div>`;
   const fu = followups();
   if (fu.length) b += `<div class="section">¿Cómo salieron? · ${fu.length}</div>` + fu.slice(0, 5).map((i) => `<div class="card col"><div class="small"><b>${esc(cname(i.a))} × ${esc(cname(i.b))}</b> <span class="tiny muted">· presentados hace ${daysSince(i.date)} días</span></div><div class="row"><button class="btn sm grow" style="color:var(--green)" data-act="introst" data-id="${i.id}" data-v="dio_fruto">Dio fruto</button><button class="btn sm grow" data-act="introst" data-id="${i.id}" data-v="no_funciono">No funcionó</button><button class="btn sm" data-act="snooze" data-id="${i.id}">Todavía no</button></div></div>`).join('');
   const curso = S.data.intros.filter((i) => i.status === 'consultando' && C(i.a) && C(i.b));
@@ -1332,6 +1334,7 @@ function vResumen() {
     b += (dg.items || []).map((x) => { const act = x.kind === 'intro' ? `data-act="intro" data-a="${x.a}" data-b="${x.b}" data-t="${x.type || 'negocio'}" data-why="${esc(x.text)}"` : x.kind === 'cooling' || x.kind === 'birthday' ? `data-go="contacto/${x.id}"` : x.kind === 'inbox' ? 'data-go="bandeja"' : 'data-go="conectar"'; const col = { intro: 'var(--amber)', request: 'var(--teal)', cooling: 'var(--red)', outcome: 'var(--green)', inbox: 'var(--violet)', birthday: 'var(--pink)' }[x.kind]; return `<div class="card row clickable" ${act}><span class="dot" style="background:${col}"></span><span class="grow small">${esc(x.text)}</span><span class="muted">→</span></div>`; }).join('');
   } else b += `<div class="empty">Todavía no hay resumen. Se genera solo los lunes a las 9, o tocá el botón.</div>`;
   b += `<button class="btn full" data-act="digest">${S.ai ? I.spark + ' ' : ''}Generar resumen ahora</button>`;
+  b += `<div class="section">Tu nombre</div><div class="card col"><div class="small muted">Se muestra en los links que mandás (para confirmar una intro).</div><div class="row"><input id="s-name" class="grow" value="${esc(st.myName || '')}" placeholder="Cómo te conocen" autocomplete="name"><button class="btn" data-act="savename">Guardar</button></div></div>`;
   b += `<div class="section">Notificaciones</div><div class="card col"><div class="small muted">Resumen de los lunes y avisos de "¿cómo te fue?" después de cada reunión. En iPhone, primero agregá la app a la pantalla de inicio.</div>${pushOk ? `<div class="row"><button class="btn primary grow" data-act="pushon">Activar</button><button class="btn grow" data-act="pushtest">Probar</button></div>` : '<div class="small" style="color:var(--amber)">Este navegador no soporta notificaciones.</div>'}</div>`;
   b += `<div class="section">Calendario</div><div class="card col">${st.icsEnv ? '<div class="small">Conectado por variable de entorno.</div>' : `<div class="small muted">Google Calendar → Configuración → tu calendario → "Dirección secreta en formato iCal". Pegala acá. Cada 30 minutos reviso las reuniones que terminaron y te pregunto cómo fueron.</div><input id="s-ics" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" value="${esc(st.icsUrl || '')}"><button class="btn" data-act="saveics">Guardar</button>`}<button class="btn" data-act="calsync">Sincronizar ahora</button></div>`;
   if (S.ai) b += `<div class="section">Inteligencia</div><div class="card col"><label for="s-about" style="margin-top:0">Sobre vos (Claude lo usa para pensar conexiones e ideas)</label><textarea id="s-about" placeholder="A qué te dedicás, qué proyectos tenés, qué tipo de gente querés conocer…">${esc(st.about || '')}</textarea><button class="btn" data-act="saveabout">Guardar</button><button class="btn primary" data-act="aianalyze">${I.spark} Analizar toda la red</button><div class="tiny muted">Normaliza qué ofrece, qué busca y qué le interesa a cada uno, y propone intros, ideas y huecos. Se actualiza solo cada semana.</div></div>`;
@@ -1373,14 +1376,19 @@ document.addEventListener('keydown', (e) => {
   else if ((e.key === 'n' || e.key === 'N') && document.querySelector('.fab')) { e.preventDefault(); sheetFab(); }
 });
 // Formulario de contacto con cambios sin guardar
-document.addEventListener('input', (e) => { if (e.target.closest('#fc')) S.dirty = true; });
+document.addEventListener('input', (e) => {
+  if (e.target.closest('#fc')) S.dirty = true;
+  // al elegir (o terminar de escribir) una ciudad que ya usaste, completar el país si está vacío
+  if (/-city$/.test(e.target.id)) { const co = document.getElementById(e.target.id.replace(/city$/, 'country')); const v = norm(e.target.value); if (co && !co.value.trim() && v) { const m = S.data.contacts.find((x) => x.country && norm(x.city || '') === v); if (m) co.value = m.country; } }
+  if (e.target.id === 'att-q') { const q = norm(e.target.value); document.querySelectorAll('.att-row').forEach((r) => { r.style.display = !q || r.dataset.n.includes(q) ? '' : 'none'; }); }
+});
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = `Importar ${n} contacto${n === 1 ? '' : 's'}`; bt.disabled = !n; return; }
   if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast('No pude leer el archivo')); return; }
   if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
   if (e.target.id === 'restore-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; f.text().then((t) => doRestore(JSON.parse(t), 'del archivo')).catch((err) => toast(err instanceof SyntaxError ? 'Ese archivo no es un backup válido' : err.message)); return; }
   if (e.target.id === 'so') { S.searchO = e.target.value; drawResults(); }
-  if (/-city$/.test(e.target.id)) { const co = document.getElementById(e.target.id.replace(/city$/, 'country')); const v = norm(e.target.value); if (co && !co.value && v) { const m = S.data.contacts.find((x) => x.country && norm(x.city || '') === v); if (m) co.value = m.country; } }
+
   if (e.target.classList.contains('m-t')) { const m = K.METHODS[e.target.value]; const inp = e.target.parentNode.querySelector('.m-v'); inp.placeholder = m.ph; inp.type = m.input === 'email' ? 'email' : 'text'; inp.inputMode = m.input === 'tel' ? 'tel' : m.input === 'email' ? 'email' : m.input === 'url' ? 'url' : 'text'; S.dirty = true; }
 });
 window.addEventListener('beforeunload', (e) => { if (S.dirty) e.preventDefault(); });
@@ -1388,7 +1396,7 @@ $sheet.addEventListener('click', (e) => { if (e.target === $sheet) closeSheet();
 const contactOptions = (sel, excl) => S.data.contacts.filter((c) => c.id !== excl).sort((a, b) => a.name.localeCompare(b.name)).map((c) => `<option value="${c.id}" ${+sel === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
 function sheetFab() {
-  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newtrip">Nuevo viaje</button><button class="btn full" data-act="newgathering">Nuevo evento</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
 }
 function sheetReq() {
   openSheet(`<h2>Nuevo pedido</h2><form id="freq"><label for="r-from">¿Quién lo necesita?</label><select id="r-from"><option value="">Vos</option>${contactOptions()}</select>
@@ -1419,12 +1427,17 @@ function sheetIntro(d) {
   if (prev && pairKey(prev.a, prev.b) === pairKey(a.id, b.id) && !$sheet.classList.contains('hidden')) ['ia-a', 'ia-b', 'ia-g'].forEach((k) => { const el = document.getElementById(k); if (el) keep[k] = el.value; });
   S.introCtx = { a: a.id, b: b.id, t: d.t || 'negocio', why: d.why || '', req: d.req || '' };
   const i = introFor(a.id, b.id); const why = d.why ? ` (${String(d.why).replace(/\.$/, '')})` : '';
-  const msg = (x, y) => `Hola ${firstName(x.name)}! Te quiero presentar a ${y.name}${why}. Creo que les puede servir conocerse. ¿Te parece si los conecto?`;
+  const link = (side) => { const o = i?.optin?.[side]; return o?.token && !o.answer ? `\n\nSi te copa, decime acá con un toque: ${location.origin}/si/${o.token}` : ''; };
+  const msg = (x, y) => `Hola ${firstName(x.name)}! Te quiero presentar a ${y.name}${why}. Creo que les puede servir conocerse. ¿Te parece si los conecto?${link(x.id === a.id ? 'a' : 'b')}`;
+  const optin = (side) => { const o = i?.optin?.[side];
+    if (o?.answer) return `<div class="tiny" style="margin-top:4px;color:${o.answer === 'si' ? 'var(--green)' : 'var(--red)'}">Respondió por el link: ${o.answer === 'si' ? 'sí' : 'no'}${o.note ? ` · "${esc(o.note)}"` : ''}</div>`;
+    if (o?.token) return `<div class="tiny muted" style="margin-top:4px">El link para responder va en el mensaje. Te aviso cuando conteste.</div>`;
+    return `<button class="btn sm" style="margin-top:6px" data-act="optinlink" data-side="${side}">+ Link para que responda sí o no</button>`; };
   const both = i && i.aOk && i.bOk; const no = i && (i.aOk === false || i.bOk === false);
   openSheet(`<h2>${esc(a.name)} × ${esc(b.name)}</h2><p class="sub">Doble opt-in: primero preguntale a cada uno si quiere. La app te recuerda si alguno no contesta.</p>
   ${introStepper(i, a, b)}
-  <label for="ia-a">Para ${esc(firstName(a.name))}</label><textarea id="ia-a" style="min-height:70px">${esc(msg(a, b))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${a.id}" data-src="ia-a" data-mark="a">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="a">Ya le pregunté</button></div>
-  <label for="ia-b">Para ${esc(firstName(b.name))}</label><textarea id="ia-b" style="min-height:70px">${esc(msg(b, a))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${b.id}" data-src="ia-b" data-mark="b">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="b">Ya le pregunté</button></div>
+  <label for="ia-a">Para ${esc(firstName(a.name))}</label><textarea id="ia-a" style="min-height:70px">${esc(msg(a, b))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${a.id}" data-src="ia-a" data-mark="a">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="a">Ya le pregunté</button></div>${optin('a')}
+  <label for="ia-b">Para ${esc(firstName(b.name))}</label><textarea id="ia-b" style="min-height:70px">${esc(msg(b, a))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${b.id}" data-src="ia-b" data-mark="b">Enviar por WhatsApp</button><button class="btn sm" data-act="introasked" data-side="b">Ya le pregunté</button></div>${optin('b')}
   ${[b, a].filter((x) => K.methodsOf(x).length).length ? `<div class="row" style="margin-top:10px;flex-wrap:wrap">${[[b, a], [a, b]].filter(([x]) => K.methodsOf(x).length).map(([x, y]) => `<button class="btn sm" data-act="vcard" data-id="${x.id}">Pasarle a ${esc(firstName(y.name))} el contacto de ${esc(firstName(x.name))}</button>`).join('')}</div><div class="tiny muted" style="margin-top:4px">Se comparte como tarjeta de contacto (nombre, rubro y medios), sin tus notas.</div>` : ''}
   <label for="ia-g">Para el grupo (cuando los dos digan que sí)</label><textarea id="ia-g" style="min-height:60px">${esc(`${firstName(a.name)}, te presento a ${b.name}. ${firstName(b.name)}, ${a.name}.${why ? ' Los conecto' + why + '.' : ''} ¡Los dejo charlar!`)}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="" data-src="ia-g">Copiar / compartir</button>
   <div class="col" style="margin-top:14px">${S.ai && !a.private && !b.private ? `<button class="btn full" data-act="introai" data-a="${a.id}" data-b="${b.id}" data-why="${esc(d.why || '')}">${I.spark} Redactar con Claude</button>` : ''}
@@ -1450,12 +1463,13 @@ function reconnectTemplate(c) {
 function sheetReconnect(id, o = {}) {
   const c = C(id); if (!c) return; let [why, msg] = reconnectTemplate(c);
   if (o.reason) { why = `Te anotaste: ${o.reason}.`; msg = `Hola ${firstName(c.name)}! ¿Cómo andás?`; }
+  if (o.why) why = o.why; if (o.msg) msg = o.msg;
   const lc = lastContact(id);
   openSheet(`<h2>Escribirle a ${esc(firstName(c.name))}</h2><p class="sub">${lc ? `Última vez: hace ${daysSince(lc)} días. ` : ''}<span id="rc-why">${esc(why)}</span></p>
   <textarea id="rc-msg" style="min-height:90px">${esc(msg)}</textarea>
   <div class="col" style="margin-top:10px">${S.ai && !c.private ? `<button class="btn full" data-act="rcai" data-id="${id}" data-reason="${esc(o.reason || '')}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn amber full" data-act="wa" data-c="${id}" data-src="rc-msg">Enviar por WhatsApp</button>
-  <button class="btn full" data-act="rcdone" data-id="${id}" data-task="${o.taskId || ''}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  <button class="btn full" data-act="rcdone" data-id="${id}" data-task="${o.taskId || ''}" data-gather="${o.gatherId || ''}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
   S.rcOpen = { id, o }; const dr = S.drafts['rc:' + id]; if (dr) { delete S.drafts['rc:' + id]; fillReconnect(dr); }
 }
 
@@ -1508,6 +1522,10 @@ function hoyItems() {
   S.data.contacts.forEach((c) => (c.events || []).forEach((e, n) => { if (!e.ack && e.at && daysSince(e.at) <= 21) out.push({ k: `e${c.id}.${n}`, kind: 'event', c, e, n }); }));
   S.data.contacts.filter((c) => (c.closeness || 2) >= 3 && (temperature(c) ?? 0) >= 1.2).sort((a, b) => (temperature(b) || 0) * (b.closeness || 2) - (temperature(a) || 0) * (a.closeness || 2)).slice(0, 2).forEach((c) => out.push({ k: 'c' + c.id, kind: 'cold', c }));
   giveBack().slice(0, 2).forEach((x) => out.push({ k: 'g' + x.c.id, kind: 'giveback', ...x }));
+  S.data.trips.forEach((t) => { const n = t.from ? daysUntil(t.from) : 99, end = t.to ? daysUntil(t.to) : n; if (n <= 14 && end >= 0) out.push({ k: 'tr' + t.id, kind: 'trip', t, n }); });
+  S.data.gatherings.forEach((e) => { if (!e.date) return; const n = daysUntil(e.date);
+    if (n >= 0 && n <= 1 && (e.attendees || []).length) out.push({ k: 'ev' + e.id, kind: 'gathering', e, n });
+    else if (n < 0 && n >= -3 && (e.attendees || []).length && !(e.met || []).length) out.push({ k: 'ea' + e.id, kind: 'gathered', e }); });
   thanks().slice(0, 2).forEach((x) => out.push({ k: `th${x.i.id}.${x.p.id}`, kind: 'thank', ...x }));
   staleRequests().slice(0, 2).forEach((r) => out.push({ k: 'r' + r.id, kind: 'stale', r }));
   const inc = profileToAsk(); if (inc) out.push({ k: 'p' + inc.id, kind: 'profile', c: inc });
@@ -1559,6 +1577,10 @@ function hoyCard(x) {
     return card('var(--green)', `<b>Devolvé la mano a ${esc(x.c.name)}</b><br><span class="muted">Te dio: ${esc(x.last.desc)}${x.last.date ? ` · ${fmtDate(x.last.date)}` : ''}${x.owed > 1 ? ` · ${x.owed} favores sin devolver` : ''}</span>${help ? `<br>Busca ${esc(x.c.seeks)} y ${esc(help.c.name)} lo puede ayudar.` : x.c.seeks ? `<br>Busca ${esc(x.c.seeks)}.` : ''}`,
       `${help ? `<button class="btn sm amber" data-act="intro" data-a="${x.c.id}" data-b="${help.c.id}" data-t="puntual" data-why="${esc(x.c.seeks)}">Presentarle a ${esc(firstName(help.c.name))}</button>` : `<button class="btn sm amber" data-act="reconnect" data-id="${x.c.id}">Escribirle</button>`}<button class="btn sm" data-act="addfavor" data-id="${x.c.id}">Ya le devolví</button>`);
   }
+  if (x.kind === 'trip') { const L = tripLocals(x.t).length; const where = esc(x.t.city || x.t.country);
+    return card('var(--teal)', `<b>${x.n > 0 ? `Viajás a ${where} en ${x.n} día${x.n > 1 ? 's' : ''}` : `Estás en ${where}`}</b><br><span class="muted">${L ? `${L} persona${L > 1 ? 's' : ''} de tu red ${x.n > 0 ? 'para ver' : 'está' + (L > 1 ? 'n' : '') + ' ahí'}` : 'Nadie de tu red cargado ahí: mirá a quién pedirle contactos'}.</span>`, `<button class="btn sm primary" data-go="viaje/${x.t.id}">Ver</button>`); }
+  if (x.kind === 'gathering') return card('var(--violet)', `<b>${x.n ? 'Mañana' : 'Hoy'}: ${esc(x.e.title)}</b><br><span class="muted">Van ${x.e.attendees.length} de tu red. Mirá a quién buscar.</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">Ver</button>`);
+  if (x.kind === 'gathered') return card('var(--violet)', `<b>¿Con quién hablaste en ${esc(x.e.title)}?</b><br><span class="muted">Anotalo y armá los seguimientos.</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">Anotar</button>`);
   if (x.kind === 'thank') return card('var(--green)', `<b>Contale a ${esc(x.p.name)}</b><br><span class="muted">Te presentó a ${esc(x.c.name)}, y la intro de ${esc(firstName(x.c.name))} con ${esc(x.other.name)} dio fruto.</span>`, `<button class="btn sm amber" data-act="thank" data-i="${x.i.id}" data-p="${x.p.id}" data-c="${x.c.id}">Agradecerle</button><button class="btn sm" data-act="thankdone" data-i="${x.i.id}" data-p="${x.p.id}">Listo</button>`);
   if (x.kind === 'stale') { const r = x.r; const who = r.fromId && C(r.fromId) ? C(r.fromId) : null; const name = who ? who.name : r.fromName || '';
     return card('var(--teal)', `<b>${name ? `¿${esc(firstName(name))} sigue necesitando` : '¿Seguís necesitando'} ${esc(r.need)}?</b><br><span class="muted">Pedido abierto hace ${daysSince(r.date)} días.</span>`, `${who ? `<button class="btn sm amber" data-act="staleask" data-id="${r.id}">Preguntarle</button>` : ''}<button class="btn sm" data-act="stalekeep" data-id="${r.id}">Sigue</button><button class="btn sm" data-act="reqdone" data-id="${r.id}">Ya está</button>`); }
@@ -1689,6 +1711,119 @@ function vArbol(id) {
   b += `<div class="section">Quién te abrió más puertas</div>` + top.map((c) => `<div class="card row clickable" data-go="arbol/${c.id}">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${(t.kids.get(c.id) || []).length} directo${(t.kids.get(c.id) || []).length === 1 ? '' : 's'} · ${t.size(c.id)} en total</div></div><span class="muted">→</span></div>`).join('');
   const withKids = t.roots.filter((r) => t.size(r) > 0), alone = t.roots.filter((r) => !t.size(r));
   b += `<div class="section">Cómo creció tu red</div><div class="card"><div class="small b" style="margin-bottom:4px">Vos</div>${treeHtml(withKids, 0, new Set())}${alone.length ? `<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">${alone.length} que conociste directo y no te presentaron a nadie</summary>${treeHtml(alone, 0, new Set())}</details>` : ''}</div>`;
+  return shell(b, 'form');
+}
+
+// ---------------- VIAJES Y EVENTOS: por qué ver a alguien ----------------
+const fmtRange = (a, b) => { if (!a) return ''; if (!b || a === b) return fmtDate(a); const [, m1, d1] = a.split('-'), [, m2] = b.split('-'); return m1 === m2 && a.slice(0, 4) === b.slice(0, 4) ? `${+d1}–${fmtDate(b)}` : `${fmtDate(a)} – ${fmtDate(b)}`; };
+// Razones para buscar a alguien (en un viaje o en un evento), con un puntaje para ordenar
+function meetReasons(c, solvers) {
+  const r = []; let sc = (c.closeness || 2) * 0.5;
+  const lc = lastContact(c.id), t = temperature(c);
+  if (t != null && t >= 1) { r.push(`hace ${daysSince(lc)} días que no hablan`); sc += 2; }
+  S.data.requests.filter((q) => q.status !== 'resuelto' && q.fromId === c.id).slice(0, 1).forEach((q) => { r.push(`te pidió ${q.need}`); sc += 1.5; });
+  openTasks().filter((k) => k.contactId === c.id).slice(0, 1).forEach((k) => { r.push(`pendiente: ${taskTitle(k)}`); sc += 1.5; });
+  const sol = solvers && solvers.get(c.id); if (sol) { r.push(`puede ayudar con "${sol.need}"`); sc += 1.5; }
+  const sg = suggestions().find((x) => x.a === c.id || x.b === c.id); if (sg) { r.push(`debería conocer a ${firstName(cname(sg.a === c.id ? sg.b : sg.a))}`); sc += 1; }
+  if ((c.closeness || 2) >= 4) r.push('cercano');
+  return { r, sc };
+}
+// quién de tu red resuelve cada pedido abierto (una vez por pantalla)
+function solversMap() { const m = new Map(); S.data.requests.filter((q) => q.status !== 'resuelto').forEach((q) => whoSolves(q.need, q.fromId).slice(0, 2).forEach((x) => { if (!m.has(x.c.id)) m.set(x.c.id, q); })); return m; }
+const tripLocals = (t) => S.data.contacts.filter((c) => (t.city ? K.samePlace(c, t) === 'city' : !!t.country && K.samePlace(c, t) !== ''));
+
+function sheetTrip(t = {}) {
+  openSheet(`<h2>${t.id ? 'Editar viaje' : 'Nuevo viaje'}</h2><form id="ftrip" data-id="${t.id || ''}">${placeInputs(t, 'tr')}
+  <div class="grid2"><div><label for="tr-from">Desde</label><input id="tr-from" type="date" required value="${esc(t.from || '')}"></div><div><label for="tr-to">Hasta</label><input id="tr-to" type="date" value="${esc(t.to || '')}"></div></div>
+  <label for="tr-notes">Para qué vas (opcional)</label><input id="tr-notes" value="${esc(t.notes || '')}" placeholder="Feria de vinos, reuniones con inversores…">
+  <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="tripdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+function vViajes() {
+  const d0 = today(); const all = S.data.trips.slice().sort((a, b) => (a.from || '').localeCompare(b.from || ''));
+  const up = all.filter((t) => (t.to || t.from || '') >= d0), past = all.filter((t) => (t.to || t.from || '') < d0).reverse();
+  const row = (t) => { const L = tripLocals(t).length; return `<div class="card row clickable" data-go="viaje/${t.id}"><span style="color:var(--teal)">${I.pin}</span><div class="grow"><div class="b">${esc(K.placeOf(t) || 'Viaje')}</div><div class="tiny muted">${fmtRange(t.from, t.to)} · ${L} persona${L === 1 ? '' : 's'} de tu red</div></div><span class="muted">→</span></div>`; };
+  let b = header('Viajes', `<button class="btn sm" data-act="newtrip">+ Viaje</button>`);
+  b += up.length ? up.map(row).join('') : `<div class="empty">Cargá un viaje y te armo a quién ver allá, a quién presentar y a quién pedirle contactos.</div>`;
+  if (past.length) b += `<div class="section">Anteriores</div>` + past.slice(0, 10).map(row).join('');
+  return shell(b, 'form');
+}
+function vViaje(id) {
+  const t = S.data.trips.find((x) => x.id === id); if (!t) return shell(header('Viaje') + '<div class="empty">No existe ese viaje.</div>', 'form');
+  const where = t.city || t.country; const locals = tripLocals(t); const seen = new Set(t.seen || []); const solvers = solversMap();
+  const ranked = locals.map((c) => ({ c, ...meetReasons(c, solvers) })).sort((a, b) => b.sc - a.sc);
+  const msg = (c) => `Hola ${firstName(c.name)}! Voy a estar en ${where}${t.from ? ` ${t.to && t.to !== t.from ? `del ${fmtDate(t.from)} al ${fmtDate(t.to)}` : `el ${fmtDate(t.from)}`}` : ''}. ¿Te va que nos veamos?`;
+  let b = header(esc(K.placeOf(t) || 'Viaje'), `<button class="btn sm" data-act="tripedit" data-id="${t.id}">Editar</button>`);
+  b += `<div class="small muted" style="margin-bottom:8px">${fmtRange(t.from, t.to)}${t.notes ? ' · ' + esc(t.notes) : ''}</div>`;
+  b += `<div class="section">Para ver · ${ranked.length}</div>`;
+  b += ranked.length ? ranked.map((x) => `<div class="card col" style="gap:6px"><div class="row">${av(x.c, 'sm')}<span class="grow small"><b class="clickable" data-go="contacto/${x.c.id}">${esc(x.c.name)}</b>${x.r.length ? `<br><span class="tiny muted">${esc(x.r.slice(0, 3).join(' · '))}</span>` : ''}</span></div><div class="row" style="flex-wrap:wrap">${seen.has(x.c.id) ? `<span class="tiny row" style="gap:4px;color:var(--green)">${sv('<path d="M5 12l5 5L20 7"/>', 14)}Lo viste</span>` : `<button class="btn sm amber" data-act="tripwrite" data-id="${x.c.id}" data-msg="${esc(msg(x.c))}" data-why="${esc('Viaje a ' + where)}">Escribirle</button><button class="btn sm" data-act="tripseen" data-trip="${t.id}" data-id="${x.c.id}">Lo vi</button>`}</div></div>`).join('')
+    : `<div class="empty">No tenés a nadie cargado en ${esc(where)}. Si alguien vive ahí, cargale la ciudad en su ficha (o elegí varios en Buscar → Lugar).</div>`;
+  // presentar entre ellos aprovechando el viaje
+  const ids = new Set(locals.map((c) => c.id)); const pairs = suggestions().filter((x) => ids.has(x.a) && ids.has(x.b)).slice(0, 3);
+  if (pairs.length) b += `<div class="section">Presentalos en persona</div>` + pairs.map((x) => `<div class="card col" style="gap:6px"><div class="small"><b>${esc(cname(x.a))} × ${esc(cname(x.b))}</b><br><span class="muted">${esc(x.reason)}</span></div><div><button class="btn sm amber" data-act="intro" data-a="${x.a}" data-b="${x.b}" data-t="${x.type}" data-why="${esc(x.reason)}">Presentar</button></div></div>`).join('');
+  // quién te puede abrir puertas allá: conoce a gente del lugar, o lo menciona
+  const adj = adjacency(); const k = norm(where).trim(); const kre = new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`); // "Roma" no matchea "aroma"
+  const bridges = S.data.contacts.filter((c) => !ids.has(c.id)).map((c) => ({ c, n: [...(adj.get(c.id) || [])].filter((x) => ids.has(x)).length, m: norm([offersText(c), c.notes, (c.events || []).map((e) => e.text).join(' ')].join(' ')).match(kre) })).filter((x) => x.n || x.m).sort((a, b) => b.n - a.n).slice(0, 5);
+  if (bridges.length) b += `<div class="section">Te pueden abrir puertas allá</div>` + bridges.map((x) => `<div class="card row clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}<span class="grow small"><b>${esc(x.c.name)}</b><br><span class="tiny muted">${x.n ? `conoce a ${x.n} en ${esc(where)}` : `tiene que ver con ${esc(where)}`}</span></span></div>`).join('');
+  if (S.ai) {
+    const A = S.tripAi?.[t.id];
+    b += `<div class="section">Con Claude</div>`;
+    if (A) b += `<div class="card col" style="gap:8px">${A.tip ? `<div class="small" style="line-height:1.45">${esc(A.tip)}</div>` : ''}${A.see.map((x) => `<div class="row small">${av(C(x.id), 'sm')}<span class="grow"><b class="clickable" data-go="contacto/${x.id}">${esc(cname(x.id))}</b><br><span class="tiny muted">Verlo: ${esc(x.why)}</span></span></div>`).join('')}${A.ask.map((x) => `<div class="row small">${av(C(x.id), 'sm')}<span class="grow"><b class="clickable" data-go="contacto/${x.id}">${esc(cname(x.id))}</b><br><span class="tiny muted">Pedirle contactos: ${esc(x.why)}</span></span></div>`).join('')}</div>`;
+    b += `<button class="btn full" data-act="tripai" data-id="${t.id}">${I.spark} ${A ? 'Pensar de nuevo' : 'Pensar el viaje con Claude'}</button>`;
+  }
+  return shell(b, 'form');
+}
+
+function sheetGathering(e = {}) {
+  openSheet(`<h2>${e.id ? 'Editar evento' : 'Nuevo evento'}</h2><form id="fgath" data-id="${e.id || ''}"><label for="ga-t">Qué</label><input id="ga-t" required value="${esc(e.title || '')}" placeholder="Conferencia de fintech, cena de ex alumnos…">
+  <div class="grid2"><div><label for="ga-d">Cuándo</label><input id="ga-d" type="date" required value="${esc(e.date || '')}"></div><div><label for="ga-p">Dónde (opcional)</label><input id="ga-p" value="${esc(e.place || '')}" placeholder="Hotel Faena"></div></div>
+  <label for="ga-n">Notas (opcional)</label><input id="ga-n" value="${esc(e.notes || '')}" placeholder="Qué querés sacar de este evento">
+  <div class="row" style="margin-top:14px">${e.id ? `<button type="button" class="btn danger" data-act="gathdel" data-id="${e.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+function sheetAttendees(e) {
+  const on = new Set(e.attendees || []);
+  openSheet(`<h2>Quiénes van</h2><form id="fatt" data-id="${e.id}"><label for="att-paste">¿Tenés la lista de asistentes? Pegala (un nombre por línea)</label><textarea id="att-paste" style="min-height:70px" placeholder="Paula Ríos&#10;Esteban Gil"></textarea>
+  <label for="att-q">O elegí de tu red</label><input id="att-q" type="search" placeholder="Buscar…" autocomplete="off">
+  <div class="col" id="att-list" style="gap:0;max-height:40vh;overflow:auto;margin-top:6px">${S.data.contacts.slice().sort((a, b) => (on.has(b.id) - on.has(a.id)) || a.name.localeCompare(b.name)).map((c) => `<label class="check att-row" data-n="${esc(norm(c.name + ' ' + rubrosOf(c).map((r) => r.name).join(' ')))}"><input type="checkbox" class="att-c" value="${c.id}" ${on.has(c.id) ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('')}</div>
+  <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+function vEventos() {
+  const d0 = today(); const all = S.data.gatherings.slice().sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const up = all.filter((e) => (e.date || '') >= d0), past = all.filter((e) => (e.date || '') < d0).reverse();
+  const row = (e) => `<div class="card row clickable" data-go="evento/${e.id}"><span style="color:var(--violet)">${I.today}</span><div class="grow"><div class="b">${esc(e.title)}</div><div class="tiny muted">${fmtDate(e.date)}${e.place ? ' · ' + esc(e.place) : ''} · ${(e.attendees || []).length} de tu red${(e.met || []).length ? ` · hablaste con ${e.met.length}` : ''}</div></div><span class="muted">→</span></div>`;
+  let b = header('Eventos', `<button class="btn sm" data-act="newgathering">+ Evento</button>`);
+  b += up.length ? up.map(row).join('') : `<div class="empty">Cargá un evento con quiénes van: te digo a quién buscar y qué intros hacer ahí mismo, y después te armo los seguimientos.</div>`;
+  if (past.length) b += `<div class="section">Anteriores</div>` + past.slice(0, 15).map(row).join('');
+  return shell(b, 'form');
+}
+function vEvento(id) {
+  const e = S.data.gatherings.find((x) => x.id === id); if (!e) return shell(header('Evento') + '<div class="empty">No existe ese evento.</div>', 'form');
+  const att = (e.attendees || []).map(C).filter(Boolean); const ids = new Set(att.map((c) => c.id)); const after = e.date && e.date <= today();
+  const met = new Set(e.met || []), fol = new Set(e.followed || []); const un = (S.evUnmatched || {})[e.id] || [];
+  let b = header(esc(e.title), `<button class="btn sm" data-act="gathedit" data-id="${e.id}">Editar</button>`);
+  b += `<div class="small muted" style="margin-bottom:8px">${fmtDate(e.date)}${e.place ? ' · ' + esc(e.place) : ''}${e.notes ? ' · ' + esc(e.notes) : ''}</div>`;
+  b += `<div class="sec-row"><div class="section">Van de tu red · ${att.length}</div><button class="btn sm" data-act="gathatt" data-id="${e.id}">+ Agregar</button></div>`;
+  b += att.length ? `<div class="tags">${att.map((c) => `<span class="person clickable" data-go="contacto/${c.id}">${av(c, 'sm')}${esc(c.name)}</span>`).join('')}</div>` : `<div class="small muted">Agregá quiénes van (o pegá la lista de asistentes).</div>`;
+  if (un.length) b += `<div class="card col" style="margin-top:8px;gap:6px"><div class="small">No están en tu red: ${esc(un.join(', '))}</div><div><button class="btn sm" data-act="gathcreate" data-id="${e.id}">Agregarlos como contactos</button></div></div>`;
+  if (after) {
+    b += `<div class="section">¿Con quién hablaste?</div>`;
+    b += att.length ? `<div class="card col" style="gap:0">${att.map((c) => `<label class="check"><input type="checkbox" class="ev-met" value="${c.id}" ${met.has(c.id) ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('')}<button class="btn primary" style="margin-top:8px" data-act="gathmet" data-id="${e.id}">Guardar</button></div>` : '';
+    const M = [...met].map(C).filter(Boolean);
+    if (M.length) {
+      b += `<div class="sec-row"><div class="section">Seguimientos · ${M.filter((c) => fol.has(c.id)).length}/${M.length}</div>${M.some((c) => !fol.has(c.id) && !openTasks().some((t) => t.contactId === c.id && t.gatherId === e.id)) ? `<button class="btn sm" data-act="gathtasks" data-id="${e.id}">Pendientes para todos</button>` : ''}</div>`;
+      b += M.map((c) => `<div class="card row">${av(c, 'sm')}<span class="grow small"><b class="clickable" data-go="contacto/${c.id}">${esc(c.name)}</b></span>${fol.has(c.id) ? `<span class="tiny row" style="gap:4px;color:var(--green)">${sv('<path d="M5 12l5 5L20 7"/>', 14)}Le escribiste</span>` : `<button class="btn sm amber" data-act="gathwrite" data-ev="${e.id}" data-id="${c.id}">Escribirle</button>`}</div>`).join('');
+    }
+  }
+  if (!after || !(e.met || []).length) {
+    const solvers = solversMap(); const ranked = att.map((c) => ({ c, ...meetReasons(c, solvers) })).filter((x) => x.r.length).sort((a, b) => b.sc - a.sc).slice(0, 8);
+    if (ranked.length) b += `<div class="section">A quién buscar</div>` + ranked.map((x) => `<div class="card row">${av(x.c, 'sm')}<span class="grow small"><b class="clickable" data-go="contacto/${x.c.id}">${esc(x.c.name)}</b><br><span class="tiny muted">${esc(x.r.slice(0, 3).join(' · '))}</span></span></div>`).join('');
+    const pairs = suggestions().filter((x) => ids.has(x.a) && ids.has(x.b)).slice(0, 4);
+    if (pairs.length) b += `<div class="section">Presentalos ahí mismo</div>` + pairs.map((x) => `<div class="card col" style="gap:6px"><div class="small"><b>${esc(cname(x.a))} × ${esc(cname(x.b))}</b><br><span class="muted">${esc(x.reason)}</span></div><div><button class="btn sm amber" data-act="intro" data-a="${x.a}" data-b="${x.b}" data-t="${x.type}" data-why="${esc(x.reason)}">Presentar</button></div></div>`).join('');
+    if (S.ai && att.length) {
+      const A = S.gathAi?.[e.id];
+      if (A) b += `<div class="section">Con Claude</div><div class="card col" style="gap:8px">${A.seek.map((x) => `<div class="small"><b>${esc(cname(x.id))}</b>: <span class="muted">${esc(x.why)}</span></div>`).join('')}${A.intros.map((x) => `<div class="small">Presentá a <b>${esc(cname(x.a))}</b> y <b>${esc(cname(x.b))}</b>: <span class="muted">${esc(x.why)}</span></div>`).join('')}${A.talk.length ? `<div class="small"><span class="muted">Para abrir conversaciones:</span><br>${A.talk.map((t) => '· ' + esc(t)).join('<br>')}</div>` : ''}</div>`;
+      b += `<button class="btn full" data-act="gathai" data-id="${e.id}">${I.spark} ${A ? 'Pensar de nuevo' : 'Preparar el evento con Claude'}</button>`;
+    }
+  }
   return shell(b, 'form');
 }
 
@@ -2055,6 +2190,13 @@ document.addEventListener('click', async (e) => {
     case 'install': installEvt?.prompt(); installEvt?.userChoice.finally(() => { installEvt = null; render(); }); return;
     case 'newtask': closeSheet(); return sheetTask(d.id ? { contactId: +d.id } : {});
     case 'taskedit': { const t = S.data.tasks.find((x) => x.id === +d.id) || {}; return t.type === 'escribir' && C(t.contactId) ? sheetRemind(C(t.contactId), t) : sheetTask(t); }
+    case 'newtrip': closeSheet(); return sheetTrip();
+    case 'tripedit': return sheetTrip(S.data.trips.find((x) => x.id === +d.id) || {});
+    case 'newgathering': closeSheet(); return sheetGathering();
+    case 'gathedit': return sheetGathering(S.data.gatherings.find((x) => x.id === +d.id) || {});
+    case 'gathatt': { const e = S.data.gatherings.find((x) => x.id === +d.id); if (e) sheetAttendees(e); return; }
+    case 'tripwrite': return sheetReconnect(+d.id, { msg: d.msg, why: d.why });
+    case 'gathwrite': { const e = S.data.gatherings.find((x) => x.id === +d.ev); const c = C(+d.id); if (!e || !c) return; return sheetReconnect(c.id, { msg: `¡Qué bueno verte en ${e.title}, ${firstName(c.name)}! Me quedé con ganas de seguir la charla. ¿Nos tomamos un café en estos días?`, why: `Seguimiento de ${e.title}.`, gatherId: e.id }); }
     case 'newremind': closeSheet(); return C(+d.id) && sheetRemind(C(+d.id));
     case 'remdue': { document.getElementById('rm-due').value = d.v; document.querySelectorAll('[data-act=remdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
     case 'remwrite': { const t = S.data.tasks.find((x) => x.id === +d.id); if (t) sheetReconnect(t.contactId, { reason: t.reason, taskId: t.id }); return; }
@@ -2181,6 +2323,38 @@ document.addEventListener('click', async (e) => {
         toast(d.v === 'momento' ? 'Te la vuelvo a sugerir en un mes' : d.v === 'sin-sentido' ? 'Listo: voy a sugerir menos cruces así' : 'Sugerencia descartada', { fn: async () => { await del('intro', it.id); S.data.intros = S.data.intros.filter((x) => x.id !== it.id); invalidate(); render(); } });
         break;
       }
+      case 'optinlink': {
+        const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
+        if (!i) { i = await save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', askedAt: today() }); S.data.intros.push(i); }
+        if (i.id < 0) { toast('Sin conexión: el link se crea cuando vuelva la señal'); return; }
+        const r = await api('POST', `/api/intro/${i.id}/optin`, { side: d.side, why: x.why }); i.optin = { ...(i.optin || {}), [d.side]: { token: r.token } };
+        const ta = document.getElementById('ia-' + d.side); const url = location.origin + r.path; if (ta && !ta.value.includes(url)) ta.value = ta.value.trim() + `\n\nSi te copa, decime acá con un toque: ${url}`;
+        sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }); toast('Link agregado al mensaje'); break;
+      }
+      case 'savename': { const v = document.getElementById('s-name').value.trim(); await api('PUT', '/api/settings', { myName: v }); S.data.settings.myName = v; toast('Guardado'); break; }
+      case 'tripseen': { const t = S.data.trips.find((x) => x.id === +d.trip); const c = C(+d.id); if (!t || !c) return;
+        Object.assign(t, await save('trip', { ...t, seen: [...new Set([...(t.seen || []), c.id])] }));
+        S.data.interactions.push(await save('interaction', { date: today(), contactIds: [c.id], summary: `Nos vimos en ${t.city || t.country}`, pending: '' })); toast('Anotado'); render(); break; }
+      case 'tripai': { S.tripAi = { ...(S.tripAi || {}), [+d.id]: await api('POST', '/api/ai/trip', { id: +d.id }) }; render(); break; }
+      case 'gathai': { S.gathAi = { ...(S.gathAi || {}), [+d.id]: await api('POST', '/api/ai/gathering', { id: +d.id }) }; render(); break; }
+      case 'tripdel': { if (!confirm('¿Borrar este viaje?')) return; await del('trip', +d.id); S.data.trips = S.data.trips.filter((x) => x.id !== +d.id); closeSheet(); go('viajes'); break; }
+      case 'gathdel': { if (!confirm('¿Borrar este evento?')) return; await del('gathering', +d.id); S.data.gatherings = S.data.gatherings.filter((x) => x.id !== +d.id); closeSheet(); go('eventos'); break; }
+      case 'gathmet': {
+        const e = S.data.gatherings.find((x) => x.id === +d.id); const now = [...document.querySelectorAll('.ev-met:checked')].map((x) => +x.value); const fresh = now.filter((x) => !(e.met || []).includes(x));
+        Object.assign(e, await save('gathering', { ...e, met: now }));
+        if (fresh.length) S.data.interactions.push(await save('interaction', { date: e.date || today(), contactIds: fresh, summary: `En ${e.title}`, pending: '' }));
+        toast(now.length ? `Anotado: hablaste con ${now.length}` : 'Guardado'); render(); break;
+      }
+      case 'gathtasks': {
+        const e = S.data.gatherings.find((x) => x.id === +d.id); const todo = (e.met || []).filter((x) => !(e.followed || []).includes(x) && C(x) && !openTasks().some((t) => t.contactId === x && t.gatherId === e.id));
+        for (const x of todo) S.data.tasks.push(await save('task', { title: `Seguimiento: ${firstName(cname(x))} (${e.title})`, contactId: x, due: addDays(today(), 2), done: false, gatherId: e.id }));
+        toast(todo.length ? `${todo.length} pendiente${todo.length > 1 ? 's' : ''} para pasado mañana` : 'Ya tenían pendiente'); render(); break;
+      }
+      case 'gathcreate': {
+        const e = S.data.gatherings.find((x) => x.id === +d.id); const names = (S.evUnmatched || {})[e.id] || []; const made = [];
+        if (names.length) { const r = await api('POST', '/api/contacts/bulk', { contacts: names.map((n) => ({ name: n, closeness: 1, metAt: e.date || today(), notes: `Del evento: ${e.title}` })) }); S.data.contacts.push(...r.created); made.push(...r.created.map((c) => c.id)); }
+        Object.assign(e, await save('gathering', { ...e, attendees: [...new Set([...(e.attendees || []), ...made])] })); S.evUnmatched = { ...(S.evUnmatched || {}), [e.id]: [] }; invalidate(); toast(`${made.length} contacto${made.length === 1 ? '' : 's'} nuevo${made.length === 1 ? '' : 's'}`); render(); break;
+      }
       case 'thankdone': { const i = S.data.intros.find((x) => x.id === +d.i); if (!i) return; Object.assign(i, await save('intro', { ...i, thanked: [...new Set([...(i.thanked || []), +d.p])] })); closeSheet(); toast('Bien ahí'); render(); break; }
       case 'stalekeep': { const r = S.data.requests.find((x) => x.id === +d.id); Object.assign(r, await save('request', { ...r, checkedAt: today() })); toast('Te pregunto de nuevo en dos semanas'); render(); break; }
       case 'profileskip': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, profileAskedAt: today() })); render(); break; }
@@ -2207,7 +2381,8 @@ document.addEventListener('click', async (e) => {
       }
       case 'snooze': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, followupSnooze: today() })); render(); toast('Te pregunto en dos semanas'); break; }
       case 'rcai': { const id = +d.id; await aiJob('reconnect', '/api/ai/reconnect', { contactId: id, reason: d.reason || '' }, { id, o: S.rcOpen?.id === id ? S.rcOpen.o : { reason: d.reason || '' } }, { key: 'rc:' + id, btn: `[data-act="rcai"][data-id="${id}"]` }); break; }
-      case 'rcdone': { if (d.task) { const t = S.data.tasks.find((x) => x.id === +d.task); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); } S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
+      case 'rcdone': { if (d.gather) { const e = S.data.gatherings.find((x) => x.id === +d.gather); if (e) Object.assign(e, await save('gathering', { ...e, followed: [...new Set([...(e.followed || []), +d.id])] })); }
+        if (d.task) { const t = S.data.tasks.find((x) => x.id === +d.task); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); } S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
       case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v, ...(d.v === 'dio_fruto' ? { fruitAt: today(), ...(!i.tokens ? { tokens: pairTokens(i.a, i.b) } : {}) } : {}) })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
       case 'introasked': case 'introok': {
         const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
@@ -2348,6 +2523,29 @@ document.addEventListener('submit', async (e) => {
       const r = await save('idea', { ...old, id: id || undefined, title: document.getElementById('i-t').value.trim(), needs, fromId: +document.getElementById('i-from').value || null, notes: document.getElementById('i-notes').value.trim() });
       if (id) Object.assign(old, r); else S.data.ideas.push(r);
       closeSheet(); go('ideas'); return;
+    }
+    if (f.id === 'ftrip') {
+      const id = +f.dataset.id || null; const old = id ? S.data.trips.find((x) => x.id === id) : {}; const v = (x) => document.getElementById(x).value.trim();
+      if (!v('tr-city') && !v('tr-country')) { toast('Poné la ciudad o el país'); return; }
+      const from = v('tr-from'), to = v('tr-to') && v('tr-to') >= from ? v('tr-to') : from;
+      const r = await save('trip', { ...old, id: id || undefined, city: v('tr-city'), country: v('tr-country'), from, to, notes: v('tr-notes'), seen: old.seen || [] });
+      if (id) Object.assign(old, r); else S.data.trips.push(r); closeSheet(); go('viaje/' + r.id); return;
+    }
+    if (f.id === 'fgath') {
+      const id = +f.dataset.id || null; const old = id ? S.data.gatherings.find((x) => x.id === id) : {}; const v = (x) => document.getElementById(x).value.trim();
+      const r = await save('gathering', { ...old, id: id || undefined, title: v('ga-t'), date: v('ga-d'), place: v('ga-p'), notes: v('ga-n'), attendees: old.attendees || [], met: old.met || [], followed: old.followed || [] });
+      if (id) Object.assign(old, r); else S.data.gatherings.push(r); closeSheet(); go('evento/' + r.id); return;
+    }
+    if (f.id === 'fatt') {
+      const e = S.data.gatherings.find((x) => x.id === +f.dataset.id); if (!e) return;
+      const picked = [...document.querySelectorAll('.att-c:checked')].map((x) => +x.value); const unmatched = [], ambiguous = [];
+      document.getElementById('att-paste').value.split(/\n|;/).map((x) => x.replace(/^[\s\-•*\d.)]+/, '').trim()).filter((x) => x.length > 1).forEach((n) => {
+        const k = norm(n); const exact = S.data.contacts.filter((x) => norm(x.name) === k);
+        const loose = exact.length ? exact : S.data.contacts.filter((x) => norm(x.name).startsWith(k + ' ') || k.startsWith(norm(x.name) + ' '));
+        if (loose.length === 1) picked.push(loose[0].id); else if (loose.length > 1) ambiguous.push(n); else unmatched.push(n); // si hay dos "Ana", que elija de la lista
+      });
+      Object.assign(e, await save('gathering', { ...e, attendees: [...new Set(picked)] }));
+      S.evUnmatched = { ...(S.evUnmatched || {}), [e.id]: [...new Set(unmatched)] }; closeSheet(); toast(`${new Set(picked).size} de tu red van${ambiguous.length ? ` · elegí de la lista a ${ambiguous.join(', ')} (hay más de uno)` : ''}`); render(); return;
     }
     if (f.id === 'fremind') {
       const c = C(+f.dataset.c); const id = +f.dataset.id || null; const old = id ? S.data.tasks.find((t) => t.id === id) : {}; if (!c) return;
