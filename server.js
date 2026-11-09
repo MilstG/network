@@ -165,9 +165,10 @@ app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
   try {
     const data = clean(req.body);
-    // el campo ai lo escribe solo el servidor: conservar el que esté en la base
-    const sql = req.params.kind === 'contact'
-      ? `UPDATE items SET data = ($1::jsonb - 'ai') || (CASE WHEN data ? 'ai' THEN jsonb_build_object('ai', data->'ai') ELSE '{}'::jsonb END), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
+    // campos que escribe solo el servidor (etiquetas de IA, aviso de seguimiento ya enviado): conservar los de la base
+    const own = { contact: 'ai', intro: 'followupPushed' }[req.params.kind];
+    const sql = own
+      ? `UPDATE items SET data = ($1::jsonb - '${own}') || (CASE WHEN data ? '${own}' THEN jsonb_build_object('${own}', data->'${own}') ELSE '{}'::jsonb END), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
     const { rows } = await pool.query(sql, [data, Number(req.params.id), req.params.kind]);
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
@@ -238,20 +239,22 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     const merged = lib.mergeContactData(row(keep), row(drop));
     const { rows: upd } = await client.query(`UPDATE items SET data=$1, updated_at=now() WHERE id=$2 RETURNING *`, [merged, keepId]);
     await client.query('DELETE FROM items WHERE id=$1', [dropId]);
-    // reescribir referencias al contacto borrado
-    const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1)`, [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact']]);
-    const relSeen = new Set();
+    // reescribir referencias al contacto borrado (solo las filas que lo mencionan)
+    const sid = String(dropId);
+    const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1) AND (
+        data->>'a' = $2 OR data->>'b' = $2 OR data->>'contactId' = $2 OR data->>'fromId' = $2 OR data->>'resolvedBy' = $2 OR data->>'introducedBy' = $2
+        OR data->'contactIds' @> $3::jsonb OR data->'needs' @> $4::jsonb)`,
+      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
     for (const it of items) {
       const nd = lib.remapRefs(it.kind, it.data, dropId, keepId);
-      const d = nd || it.data;
-      if (it.kind === 'relation') { // sin auto-vínculos ni repetidos
-        const k = [+d.a, +d.b].sort((x, y) => x - y).join('-');
-        if (+d.a === +d.b || relSeen.has(k)) { await client.query('DELETE FROM items WHERE id=$1', [it.id]); continue; }
-        relSeen.add(k);
-      }
-      if (it.kind === 'intro' && +d.a === +d.b) { await client.query('DELETE FROM items WHERE id=$1', [it.id]); continue; }
-      if (nd) await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, it.id]);
+      if (!nd) continue;
+      if ((it.kind === 'relation' || it.kind === 'intro') && +nd.a === +nd.b) { await client.query('DELETE FROM items WHERE id=$1', [it.id]); continue; }
+      await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, it.id]);
     }
+    // vínculos del que queda: sin repetidos
+    const { rows: rels } = await client.query(`SELECT id, data FROM items WHERE kind='relation' AND (data->>'a' = $1 OR data->>'b' = $1) ORDER BY id`, [String(keepId)]);
+    const relSeen = new Set();
+    for (const r of rels) { const k = [+r.data.a, +r.data.b].sort((x, y) => x - y).join('-'); if (relSeen.has(k)) await client.query('DELETE FROM items WHERE id=$1', [r.id]); else relSeen.add(k); }
     await client.query('COMMIT');
     scheduleTagging();
     res.json(row(upd[0]));

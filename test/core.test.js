@@ -102,3 +102,18 @@ test('warmPath: prefiere ir por alguien cercano antes que contactar en frío', (
   assert.equal(K.warmPath(cs, new Map([[1, new Set()], [2, new Set()]]), 2).path.length, 2);
   assert.equal(K.warmPath([{ id: 1 }], new Map([[1, new Set()]]), 9), null);
 });
+
+test('parseVcf decodifica quoted-printable (vCard 2.1 de Android), con líneas partidas', () => {
+  const v = 'BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:P=C3=A9rez;Jos=C3=A9;;;\r\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Jos=C3=A9 P=C3=A9rez Mart=C3=\r\n=ADnez\r\nTEL;CELL:+5491100001111\r\nEND:VCARD';
+  const [c] = K.parseVcf(v);
+  assert.equal(c.name, 'José Pérez Martínez');
+  assert.equal(c.methods[0].value, '+5491100001111');
+});
+
+test('parseCsv ignora columnas que no son datos de contacto y lee fechas de Outlook', () => {
+  const o = K.parseCsv('First Name,Last Name,E-mail Address,E-mail Type,E-mail Display Name,Mobile Phone,Business Fax,Birthday\nDiego,Paz,d@p.com,SMTP,Diego Paz (d@p.com),11 2222 3333,4444,4/12/1985\nAna,Q,,,,,,0/0/00\n');
+  assert.deepEqual(o[0].methods.map((m) => m.value), ['11 2222 3333', 'd@p.com']);
+  assert.equal(o[0].birthday, '1985-04-12'); // M/D/AAAA
+  assert.equal(o[1].birthday, '');
+  assert.deepEqual(K.parseCsv('First Name,Phonetic First Name,Phone 1 - Value\nAna,ana,11 1\n')[0].methods, [{ type: 'phone', value: '11 1' }]);
+});

@@ -91,7 +91,7 @@ h2{font-family:'Space Grotesk',sans-serif;font-size:18px;margin:0 0 8px}
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:20;display:flex;align-items:flex-end;justify-content:center}
 .sheet .panel{animation:up .22s ease-out;background:var(--card);border-top-left-radius:20px;border-top-right-radius:20px;width:100%;max-width:560px;max-height:90vh;overflow:auto;padding:16px 16px calc(20px + var(--safe-b))}
 .hidden{display:none!important}
-.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(150px + var(--safe-b));background:var(--tx);color:var(--on-tx);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;z-index:30;max-width:90vw;display:flex;align-items:center;gap:14px;box-shadow:0 6px 20px var(--shadow);animation:fade .18s ease-out}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(150px + var(--safe-b));background:var(--tx);color:var(--on-tx);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;z-index:30;width:max-content;max-width:min(90vw,520px);display:flex;align-items:center;gap:14px;box-shadow:0 6px 20px var(--shadow);animation:fade .18s ease-out}
 .toast button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:4px 0;white-space:nowrap}
 .login{max-width:360px;margin:20vh auto 0;padding:0 20px}
 svg text{font-family:Inter,sans-serif}
@@ -141,5 +141,5 @@ a.btn{text-decoration:none;color:var(--tx)}
 a.btn.primary{color:var(--on-tx)}
 .card.focus{border-color:var(--amber)}
 .install{border-color:var(--teal)}
-.offline-bar{position:sticky;top:0;z-index:15;background:var(--ta-bg);color:var(--ta);font-size:12px;text-align:center;padding:6px 12px;margin:-20px -16px 12px;border-bottom:1px solid var(--line)}
+.offline-bar{position:sticky;top:0;z-index:15;background:var(--ta-bg);color:var(--ta);font-size:12px;text-align:center;padding:calc(6px + env(safe-area-inset-top, 0px)) 12px 6px;border-bottom:1px solid var(--line)}
 input[type=range],input[type=checkbox]{accent-color:var(--teal)}

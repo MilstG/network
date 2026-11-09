@@ -36,6 +36,13 @@ const pairKey = (a, b) => [+a, +b].sort((x, y) => x - y).join('-');
 // ---------------- sin conexión ----------------
 // Los datos se guardan en el teléfono; los cambios hechos sin señal quedan en cola y se mandan al volver.
 const LS = { get: (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (_) { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } } };
+// Copia de los datos para abrir sin conexión: IndexedDB (sin el límite de ~5MB de localStorage ni JSON.stringify)
+const IDB = (() => {
+  let dbp;
+  const db = () => dbp || (dbp = new Promise((res, rej) => { const r = indexedDB.open('red', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }));
+  const tx = (mode, fn) => db().then((d) => new Promise((res, rej) => { const t = d.transaction('kv', mode); const q = fn(t.objectStore('kv')); t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); }));
+  return { get: (k) => tx('readonly', (st) => st.get(k)).catch(() => null), set: (k, v) => tx('readwrite', (st) => st.put(v, k)).catch(() => {}), del: (k) => tx('readwrite', (st) => st.delete(k)).catch(() => {}) };
+})();
 const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|settings|relations\/bulk)(\/|$)/;
 let tmpSeq = LS.get('red.tmpseq', -1);
 const nextTmp = () => { tmpSeq -= 1; LS.set('red.tmpseq', tmpSeq); return tmpSeq; };
@@ -73,8 +80,12 @@ async function flushQueue() {
     for (;;) {
       const q = queue(); if (!q.length) break; const op = q[0];
       const url = op.url.replace(/\/(-\d+)(?=\/|$)/g, (m, id) => '/' + (map[id] ?? id));
+      const body = op.body ? fix(op.body) : undefined;
+      // depende de algo creado sin conexión que no se pudo guardar: no mandar ids provisorios al servidor
+      const hasTmp = (v) => (typeof v === 'number' ? v < 0 : Array.isArray(v) ? v.some(hasTmp) : v && typeof v === 'object' ? Object.values(v).some(hasTmp) : false);
+      if (/\/-\d+(\/|$)/.test(url) || hasTmp(body)) { failed++; LS.set('red.queue', queue().slice(1)); continue; }
       let r;
-      try { r = await fetch(url, { method: op.method, headers: { 'content-type': 'application/json' }, body: op.body ? JSON.stringify(fix(op.body)) : undefined, credentials: 'same-origin' }); }
+      try { r = await fetch(url, { method: op.method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, credentials: 'same-origin' }); }
       catch (_) { break; } // sigue sin conexión
       if (r.status === 401) { renderLogin(); break; }
       const j = await r.json().catch(() => ({}));
@@ -102,7 +113,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // Los caches derivados (ver invalidate) sólo se limpian cuando cambia S.data: al recargar y tras cada
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
-async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; invalidate(); LS.set('red.cache', { data: S.data, ai: S.ai, at: Date.now() }); }
+async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
 async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -897,6 +908,7 @@ function vResumen() {
 }
 
 function renderLogin() {
+  S.authed = false;
   $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Entrar</h1><p class="sub">Tu red de contactos para conectar gente.</p><form id="flogin"><input id="pw" type="password" placeholder="Contraseña" autocomplete="current-password" autofocus><button class="btn primary full" style="margin-top:12px">Entrar</button></form></div>`;
 }
 
@@ -1138,7 +1150,7 @@ document.addEventListener('click', async (e) => {
       case 'saveics': await api('PUT', '/api/settings', { icsUrl: document.getElementById('s-ics').value }); S.data.settings.icsUrl = document.getElementById('s-ics').value; toast('Guardado'); break;
       case 'calsync': { const r = await api('POST', '/api/calendar/sync'); await reload(); toast(r.added ? `${r.added} reuniones para registrar` : 'Nada nuevo'); render(); break; }
       case 'saveabout': await api('PUT', '/api/settings', { about: document.getElementById('s-about').value }); S.data.settings.about = document.getElementById('s-about').value; toast('Guardado'); break;
-      case 'logout': await api('POST', '/api/logout'); ['red.cache', 'red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], settings: {} }; invalidate(); renderLogin(); break;
+      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], settings: {} }; invalidate(); renderLogin(); break;
       case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; S.parsed = await api('POST', '/api/ai/parse', { text: t }); render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); break; }
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
@@ -1225,13 +1237,13 @@ document.addEventListener('submit', async (e) => {
 async function boot() {
   applyTheme();
   const me = await fetch('/api/me').then((r) => r.json()).catch(() => null);
-  const cache = LS.get('red.cache', null);
+  const cache = await IDB.get('cache');
   if (!me) { // sin conexión: abrir con lo último guardado
     if (!cache) { $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Sin conexión</h1><p class="sub">La primera vez necesitás internet para entrar. Probá de nuevo cuando tengas señal.</p><button class="btn primary full" onclick="location.reload()">Reintentar</button></div>`; return; }
-    S.data = cache.data; S.ai = false; S.offline = true; invalidate(); offlineBar(); await pickShared(); render(); return;
+    S.data = cache.data; S.ai = false; S.offline = true; S.authed = true; invalidate(); offlineBar(); await pickShared(); render(); return;
   }
   if (!me.authed) return renderLogin();
-  S.ai = !!me.ai;
+  S.ai = !!me.ai; S.authed = true;
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = cache.data; S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render();
@@ -1251,7 +1263,7 @@ function applyTheme() {
   const t = theme(); if (t === 'auto') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t);
   requestAnimationFrame(() => { const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim(); document.querySelector('meta[name=theme-color]')?.setAttribute('content', bg); });
 }
-matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (theme() === 'auto') { applyTheme(); if (S.data.contacts.length || route()[0]) render(); } });
+matchMedia('(prefers-color-scheme: light)').addEventListener?.('change', () => { if (theme() === 'auto') { applyTheme(); if (S.authed) render(); } });
 // ---------------- instalar ----------------
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (route()[0] === 'resumen') render(); });

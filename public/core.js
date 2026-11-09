@@ -54,11 +54,16 @@
 
   // ---------- cumpleaños ----------
   // Guardamos "YYYY-MM-DD" o "--MM-DD" (sin año). Acepta dd/mm, dd/mm/aaaa, aaaa-mm-dd, --mmdd.
-  function parseBirthday(s) {
+  // monthFirst: fechas M/D/AAAA (Outlook). Años de 2 dígitos: los que todavía no pasaron son del siglo anterior.
+  function parseBirthday(s, monthFirst = false) {
     const v = String(s || '').trim(); if (!v) return '';
     let m = v.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/);
     let y, mo, d;
-    if (m) { d = +m[1]; mo = +m[2]; y = m[3] ? +m[3] : null; if (y != null && y < 100) y += y > 30 ? 1900 : 2000; }
+    if (m) {
+      [d, mo] = monthFirst ? [+m[2], +m[1]] : [+m[1], +m[2]]; y = m[3] ? +m[3] : null;
+      if (y === 0 && d === 0) return ''; // Outlook usa 0/0/00 para "sin fecha"
+      if (y != null && y < 100) y += y > new Date().getFullYear() % 100 ? 1900 : 2000;
+    }
     else if ((m = v.match(/^(\d{4})(?:-(\d{1,2})-(\d{1,2})|(\d{2})(\d{2}))/))) { y = +m[1]; mo = +(m[2] || m[4]); d = +(m[3] || m[5]); }
     else if ((m = v.match(/^--(\d{2})-?(\d{2})$/))) { mo = +m[1]; d = +m[2]; y = null; }
     else return null;
@@ -82,17 +87,31 @@
   }
 
   // ---------- importar ----------
-  function unfoldVcf(text) { return String(text || '').replace(/\r\n/g, '\n').replace(/\n[ \t]/g, ''); }
+  function unfoldVcf(text) {
+    const lines = String(text || '').replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n'); const out = [];
+    // vCard 2.1 (Android): los valores QUOTED-PRINTABLE siguen en la línea siguiente si terminan en "="
+    for (let i = 0; i < lines.length; i++) {
+      let l = lines[i];
+      if (/;ENCODING=QUOTED-PRINTABLE[;:]/i.test(l.slice(0, l.indexOf(':') + 1))) while (l.endsWith('=') && i + 1 < lines.length) l = l.slice(0, -1) + lines[++i];
+      out.push(l);
+    }
+    return out;
+  }
+  function decodeQP(v, charset) {
+    const bytes = []; for (let i = 0; i < v.length; i++) { if (v[i] === '=' && /^[0-9A-F]{2}$/i.test(v.substr(i + 1, 2))) { bytes.push(parseInt(v.substr(i + 1, 2), 16)); i += 2; } else bytes.push(v.charCodeAt(i) & 255); }
+    try { return new TextDecoder(charset || 'utf-8').decode(new Uint8Array(bytes)); } catch (_) { return new TextDecoder('utf-8').decode(new Uint8Array(bytes)); }
+  }
   const vUnesc = (s) => String(s || '').replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim();
   function parseVcf(text) {
     const out = []; let cur = null;
-    unfoldVcf(text).split('\n').forEach((line) => {
+    unfoldVcf(text).forEach((line) => {
       const L = line.trim(); if (!L) return;
       if (/^BEGIN:VCARD$/i.test(L)) { cur = { name: '', methods: [], rubros: [], notes: '', birthday: '' }; return; }
       if (/^END:VCARD$/i.test(L)) { if (cur && (cur.name || cur.methods.length)) { if (!cur.name) cur.name = cur.methods[0].value; out.push(cur); } cur = null; return; }
       if (!cur) return;
       const i = L.indexOf(':'); if (i < 0) return;
-      const head = L.slice(0, i); const val = L.slice(i + 1);
+      const head = L.slice(0, i); let val = L.slice(i + 1);
+      if (/ENCODING=QUOTED-PRINTABLE/i.test(head)) val = decodeQP(val, (head.match(/CHARSET=([^;:]+)/i) || [])[1]);
       const key = head.split(';')[0].replace(/^item\d+\./i, '').toUpperCase(); const params = head.toUpperCase();
       if (key === 'FN') cur.name = vUnesc(val);
       else if (key === 'N' && !cur.name) { const [last, first, middle] = val.split(';').map(vUnesc); cur.name = [first, middle, last].filter(Boolean).join(' '); }
@@ -127,11 +146,12 @@
   function parseCsv(text) {
     const rows = csvRows(text); if (rows.length < 2) return [];
     const H = rows[0].map((h) => norm(h).trim());
-    const find = (re) => H.map((h, i) => (re.test(h) ? i : -1)).filter((i) => i >= 0);
+    const find = (re) => H.map((h, i) => (re.test(h) && !/(label|type|tipo|display|phonetic|fonetic|yomi)/.test(h) ? i : -1)).filter((i) => i >= 0);
+    const outlook = H.includes('e-mail address');
     const col = { first: find(/^(first name|given name|nombre)$/), middle: find(/^(middle name|additional name)$/), last: find(/^(last name|family name|apellido)$/), full: find(/^(name|full name|display name|nombre completo|contacto)$/),
-      email: find(/(e-?mail|correo)/).filter((i) => !/label|type|tipo/.test(H[i])), phone: find(/(phone|tel|celular|movil|mobile|whatsapp)/).filter((i) => !/label|type|tipo/.test(H[i])),
+      email: find(/(e-?mail|correo)/), phone: find(/(phone|tel|celular|movil|mobile|whatsapp)/).filter((i) => !/fax|pager/.test(H[i])),
       org: find(/^(organization( 1)? ?-? ?name|organization name|company|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title)$/),
-      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/).filter((i) => !/label|type/.test(H[i])) };
+      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/) };
     const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
     return rows.slice(1).map((r) => {
       const name = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
@@ -140,7 +160,7 @@
       get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
       get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0]) || '', notes: get(r, col.notes)[0] || '' };
+      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '' };
     }).filter((c) => c.name);
   }
 
