@@ -11,12 +11,11 @@ const { Pool } = require('pg');
 
 const PORT = process.env.PORT || 3000;
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 const TZ_OFFSET = -3; // Argentina
-// Tipos que maneja el cliente. Internos (no se exponen): setting, pushsub.
+// Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session.
 const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox'];
 
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
@@ -37,6 +36,7 @@ async function migrate() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS items_kind ON items(kind);
+    CREATE INDEX IF NOT EXISTS items_session_hash ON items((data->>'hash')) WHERE kind='session';
   `);
 }
 
@@ -62,27 +62,73 @@ async function insert(kind, data) {
 }
 
 const app = express();
+app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
 
 // ---------- auth ----------
-const token = () => crypto.createHmac('sha256', SESSION_SECRET).update('red-ok:' + APP_PASSWORD).digest('hex');
+// Sesiones: token al azar en la cookie `sid`; en la base solo guardamos su SHA-256 (kind='session').
+const SESSION_DAYS = 180;
+const SESSION_MS = 1000 * 60 * 60 * 24 * SESSION_DAYS;
+const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 function safeEq(a, b) { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); }
-const authed = (req) => !!APP_PASSWORD && safeEq(req.cookies.sid || '', token());
+async function authed(req) {
+  const sid = req.cookies.sid;
+  if (!APP_PASSWORD || typeof sid !== 'string' || !/^[0-9a-f]{64}$/.test(sid)) return false;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM items WHERE kind='session' AND data->>'hash'=$1 AND created_at > now() - make_interval(days => $2) LIMIT 1`,
+    [sha256(sid), SESSION_DAYS]);
+  return rows.length > 0;
+}
+const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secure });
 
-app.post('/api/login', (req, res) => {
-  if (!APP_PASSWORD || !safeEq(req.body.password || '', APP_PASSWORD)) return res.status(401).json({ error: 'Contraseña incorrecta' });
-  res.cookie('sid', token(), { httpOnly: true, sameSite: 'lax', secure: req.secure || req.headers['x-forwarded-proto'] === 'https', maxAge: 1000 * 60 * 60 * 24 * 180 });
-  res.json({ ok: true });
+// Límite de intentos de login fallidos por IP (en memoria; alcanza con una sola réplica).
+const LOGIN_MAX_FAILS = 5;
+const LOGIN_WINDOW_MS = 15 * 60e3;
+const loginFails = new Map(); // ip -> { count, first }
+function loginBlocked(ip) {
+  const f = loginFails.get(ip);
+  if (f && Date.now() - f.first > LOGIN_WINDOW_MS) { loginFails.delete(ip); return false; }
+  return !!f && f.count >= LOGIN_MAX_FAILS;
+}
+function loginFailed(ip) {
+  const f = loginFails.get(ip);
+  if (!f || Date.now() - f.first > LOGIN_WINDOW_MS) loginFails.set(ip, { count: 1, first: Date.now() });
+  else f.count++;
+}
+setInterval(() => { const now = Date.now(); for (const [ip, f] of loginFails) if (now - f.first > LOGIN_WINDOW_MS) loginFails.delete(ip); }, LOGIN_WINDOW_MS).unref();
+
+app.post('/api/login', async (req, res, next) => {
+  try {
+    const ip = req.ip || 'unknown';
+    if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
+    if (!APP_PASSWORD || !safeEq((req.body && req.body.password) || '', APP_PASSWORD)) {
+      loginFailed(ip);
+      return res.status(401).json({ error: 'Contraseña incorrecta' });
+    }
+    loginFails.delete(ip);
+    const sid = crypto.randomBytes(32).toString('hex');
+    await pool.query(`INSERT INTO items(kind,data) VALUES ('session',$1)`, [{ hash: sha256(sid), createdAt: new Date().toISOString() }]);
+    pool.query(`DELETE FROM items WHERE kind='session' AND created_at <= now() - make_interval(days => $1)`, [SESSION_DAYS]).catch((e) => console.error('limpiar sesiones', e.message));
+    res.cookie('sid', sid, { ...cookieOpts(req), maxAge: SESSION_MS });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
-app.post('/api/logout', (req, res) => { res.clearCookie('sid'); res.json({ ok: true }); });
-app.get('/api/me', (req, res) => res.json({ authed: authed(req), ai: !!ANTHROPIC_API_KEY }));
+app.post('/api/logout', async (req, res, next) => {
+  try {
+    const sid = req.cookies.sid;
+    if (typeof sid === 'string' && sid) await pool.query(`DELETE FROM items WHERE kind='session' AND data->>'hash'=$1`, [sha256(sid)]);
+    res.clearCookie('sid', cookieOpts(req));
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.get('/api/me', async (req, res, next) => { try { res.json({ authed: await authed(req), ai: !!ANTHROPIC_API_KEY }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
 app.post('/share-target', upload.any(), async (req, res, next) => {
   try {
-    if (!authed(req)) return res.redirect(303, '/');
+    if (!(await authed(req))) return res.redirect(303, '/');
     let text = [req.body.title, req.body.text, req.body.url].filter(Boolean).join('\n');
     (req.files || []).forEach((f) => { if (/text|plain|octet/.test(f.mimetype) || /\.txt$/i.test(f.originalname)) text += '\n' + f.buffer.toString('utf8'); });
     text = text.trim();
@@ -93,7 +139,7 @@ app.post('/share-target', upload.any(), async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-app.use('/api', (req, res, next) => (authed(req) ? next() : res.status(401).json({ error: 'No autorizado' })));
+app.use('/api', (req, res, next) => authed(req).then((ok) => (ok ? next() : res.status(401).json({ error: 'No autorizado' })), next));
 
 // ---------- CRUD ----------
 app.get('/api/all', async (req, res, next) => {

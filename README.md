@@ -57,7 +57,6 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 4. En **Variables** del servicio de la app:
    - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
    - `APP_PASSWORD` = tu contraseña
-   - `SESSION_SECRET` = texto largo al azar
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
