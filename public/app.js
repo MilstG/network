@@ -97,7 +97,7 @@ async function flushQueue() {
   const h = location.hash.replace(/\/(-\d+)(?=\/|$)/g, (m, id) => '/' + (map[id] ?? id));
   if (h !== location.hash) history.replaceState(null, '', h);
   if (!queue().length) { LS.set('red.tmpmap', {}); S.offline = false; }
-  if (sent || failed) { await reload().catch(() => {}); if (!['editar', 'encuentro'].includes(route()[0])) render(); toast(failed ? `Sincronizado, ${failed} cambio${failed > 1 ? 's' : ''} no se pudo guardar` : `${sent} cambio${sent > 1 ? 's' : ''} sincronizado${sent > 1 ? 's' : ''}`); }
+  if (sent || failed) { await reload(failed > 0).catch(() => {}); if (!['editar', 'encuentro'].includes(route()[0])) render(); toast(failed ? `Sincronizado, ${failed} cambio${failed > 1 ? 's' : ''} no se pudo guardar` : `${sent} cambio${sent > 1 ? 's' : ''} sincronizado${sent > 1 ? 's' : ''}`); }
   offlineBar();
   return true;
 }
@@ -115,7 +115,24 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
 // Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
 function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
-async function reload() { S.data = normData(await api('GET', '/api/all')); invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
+// Sincronización liviana: con lo guardado en el teléfono, se piden solo los cambios (y la lista de ids, para ver lo borrado).
+// Una vez por semana, o si algo no cierra, se baja todo.
+async function reload(full) {
+  const sy = S.sync; const inc = !full && sy && sy.at && sy.trash && Date.now() - (sy.full || 0) < 7 * 864e5;
+  const r = await api('GET', '/api/all' + (inc ? `?since=${encodeURIComponent(sy.at)}&trash=${encodeURIComponent(sy.trash)}` : ''));
+  const { partial, ids, syncAt, trashKey, ...rest } = r;
+  if (partial) {
+    for (const k of Object.keys(ids || {})) {
+      const have = new Map((S.data[k] || []).map((x) => [x.id, x])); const ch = new Map((rest[k] || []).map((x) => [x.id, x]));
+      const next = ids[k].map((id) => ch.get(id) || have.get(id));
+      if (next.some((x) => !x)) return reload(true); // falta algo: bajar todo
+      rest[k] = next;
+    }
+    S.data = normData({ ...S.data, ...rest });
+  } else S.data = normData(rest);
+  S.sync = { at: syncAt, trash: trashKey, full: partial ? sy.full : Date.now() };
+  invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now(), sync: S.sync });
+}
 async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -165,7 +182,8 @@ function adjacency() {
   S.data.relations.forEach((r) => { if (adj.has(r.a) && adj.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
   return (_adj = adj);
 }
-function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
+let _tree = null, _sw = null;
+function invalidate() { _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -288,7 +306,7 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 function render() {
   const [p, id, sub] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
-  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera };
+  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
   if (!same && !$sheet.classList.contains('hidden')) closeSheet(); // al cambiar de pantalla no queda un panel abierto encima
@@ -854,6 +872,9 @@ function vDin() {
   const cool = cs.map((c) => ({ c, t: temperature(c) })).filter((x) => x.t != null && x.t >= 0.8 && (x.c.closeness || 0) >= 2).sort((a, b) => b.t * (b.c.closeness || 1) - a.t * (a.c.closeness || 1));
   b += `<div class="section">Enfriándose · ${cool.length}</div>`;
   b += cool.length ? cool.slice(0, 8).map(({ c, t }) => { const [, col] = tempLabel(t); return `<div class="card row clickable" data-go="contacto/${c.id}">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · '))}</div><div class="bar"><div style="width:${Math.max(8, 100 - Math.min(100, t * 50))}%;background:${col}"></div></div></div><div style="text-align:right"><div class="b" style="color:${col}">${daysSince(lastContact(c.id))}d</div><div class="tiny muted">ritmo ${cadence(c)}d</div><button class="btn sm" style="margin-top:4px;height:30px" data-act="reconnect" data-id="${c.id}">Escribir</button></div></div>`; }).join('') : `<div class="empty">Nadie importante se está enfriando.</div>`;
+  { const t = introTree(); const top = cs.filter((c) => t.size(c.id) > 0).sort((a, b2) => t.size(b2.id) - t.size(a.id)).slice(0, 3);
+    b += `<div class="sec-row"><div class="section">Quién te abrió puertas</div><button class="btn sm" data-go="arbol">Ver el árbol</button></div>`;
+    b += top.length ? top.map((c) => `<div class="card row clickable" data-go="arbol/${c.id}">${av(c, 'sm')}<span class="grow small"><b>${esc(c.name)}</b> <span class="muted">· te trajo a ${t.size(c.id)} persona${t.size(c.id) === 1 ? '' : 's'}</span></span><span class="muted">→</span></div>`).join('') : `<div class="small muted">Cargá "Te lo presentó" en tus contactos y acá vas a ver quién te abrió más puertas.</div>`; }
   return shell(b, 'dinamicas');
 }
 
@@ -1041,7 +1062,7 @@ function vContact(id) {
   const sugs = suggestions().filter((s) => s.a === c.id || s.b === c.id).slice(0, 3);
   const hist = S.data.interactions.filter((i) => (i.contactIds || []).includes(c.id)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const fb = favorBalance(c.id);
-  const brought = S.data.contacts.filter((x) => x.introducedBy === c.id);
+  const brought = S.data.contacts.filter((x) => +x.introducedBy === c.id);
   const ai = c.ai || {};
   let b = `<div class="row" style="justify-content:space-between;margin-bottom:14px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="row" style="gap:8px">${S.ai && !c.private ? `<button class="btn sm" data-act="brief" data-id="${c.id}">${I.spark} Brief</button>` : ''}<button class="btn sm" data-go="mundo/${c.id}">Su mundo</button><button class="btn sm" data-go="editar/${c.id}">Editar</button></div></div>
   <div class="row" style="gap:14px;align-items:flex-start">${av(c, 'lg')}<div class="grow"><h1 style="font-size:24px;margin:0">${esc(c.name)}</h1>${lockBadge(c)}${quickActions(c)}<div class="tags" style="margin-top:8px">${rubrosOf(c).map((r, i) => `<span class="tag" style="border:1px solid ${rubroColor(r.name)};background:transparent;color:${rubroColor(r.name)}">${esc(r.name)}${r.role ? ' · ' + esc(r.role) : ''}${i === 0 && rubrosOf(c).length > 1 ? ' · principal' : ''}</span>`).join('')}</div>
@@ -1051,7 +1072,7 @@ function vContact(id) {
   <div class="card" style="margin-top:14px"><div class="tiny muted" style="margin-bottom:8px">Cuán bien lo conocés</div><div class="seg">${CLOSE.map((l, i) => `<button class="${(c.closeness || 2) === i + 1 ? 'on' : ''}" data-act="setclose" data-id="${c.id}" data-v="${i + 1}">${l}</button>`).join('')}</div></div>
   <div class="grid2"><div class="card"><div class="tiny muted">Temperatura</div><div class="big" style="font-size:20px;color:${tc}">${tl}</div><div class="tiny muted">${lc ? daysSince(lc) + ' días' : 'nunca'} · ritmo ${cadence(c)}d</div>${(t ?? 0) >= 0.8 ? `<button class="btn sm" style="margin-top:8px;width:100%" data-act="reconnect" data-id="${c.id}">Excusa para escribir</button>` : ''}</div>
   <div class="card"><div class="tiny muted">Favores</div><div class="big" style="font-size:20px">${fb.given} / ${fb.received}</div><div class="tiny muted">diste / recibiste</div></div></div>
-  ${!c.canHelp && !c.seeks && !c.interests ? `<div class="tiny" style="color:var(--amber);margin:4px 0 8px">Sin "ofrece / busca / le interesa", ${esc(firstName(c.name))} no aparece en sugerencias ni en pedidos.</div>` : ''}
+  ${!c.canHelp && !c.seeks && !c.interests ? `<div class="row tiny" style="color:var(--amber);margin:4px 0 8px;justify-content:space-between"><span>Sin "ofrece / busca / le interesa", ${esc(firstName(c.name))} no aparece en sugerencias ni en pedidos.</span><button class="btn sm" data-act="profile" data-id="${c.id}">Completar</button></div>` : ''}
   <div class="grid2">${field(c, 'Ofrece', c.canHelp, 'canHelp')}${field(c, 'Ahora busca', c.seeks, 'seeks')}</div>
   ${field(c, 'Le interesa', c.interests, 'interests')}
   ${ai.offers || ai.seeks ? `<div class="card small" style="line-height:1.5">${aiBadge} <span class="muted">Ofrece:</span> ${esc((ai.offers || []).join(', ') || '—')} · <span class="muted">Busca:</span> ${esc((ai.seeks || []).join(', ') || '—')} · <span class="muted">Le interesa:</span> ${esc((ai.interests || []).join(', ') || '—')}</div>` : ''}
@@ -1060,10 +1081,10 @@ function vContact(id) {
   <div class="sec-row"><div class="section">Conoce a (de tu red)</div><button class="btn sm" data-act="addrel" data-id="${c.id}">+ Vínculo</button></div>
   <div class="tags">${knows.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('') || '<span class="small muted">Nadie cargado todavía.</span>'}
   ${sugs.map((s) => { const o = C(s.a === c.id ? s.b : s.a); return `<span class="person clickable" style="border:1px dashed var(--amber);color:var(--amber)" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">+ debería conocer a ${esc(firstName(o.name))}</span>`; }).join('')}</div>
-  ${brought.length ? `<div class="section">Te presentó a ${brought.length}</div><div class="tags">${brought.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('')}</div>` : ''}
+  ${brought.length ? `<div class="sec-row"><div class="section">Te presentó a ${brought.length}${introTree().size(c.id) > brought.length ? ` · ${introTree().size(c.id)} contando a los que siguieron` : ''}</div><button class="btn sm" data-go="arbol/${c.id}">Ver su árbol</button></div><div class="tags">${brought.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('')}</div>` : ''}
   <div class="sec-row"><div class="section">Favores</div><button class="btn sm" data-act="addfavor" data-id="${c.id}">+ Favor</button></div>
   ${fb.list.length || fb.introsGiven ? `<div class="col" style="gap:6px">${fb.list.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map((f) => `<div class="row small"><span class="tag" style="${f.dir === 'di' ? 'background:var(--tg-bg);color:var(--tg)' : 'background:var(--ta-bg);color:var(--ta)'}">${f.dir === 'di' ? 'Le diste' : 'Te dio'}</span><span class="grow">${esc(f.desc)}</span><span class="tiny muted">${fmtDate(f.date)}</span><button class="icon-btn" style="width:32px;height:32px" data-act="delfavor" data-id="${f.id}" aria-label="Borrar favor">${I.x}</button></div>`).join('')}${fb.introsGiven ? `<div class="tiny muted">+ ${fb.introsGiven} intro${fb.introsGiven > 1 ? 's' : ''} que le hiciste</div>` : ''}</div>` : '<div class="small muted">Sin favores registrados.</div>'}
-  <div class="sec-row"><div class="section">Pendientes</div><button class="btn sm" data-act="newtask" data-id="${c.id}">+ Pendiente</button></div>
+  <div class="sec-row"><div class="section">Pendientes y recordatorios</div><div class="row" style="gap:6px"><button class="btn sm" data-act="newremind" data-id="${c.id}">+ Recordatorio</button><button class="btn sm" data-act="newtask" data-id="${c.id}">+ Pendiente</button></div></div>
   ${S.data.tasks.filter((t) => t.contactId === c.id && !t.done).map((t) => taskRow(t, { snooze: false })).join('') || '<div class="small muted">Nada pendiente con ' + esc(firstName(c.name)) + '.</div>'}
   <div class="sec-row"><div class="section">Novedades</div><button class="btn sm" data-act="newevent" data-id="${c.id}">+ Novedad</button></div>
   ${(c.events || []).length ? `<div class="timeline">${c.events.slice().reverse().slice(0, 8).map((e) => `<div><div class="small">${esc(e.text)}</div><div class="tiny muted">${e.date ? fmtDate(e.date) : fmtDate(e.at || '')}</div></div>`).join('')}</div>` : '<div class="small muted">Cambios de trabajo, mudanzas, hijos: buenas excusas para escribir.</div>'}
@@ -1246,6 +1267,7 @@ function vResumen() {
     b += `<div class="section">Mapa</div><div class="card col"><div class="small">Quién cuenta como <b>puente</b>: alguien que conoce gente de…</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Mínimo de grupos para ser puente">${opts.map(([n, k]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${bridgeMin() === n ? 'on' : ''}" data-act="bridgemin" data-v="${n}" aria-pressed="${bridgeMin() === n}">${n}+ grupos<br><span style="font-weight:400">${k} persona${k === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted">Cambia el número de "Puentes", el filtro Puentes y el anillo que marca a los puentes en el mapa.</div></div>`; }
   { const lv = sugLevel(); const n = (l) => (l === lv ? suggestions().length : computeSuggestions(l).length);
     b += `<div class="section">Sugerencias de intros</div><div class="card col"><div class="small" style="line-height:1.45">Qué tanto tienen que coincidir dos personas para que la app sugiera presentarlas.</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Exigencia de las sugerencias">${[['estricta', 'Estricta'], ['normal', 'Normal'], ['amplia', 'Amplia']].map(([k, l]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${lv === k ? 'on' : ''}" data-act="suglevel" data-v="${k}" aria-pressed="${lv === k}">${l}<br><span style="font-weight:400">${n(k)} sugerencia${n(k) === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted" style="line-height:1.45">Estricta: solo cuando uno ofrece algo concreto que el otro busca. Normal: eso, o varias coincidencias de intereses. Amplia: cualquier coincidencia.</div></div>`; }
+  b += learnedCard();
   b += adminCards();
   b += `<div class="section">Apariencia</div><div class="segtoggle" style="grid-template-columns:1fr 1fr 1fr">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button class="${theme() === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>`;
   b += installCard();
@@ -1265,7 +1287,7 @@ function openSheet(html) {
   document.body.style.overflow = 'hidden';
   const f = $sheet.querySelector('input:not([type=checkbox]):not([type=date]),textarea'); if (f && matchMedia('(pointer:fine)').matches) f.focus();
 }
-function closeSheet() { $sheet.classList.add('hidden'); $sheet.innerHTML = ''; document.body.style.overflow = ''; }
+function closeSheet() { if (rec && $sheet.contains(document.getElementById('micbtn'))) rec.stop(); $sheet.classList.add('hidden'); $sheet.innerHTML = ''; document.body.style.overflow = ''; }
 // Teclado: Esc cierra, "/" busca, "n" agrega (fuera de campos de texto)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$sheet.classList.contains('hidden')) { closeSheet(); return; }
@@ -1346,14 +1368,15 @@ function reconnectTemplate(c) {
   if (c.seeks) return [`Busca ${c.seeks}.`, `Hola ${fn}! ¿Cómo va lo de ${c.seeks}? Contame si te puedo dar una mano con algo.`];
   return ['Hace rato que no hablan.', `Hola ${fn}! Hace mil que no hablamos, ¿cómo andás? ¿Un café la semana que viene?`];
 }
-function sheetReconnect(id) {
-  const c = C(id); if (!c) return; const [why, msg] = reconnectTemplate(c);
+function sheetReconnect(id, o = {}) {
+  const c = C(id); if (!c) return; let [why, msg] = reconnectTemplate(c);
+  if (o.reason) { why = `Te anotaste: ${o.reason}.`; msg = `Hola ${firstName(c.name)}! ¿Cómo andás?`; }
   const lc = lastContact(id);
   openSheet(`<h2>Escribirle a ${esc(firstName(c.name))}</h2><p class="sub">${lc ? `Última vez: hace ${daysSince(lc)} días. ` : ''}<span id="rc-why">${esc(why)}</span></p>
   <textarea id="rc-msg" style="min-height:90px">${esc(msg)}</textarea>
-  <div class="col" style="margin-top:10px">${S.ai && !c.private ? `<button class="btn full" data-act="rcai" data-id="${id}">${I.spark} Redactar con Claude</button>` : ''}
+  <div class="col" style="margin-top:10px">${S.ai && !c.private ? `<button class="btn full" data-act="rcai" data-id="${id}" data-reason="${esc(o.reason || '')}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn amber full" data-act="wa" data-c="${id}" data-src="rc-msg">Enviar por WhatsApp</button>
-  <button class="btn full" data-act="rcdone" data-id="${id}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  <button class="btn full" data-act="rcdone" data-id="${id}" data-task="${o.taskId || ''}">Ya le escribí: registrar</button><button class="btn full" data-act="close">Cancelar</button></div>`);
 }
 
 // ---------------- pendientes (lo que quedaste en hacer) ----------------
@@ -1368,15 +1391,27 @@ function dueLabel(due) {
   if (n < 7) return DIAS[new Date(due + 'T12:00:00Z').getUTCDay()]; return fmtDate(due);
 }
 const openTasks = () => S.data.tasks.filter((t) => !t.done).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+// "Escribirle a X: motivo" con el nombre de hoy (si lo renombraste o uniste, se actualiza)
+const taskTitle = (t) => (t.type === 'escribir' && C(t.contactId) ? `Escribirle a ${firstName(C(t.contactId).name)}${t.reason ? ': ' + t.reason : ''}` : t.title);
 function taskRow(t, opts = {}) {
   const c = t.contactId && C(t.contactId); const late = t.due && t.due < today();
-  return `<div class="card row task" style="align-items:flex-start"><button class="check-btn" data-act="taskdone" data-id="${t.id}" aria-label="Marcar hecho: ${esc(t.title)}"></button><div class="grow"><div class="small" style="line-height:1.4">${esc(t.title)}</div><div class="tiny" style="color:${late ? 'var(--red)' : 'var(--mut)'}">${esc(dueLabel(t.due))}${c ? ` · <span class="clickable" data-go="contacto/${c.id}" style="color:var(--teal)">${esc(c.name)}</span>` : ''}</div></div>${opts.snooze !== false ? `<button class="btn sm" data-act="tasksnooze" data-id="${t.id}" aria-label="Posponer">Mañana</button>` : ''}<button class="icon-btn" style="width:36px;height:36px" data-act="taskedit" data-id="${t.id}" aria-label="Editar pendiente">${I.edit}</button></div>`;
+  return `<div class="card row task" style="align-items:flex-start"><button class="check-btn" data-act="taskdone" data-id="${t.id}" aria-label="Marcar hecho: ${esc(taskTitle(t))}"></button><div class="grow"><div class="small" style="line-height:1.4">${esc(taskTitle(t))}</div><div class="tiny" style="color:${late ? 'var(--red)' : 'var(--mut)'}">${esc(dueLabel(t.due))}${t.time ? ' · ' + esc(t.time) : ''}${c ? ` · <span class="clickable" data-go="contacto/${c.id}" style="color:var(--teal)">${esc(c.name)}</span>` : ''}</div>${t.type === 'escribir' && c ? `<button class="btn sm amber" style="margin-top:6px" data-act="remwrite" data-id="${t.id}">Escribirle</button>` : ''}</div>${opts.snooze !== false ? `<button class="btn sm" data-act="tasksnooze" data-id="${t.id}" aria-label="Posponer">Mañana</button>` : ''}<button class="icon-btn" style="width:36px;height:36px" data-act="taskedit" data-id="${t.id}" aria-label="Editar pendiente">${I.edit}</button></div>`;
+}
+// Recordatorio: "escribirle a X el día tal por tal motivo" (es un pendiente con tipo 'escribir')
+function sheetRemind(c, t = {}) {
+  const d0 = today(); const quick = [['Mañana', addDays(d0, 1)], ['En una semana', addDays(d0, 7)], ['En un mes', addDays(d0, 30)], ['En 3 meses', addDays(d0, 91)]];
+  openSheet(`<h2>Recordarme escribirle a ${esc(firstName(c.name))}</h2><form id="fremind" data-c="${c.id}" data-id="${t.id || ''}">
+  <label for="rm-why">Por qué</label><input id="rm-why" value="${esc(t.reason || '')}" placeholder="preguntarle cómo le fue con la mudanza">
+  <label for="rm-due">Cuándo</label><div class="chips" style="flex-wrap:wrap;padding-bottom:6px">${quick.map(([l, v]) => `<button type="button" class="chip ${(t.due || '') === v ? 'on' : ''}" data-act="remdue" data-v="${v}">${l}</button>`).join('')}</div><input id="rm-due" type="date" required value="${esc(t.due || '')}">
+  <label for="rm-time">Hora <span class="tiny">(opcional: te aviso a esa hora; si no, en el aviso de la mañana)</span></label><input id="rm-time" type="time" value="${esc(t.time || '')}">
+  <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="taskdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetTask(t = {}) {
   const d0 = today(); const quick = [['Hoy', d0], ['Mañana', addDays(d0, 1)], ['Viernes', nextWeekday(d0, 5)], ['En una semana', addDays(d0, 7)], ['Sin fecha', '']];
   openSheet(`<h2>${t.id ? 'Editar pendiente' : 'Nuevo pendiente'}</h2><form id="ftask" data-id="${t.id || ''}"><label for="t-title">Qué tenés que hacer</label><input id="t-title" required value="${esc(t.title || '')}" placeholder="Mandarle a Paula el contacto del contador">
   <label for="t-who">Con quién (opcional)</label><select id="t-who"><option value="">—</option>${contactOptions(t.contactId)}</select>
   <label for="t-due">Cuándo</label><div class="chips" style="flex-wrap:wrap;padding-bottom:6px">${quick.map(([l, v]) => `<button type="button" class="chip ${(t.due || '') === v ? 'on' : ''}" data-act="taskdue" data-v="${v}">${l}</button>`).join('')}</div><input id="t-due" type="date" value="${esc(t.due || '')}">
+  <label for="t-time">Hora <span class="tiny">(opcional: te aviso a esa hora)</span></label><input id="t-time" type="time" value="${esc(t.time || '')}">
   <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="taskdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 
@@ -1393,10 +1428,27 @@ function hoyItems() {
   S.data.contacts.forEach((c) => (c.events || []).forEach((e, n) => { if (!e.ack && e.at && daysSince(e.at) <= 21) out.push({ k: `e${c.id}.${n}`, kind: 'event', c, e, n }); }));
   S.data.contacts.filter((c) => (c.closeness || 2) >= 3 && (temperature(c) ?? 0) >= 1.2).sort((a, b) => (temperature(b) || 0) * (b.closeness || 2) - (temperature(a) || 0) * (a.closeness || 2)).slice(0, 2).forEach((c) => out.push({ k: 'c' + c.id, kind: 'cold', c }));
   giveBack().slice(0, 2).forEach((x) => out.push({ k: 'g' + x.c.id, kind: 'giveback', ...x }));
+  thanks().slice(0, 2).forEach((x) => out.push({ k: `th${x.i.id}.${x.p.id}`, kind: 'thank', ...x }));
+  staleRequests().slice(0, 2).forEach((r) => out.push({ k: 'r' + r.id, kind: 'stale', r }));
+  const inc = profileToAsk(); if (inc) out.push({ k: 'p' + inc.id, kind: 'profile', c: inc });
   if (reviewDue()) { const n = reviewList().length; if (n) out.push({ k: 'rev', kind: 'review', n }); }
   const sug = suggestions()[0]; if (sug) out.push({ k: 's' + pairKey(sug.a, sug.b), kind: 'sug', s: sug });
   return out.filter((x) => !hide.has(x.k));
 }
+// Cerrar el círculo: una intro dio fruto y a uno de los dos te lo había presentado alguien → contale y agradecele
+function thanks() {
+  const out = []; const seen = new Set();
+  S.data.intros.filter((i) => i.status === 'dio_fruto' && (i.fruitAt || i.date) && daysSince(i.fruitAt || i.date) <= 120).forEach((i) => [i.a, i.b].forEach((x) => {
+    const c = C(x); const p = c && c.introducedBy && C(c.introducedBy); const other = C(x === i.a ? i.b : i.a);
+    if (!p || !other || p.id === i.a || p.id === i.b || (i.thanked || []).includes(p.id) || seen.has(p.id)) return;
+    seen.add(p.id); out.push({ i, c, p, other });
+  }));
+  return out;
+}
+// Pedidos abiertos hace 2+ semanas sin novedad: ¿siguen en pie?
+const staleRequests = () => S.data.requests.filter((r) => r.status !== 'resuelto' && r.date && daysSince(r.date) >= 14 && (!r.checkedAt || daysSince(r.checkedAt) >= 14)).sort((a, b) => a.date.localeCompare(b.date));
+// Un perfil vacío por día (los más cercanos primero); "no sé" lo saltea un mes
+const profileToAsk = () => S.data.contacts.some((c) => c.profileAskedAt === today()) ? null : S.data.contacts.filter((c) => !c.canHelp && !c.seeks && !c.interests && (c.closeness || 2) >= 2 && !(c.profileAskedAt && daysSince(c.profileAskedAt) < 30)).sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || a.id - b.id)[0];
 // Devolvé la mano: gente que te hizo un favor (hace 3 días a un año) y todavía no le devolviste nada
 function giveBack() {
   // una sola pasada por favores e intros (Hoy se dibuja seguido y la red puede ser grande)
@@ -1427,6 +1479,10 @@ function hoyCard(x) {
     return card('var(--green)', `<b>Devolvé la mano a ${esc(x.c.name)}</b><br><span class="muted">Te dio: ${esc(x.last.desc)}${x.last.date ? ` · ${fmtDate(x.last.date)}` : ''}${x.owed > 1 ? ` · ${x.owed} favores sin devolver` : ''}</span>${help ? `<br>Busca ${esc(x.c.seeks)} y ${esc(help.c.name)} lo puede ayudar.` : x.c.seeks ? `<br>Busca ${esc(x.c.seeks)}.` : ''}`,
       `${help ? `<button class="btn sm amber" data-act="intro" data-a="${x.c.id}" data-b="${help.c.id}" data-t="puntual" data-why="${esc(x.c.seeks)}">Presentarle a ${esc(firstName(help.c.name))}</button>` : `<button class="btn sm amber" data-act="reconnect" data-id="${x.c.id}">Escribirle</button>`}<button class="btn sm" data-act="addfavor" data-id="${x.c.id}">Ya le devolví</button>`);
   }
+  if (x.kind === 'thank') return card('var(--green)', `<b>Contale a ${esc(x.p.name)}</b><br><span class="muted">Te presentó a ${esc(x.c.name)}, y la intro de ${esc(firstName(x.c.name))} con ${esc(x.other.name)} dio fruto.</span>`, `<button class="btn sm amber" data-act="thank" data-i="${x.i.id}" data-p="${x.p.id}" data-c="${x.c.id}">Agradecerle</button><button class="btn sm" data-act="thankdone" data-i="${x.i.id}" data-p="${x.p.id}">Listo</button>`);
+  if (x.kind === 'stale') { const r = x.r; const who = r.fromId && C(r.fromId) ? C(r.fromId) : null; const name = who ? who.name : r.fromName || '';
+    return card('var(--teal)', `<b>${name ? `¿${esc(firstName(name))} sigue necesitando` : '¿Seguís necesitando'} ${esc(r.need)}?</b><br><span class="muted">Pedido abierto hace ${daysSince(r.date)} días.</span>`, `${who ? `<button class="btn sm amber" data-act="staleask" data-id="${r.id}">Preguntarle</button>` : ''}<button class="btn sm" data-act="stalekeep" data-id="${r.id}">Sigue</button><button class="btn sm" data-act="reqdone" data-id="${r.id}">Ya está</button>`); }
+  if (x.kind === 'profile') return card('var(--violet)', `<b>¿A qué se dedica ${esc(x.c.name)} y qué anda buscando?</b><br><span class="muted">Sin eso no aparece en sugerencias ni en pedidos.</span>`, `<button class="btn sm primary" data-act="profile" data-id="${x.c.id}">Contame</button><button class="btn sm" data-act="profileskip" data-id="${x.c.id}">No sé</button>`);
   if (x.kind === 'review') return card('var(--teal)', `<b>Repaso de 5 minutos</b><br><span class="muted">Confirmá qué anda buscando tu gente (${x.n} persona${x.n === 1 ? '' : 's'}), así las sugerencias siguen al día.</span>`, `<button class="btn sm primary" data-act="revstart">Empezar</button>`);
   return '';
 }
@@ -1496,6 +1552,64 @@ function vRepaso() {
   return shell(b, 'form');
 }
 const revNext = (changed) => { S.rev.i++; if (changed) S.rev.done++; render(); };
+
+function sheetThank(i, p, c) {
+  const other = C(+i.a === c.id ? i.b : i.a); if (!other) return;
+  const msg = `¡Hola ${firstName(p.name)}! Te quería contar que gracias a que me presentaste a ${c.name}, terminé conectándolo con ${other.name} y salió algo muy bueno. ¡Gracias por eso!`;
+  openSheet(`<h2>Contale a ${esc(firstName(p.name))}</h2><p class="sub">A quien te abre puertas le encanta saber que sirvió.</p><textarea id="th-msg" style="min-height:90px">${esc(msg)}</textarea>
+  <div class="col" style="margin-top:10px"><button class="btn amber full" data-act="wa" data-c="${p.id}" data-src="th-msg">Enviar por WhatsApp</button><button class="btn full" data-act="thankdone" data-i="${i.id}" data-p="${p.id}">Ya le conté</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+}
+// Completar un perfil: dictado o escrito, y Claude lo ordena en ofrece / busca / le interesa
+function sheetProfile(c) {
+  const noRub = !rubrosOf(c).length; const ai = S.ai && !c.private;
+  openSheet(`<h2>${esc(c.name)}</h2><p class="sub">${ai ? 'Contalo como te salga y Claude lo ordena, o completalo directo.' : 'Con esto aparece en sugerencias y pedidos.'}</p><form id="fprof" data-id="${c.id}">
+  ${ai ? `<textarea id="voice" style="min-height:80px" placeholder="Es contadora, trabaja con pymes, busca clientes nuevos y le encanta el pádel" aria-label="Contá a qué se dedica"></textarea><div class="row" style="margin-top:6px"><button type="button" class="btn sm mic" id="micbtn" data-act="mic">${I.mic}<span>Dictar</span></button><button type="button" class="btn sm" data-act="profai" data-id="${c.id}">${I.spark} Ordenar con Claude</button></div>` : ''}
+  ${noRub ? `<div class="grid2"><div><label for="pf-rub">Rubro</label><input id="pf-rub" list="rubros-pf" placeholder="Contabilidad"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">Rol</label><input id="pf-role" placeholder="contadora"></div></div>` : ''}
+  <label for="pf-help">Ofrece / puede ayudar con</label><input id="pf-help" value="${esc(c.canHelp || '')}" placeholder="impuestos, sociedades">
+  <label for="pf-seeks">Ahora busca</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="clientes nuevos">
+  <label for="pf-int">Le interesa</label><input id="pf-int" value="${esc(c.interests || '')}" placeholder="pádel">
+  <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
+}
+
+// ---------------- ÁRBOL DE PRESENTACIONES ----------------
+// Quién te presentó a quién: cada uno cuelga de quien te lo presentó (o de vos si lo conociste directo)
+function introTree() {
+  if (_tree) return _tree;
+  const kids = new Map(); const ids = new Set(S.data.contacts.map((c) => c.id));
+  S.data.contacts.forEach((c) => { const p = c.introducedBy && ids.has(+c.introducedBy) && +c.introducedBy !== c.id ? +c.introducedBy : 0; if (!kids.has(p)) kids.set(p, []); kids.get(p).push(c.id); });
+  const size = new Map();
+  const count = (id, stack) => { if (size.has(id)) return size.get(id); stack.add(id); let n = 0; (kids.get(id) || []).forEach((k) => { if (!stack.has(k)) n += 1 + count(k, stack); }); stack.delete(id); size.set(id, n); return n; };
+  S.data.contacts.forEach((c) => count(c.id, new Set()));
+  // los que quedan en un círculo (A presentó a B y B a A) no cuelgan de nadie alcanzable: van arriba
+  const reach = new Set(); const walk = (id) => (kids.get(id) || []).forEach((k) => { if (!reach.has(k)) { reach.add(k); walk(k); } }); walk(0);
+  const roots = [...(kids.get(0) || []), ...S.data.contacts.filter((c) => !reach.has(c.id) && !(kids.get(0) || []).includes(c.id)).map((c) => c.id)];
+  return (_tree = { kids, roots, size: (id) => size.get(id) || 0 });
+}
+function treeHtml(ids, depth, seen) {
+  const t = introTree();
+  return `<ul class="tree">${ids.slice().sort((a, b) => t.size(b) - t.size(a) || cname(a).localeCompare(cname(b))).map((id) => {
+    if (seen.has(id)) return ''; seen.add(id); const c = C(id); const n = t.size(id); const ks = t.kids.get(id) || [];
+    return `<li><span class="person clickable" data-go="contacto/${id}">${av(c, 'sm')}${esc(c.name)}</span>${n ? ` <span class="tiny muted">+${n}</span>` : ''}${ks.length && depth < 8 ? treeHtml(ks, depth + 1, seen) : ''}</li>`;
+  }).join('')}</ul>`;
+}
+function vArbol(id) {
+  const t = introTree();
+  if (id) {
+    const c = C(id); if (!c) return shell(header('Árbol') + '<div class="empty">No existe ese contacto.</div>', 'form');
+    const up = []; let x = c; const seen = new Set([c.id]); while (x.introducedBy && C(x.introducedBy) && !seen.has(+x.introducedBy)) { x = C(x.introducedBy); seen.add(x.id); up.unshift(x); }
+    let b = header('Lo que vino de ' + esc(firstName(c.name)));
+    if (up.length) b += `<div class="tiny muted" style="margin-bottom:8px">Llegaste por: Vos → ${up.map((u) => `<span class="clickable" style="color:var(--teal)" data-go="arbol/${u.id}">${esc(u.name)}</span>`).join(' → ')} → ${esc(c.name)}</div>`;
+    b += `<div class="card">${t.size(id) ? `<div class="small" style="margin-bottom:6px">A través de ${esc(firstName(c.name))} conociste a <b>${t.size(id)}</b> persona${t.size(id) === 1 ? '' : 's'}.</div>${treeHtml([id], 0, new Set())}` : `<div class="small muted">${esc(firstName(c.name))} todavía no te presentó a nadie.</div>`}</div>`;
+    return shell(b + `<button class="btn full" data-go="arbol">Ver el árbol completo</button>`, 'form');
+  }
+  let b = header('Árbol de presentaciones');
+  const top = S.data.contacts.filter((c) => t.size(c.id) > 0).sort((a, b2) => t.size(b2.id) - t.size(a.id)).slice(0, 5);
+  if (!top.length) return shell(b + `<div class="empty">Cuando cargues "Te lo presentó" en tus contactos, acá vas a ver quién te abrió más puertas y cómo creció tu red.</div>`, 'form');
+  b += `<div class="section">Quién te abrió más puertas</div>` + top.map((c) => `<div class="card row clickable" data-go="arbol/${c.id}">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${(t.kids.get(c.id) || []).length} directo${(t.kids.get(c.id) || []).length === 1 ? '' : 's'} · ${t.size(c.id)} en total</div></div><span class="muted">→</span></div>`).join('');
+  const withKids = t.roots.filter((r) => t.size(r) > 0), alone = t.roots.filter((r) => !t.size(r));
+  b += `<div class="section">Cómo creció tu red</div><div class="card"><div class="small b" style="margin-bottom:4px">Vos</div>${treeHtml(withKids, 0, new Set())}${alone.length ? `<details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">${alone.length} que conociste directo y no te presentaron a nadie</summary>${treeHtml(alone, 0, new Set())}</details>` : ''}</div>`;
+  return shell(b, 'form');
+}
 
 // ---------------- PAPELERA ----------------
 function vPapelera() {
@@ -1617,6 +1731,23 @@ async function loadAdmin() {
   const [tokens, keys, backups] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] }))]);
   S.admin = { tokens, keys, backups: backups.list || [], email: backups.email };
 }
+// Lo que aprendió de tus descartes y de las intros que dieron fruto (con la palabra legible, no la raíz)
+function stemWord(t) {
+  if (!_sw) { _sw = new Map(); S.data.contacts.forEach((c) => [offersText(c), seeksText(c), interestsText(c)].join(' , ').split(/[^\p{L}\p{N}]+/u).forEach((w) => { if (w.length > 2) tokens(w).forEach((x) => { if (!_sw.has(x)) _sw.set(x, w.toLowerCase()); }); })); }
+  return _sw.get(t) || t;
+}
+function learnedCard() {
+  const L = K.learnedWeights(S.data.intros).entries; const less = L.filter((x) => x[1] < 1).sort((a, b) => a[1] - b[1]), more = L.filter((x) => x[1] > 1).sort((a, b) => b[1] - a[1]);
+  const taught = S.data.intros.filter((i) => (i.tokens || []).length && ((i.status === 'descartada' && i.why === 'sin-sentido') || i.status === 'dio_fruto') && C(i.a) && C(i.b)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const chips = (xs) => xs.slice(0, 12).map(([t, f]) => `<span class="tag">${esc(stemWord(t))} <span class="muted">×${f.toFixed(1)}</span></span>`).join('');
+  let b = `<div class="section">Lo que aprendí de vos</div><div class="card col">`;
+  if (!L.length) return b + `<div class="small muted" style="line-height:1.45">Todavía nada. Cuando descartes una sugerencia por "no tiene sentido" o una intro dé fruto, acá vas a ver qué palabras pesan menos o más al sugerir.</div></div>`;
+  if (less.length) b += `<div class="small">Sugiero <b>menos</b> cruces por:</div><div class="tags">${chips(less)}</div>`;
+  if (more.length) b += `<div class="small">Y <b>más</b> por:</div><div class="tags">${chips(more)}</div>`;
+  b += `<details><summary class="small b" style="cursor:pointer">De dónde salió (${taught.length})</summary>${taught.slice(0, 30).map((i) => `<div class="row small" style="margin-top:6px"><span class="grow">${i.status === 'dio_fruto' ? '<span style="color:var(--green)">Dio fruto</span>' : '<span class="muted">No tenía sentido</span>'} · ${esc(cname(i.a))} × ${esc(cname(i.b))}</span><button class="btn sm" data-act="unlearn" data-id="${i.id}">Olvidar</button></div>`).join('')}</details>
+  <button class="btn sm" data-act="unlearnall">Olvidar todo lo aprendido</button></div>`;
+  return b;
+}
 function adminCards() {
   const A = S.admin; const st = S.data.settings || {}; const origin = location.origin;
   if (!A) return `<div class="section">Atajos, seguridad y backups</div><div class="empty"><span class="spin"></span></div>`;
@@ -1629,6 +1760,7 @@ function adminCards() {
   b += A.tokens.length ? A.tokens.map((t) => `<div class="row small"><span class="grow">${esc(t.name)} <span class="tiny muted">…${esc(t.hint || '')} · ${t.lastUsed ? 'usado ' + fmtDate(t.lastUsed.slice(0, 10)) : 'sin usar'}</span></span><button class="btn sm danger" data-act="tokdel" data-id="${t.id}">Revocar</button></div>`).join('') : '';
   b += `<div class="row"><button class="btn sm" data-act="toknew" data-v="Siri">+ Token para Siri</button><button class="btn sm" data-act="toknew" data-v="Mail">+ Token para mail</button></div>
   <details><summary class="small b" style="cursor:pointer">Cómo armar el atajo de Siri (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>Abrí la app <b>Atajos</b> → <b>+</b> → nombre: <i>Anotá en Red</i>.</li><li>Agregá <b>Dictar texto</b>.</li><li>Agregá <b>Obtener contenido de URL</b>: URL <code>${esc(origin)}/api/hook/capture</code>, método <b>POST</b>, encabezado <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = <i>Texto dictado</i>.</li><li>Listo: "Oye Siri, anotá en Red". También lo podés poner en el botón de Acción del iPhone.</li></ol></details>
+  <details><summary class="small b" style="cursor:pointer">Compartir a Red desde cualquier app (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>En <b>Atajos</b> creá uno nuevo (nombre: <i>Mandar a Red</i>), tocá la <b>(i)</b> y activá <b>Mostrar en la hoja de compartir</b> (que reciba Texto, URL y Archivos).</li><li>Agregá <b>Obtener texto de</b> <i>Entrada del atajo</i>. Para chats exportados de WhatsApp (vienen en .zip), poné antes <b>Extraer archivo</b>.</li><li>Agregá <b>Obtener contenido de URL</b>, igual que en el atajo de Siri: <code>${esc(origin)}/api/hook/capture</code>, <b>POST</b>, <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = el texto del paso anterior.</li><li>Listo: en WhatsApp, Mail, Notas o Safari → Compartir → <i>Mandar a Red</i>. Cae en la bandeja.</li></ol></details>
   <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details></div>`;
   // Link de pedidos
   const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : '';
@@ -1728,7 +1860,19 @@ document.addEventListener('click', async (e) => {
     case 'theme': LS.set('red.theme', d.v); applyTheme(); return setTimeout(render, 30);
     case 'install': installEvt?.prompt(); installEvt?.userChoice.finally(() => { installEvt = null; render(); }); return;
     case 'newtask': closeSheet(); return sheetTask(d.id ? { contactId: +d.id } : {});
-    case 'taskedit': return sheetTask(S.data.tasks.find((t) => t.id === +d.id) || {});
+    case 'taskedit': { const t = S.data.tasks.find((x) => x.id === +d.id) || {}; return t.type === 'escribir' && C(t.contactId) ? sheetRemind(C(t.contactId), t) : sheetTask(t); }
+    case 'newremind': closeSheet(); return C(+d.id) && sheetRemind(C(+d.id));
+    case 'remdue': { document.getElementById('rm-due').value = d.v; document.querySelectorAll('[data-act=remdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
+    case 'remwrite': { const t = S.data.tasks.find((x) => x.id === +d.id); if (t) sheetReconnect(t.contactId, { reason: t.reason, taskId: t.id }); return; }
+    case 'thank': { const i = S.data.intros.find((x) => x.id === +d.i); if (i && C(+d.p) && C(+d.c)) sheetThank(i, C(+d.p), C(+d.c)); return; }
+    case 'profile': { const c = C(+d.id); if (c) sheetProfile(c); return; }
+    case 'staleask': {
+      const r = S.data.requests.find((x) => x.id === +d.id); const c = r && C(r.fromId); if (!c) return;
+      const ph = K.methodsOf(c).find((m) => m.type === 'whatsapp') || K.methodsOf(c).find((m) => m.type === 'phone'); const href = ph && K.METHODS.whatsapp.href(ph.value);
+      const text = encodeURIComponent(`Hola ${firstName(c.name)}! ¿Seguís necesitando ${r.need}? Contame así te sigo buscando, o lo saco de mi lista si ya lo resolviste.`);
+      window.open(href ? `${href}?text=${text}` : `https://wa.me/?text=${text}`, '_blank', 'noopener');
+      save('request', { ...r, checkedAt: today() }).then((x) => { Object.assign(r, x); render(); }).catch((e2) => toast(e2.message)); return;
+    }
     case 'taskdue': { const inp = document.getElementById('t-due'); inp.value = d.v; document.querySelectorAll('[data-act=taskdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
     case 'newevent': return sheetEvent(+d.id);
     case 'hoyhide': { const h = [...hoyHidden(), d.k]; LS.set(hoyKey(), h); return render(); }
@@ -1840,6 +1984,17 @@ document.addEventListener('click', async (e) => {
         toast(d.v === 'momento' ? 'Te la vuelvo a sugerir en un mes' : d.v === 'sin-sentido' ? 'Listo: voy a sugerir menos cruces así' : 'Sugerencia descartada', { fn: async () => { await del('intro', it.id); S.data.intros = S.data.intros.filter((x) => x.id !== it.id); invalidate(); render(); } });
         break;
       }
+      case 'thankdone': { const i = S.data.intros.find((x) => x.id === +d.i); if (!i) return; Object.assign(i, await save('intro', { ...i, thanked: [...new Set([...(i.thanked || []), +d.p])] })); closeSheet(); toast('Bien ahí'); render(); break; }
+      case 'stalekeep': { const r = S.data.requests.find((x) => x.id === +d.id); Object.assign(r, await save('request', { ...r, checkedAt: today() })); toast('Te pregunto de nuevo en dos semanas'); render(); break; }
+      case 'profileskip': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, profileAskedAt: today() })); render(); break; }
+      case 'profai': {
+        const text = document.getElementById('voice').value.trim(); if (!text) { toast('Contame algo primero'); return; }
+        const r = await api('POST', '/api/ai/profile', { contactId: +d.id, text }); const set = (id, v) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = appendText(el2.value.trim(), v); };
+        set('pf-help', r.canHelp); set('pf-seeks', r.seeks); set('pf-int', r.interests); const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; document.getElementById('pf-role').value = r.role || ''; }
+        toast('Listo, revisalo y guardá'); break;
+      }
+      case 'unlearn': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, tokens: [] })); toast('Olvidado'); render(); break; }
+      case 'unlearnall': { if (!confirm('¿Olvidar todo lo que aprendió de tus descartes y de las intros que dieron fruto?')) return; await Promise.all(S.data.intros.filter((x) => (x.tokens || []).length).map(async (i) => Object.assign(i, await save('intro', { ...i, tokens: [] })))); toast('Empezamos de cero'); render(); break; }
       case 'revyes': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, reviewedAt: today() })); revNext(false); break; }
       case 'revgot': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, seeks: '', reviewedAt: today(), events: [...(c.events || []), { text: `Consiguió ${c.seeks}`, date: today(), at: today(), ack: true }] })); revNext(true); toast(`Anotado: ${firstName(c.name)} ya lo consiguió`); break; }
       case 'reqdone': { const r = S.data.requests.find((x) => x.id === +d.id); const prev = r.status; Object.assign(r, await save('request', { ...r, status: 'resuelto' })); render(); toast('Pedido resuelto', { fn: async () => { Object.assign(r, await save('request', { ...r, status: prev || 'abierto' })); render(); } }); break; }
@@ -1856,9 +2011,9 @@ document.addEventListener('click', async (e) => {
         closeSheet(); toast('Intro registrada'); render(); break;
       }
       case 'snooze': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, followupSnooze: today() })); render(); toast('Te pregunto en dos semanas'); break; }
-      case 'rcai': { const r = await api('POST', '/api/ai/reconnect', { contactId: +d.id }); if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; break; }
-      case 'rcdone': { S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
-      case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v, ...(d.v === 'dio_fruto' && !i.tokens ? { tokens: pairTokens(i.a, i.b) } : {}) })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
+      case 'rcai': { const r = await api('POST', '/api/ai/reconnect', { contactId: +d.id, reason: d.reason || '' }); if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; break; }
+      case 'rcdone': { if (d.task) { const t = S.data.tasks.find((x) => x.id === +d.task); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); } S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: 'Le escribí: ' + document.getElementById('rc-msg').value.slice(0, 140), pending: '' })); closeSheet(); toast('Registrado'); render(); break; }
+      case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v, ...(d.v === 'dio_fruto' ? { fruitAt: today(), ...(!i.tokens ? { tokens: pairTokens(i.a, i.b) } : {}) } : {}) })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
       case 'introasked': case 'introok': {
         const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
         const patch = a === 'introasked' ? { [d.side + 'Asked']: true, [d.side + 'AskedAt']: today() } : { [d.side + 'Ok']: d.v === '1', [d.side + 'Asked']: true };
@@ -1881,7 +2036,7 @@ document.addEventListener('click', async (e) => {
       case 'saveics': await api('PUT', '/api/settings', { icsUrl: document.getElementById('s-ics').value }); S.data.settings.icsUrl = document.getElementById('s-ics').value; S.meetAt = 0; toast('Guardado'); break;
       case 'calsync': { const r = await api('POST', '/api/calendar/sync'); await reload(); toast(r.added ? `${r.added} reuniones para registrar` : 'Nada nuevo'); render(); break; }
       case 'saveabout': await api('PUT', '/api/settings', { about: document.getElementById('s-about').value }); S.data.settings.about = document.getElementById('s-about').value; toast('Guardado'); break;
-      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], tasks: [], settings: {} }; S.admin = null; S.newToken = null; invalidate(); history.replaceState(null, '', '#/hoy'); renderLogin(); break;
+      case 'logout': await api('POST', '/api/logout'); ['red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache'); S.data = normData({}); S.sync = null; S.admin = null; S.newToken = null; invalidate(); history.replaceState(null, '', '#/hoy'); renderLogin(); break;
       case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; S.parsed = await api('POST', '/api/ai/parse', { text: t }); render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); break; }
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
@@ -1996,9 +2151,24 @@ document.addEventListener('submit', async (e) => {
       if (id) Object.assign(old, r); else S.data.ideas.push(r);
       closeSheet(); go('ideas'); return;
     }
+    if (f.id === 'fremind') {
+      const c = C(+f.dataset.c); const id = +f.dataset.id || null; const old = id ? S.data.tasks.find((t) => t.id === id) : {}; if (!c) return;
+      const reason = document.getElementById('rm-why').value.trim(), due = document.getElementById('rm-due').value, time = document.getElementById('rm-time').value || '';
+      if (!due) { toast('Elegí cuándo'); return; }
+      const r = await save('task', { ...old, id: id || undefined, type: 'escribir', title: `Escribirle a ${firstName(c.name)}${reason ? ': ' + reason : ''}`, reason, contactId: c.id, due, time, done: false, pushed: old.due === due && old.time === time ? old.pushed || null : null });
+      if (id) Object.assign(old, r); else S.data.tasks.push(r);
+      closeSheet(); toast(`Te aviso ${dueLabel(due)}${time ? ' a las ' + time : ''}`); render(); return;
+    }
+    if (f.id === 'fprof') {
+      const c = C(+f.dataset.id); if (!c) return; const v = (x) => (document.getElementById(x)?.value || '').trim();
+      const rub = v('pf-rub'); const rubros = rub ? [{ name: rub, role: v('pf-role') }, ...(c.rubros || [])] : c.rubros || [];
+      Object.assign(c, await save('contact', { ...c, rubros, canHelp: v('pf-help'), seeks: v('pf-seeks'), interests: v('pf-int'), profileAskedAt: today(), ...(v('pf-seeks') ? { reviewedAt: today() } : {}) }));
+      closeSheet(); toast('Perfil completo'); render(); return;
+    }
     if (f.id === 'ftask') {
       const id = +f.dataset.id || null; const old = id ? S.data.tasks.find((t) => t.id === id) : {};
-      const r = await save('task', { ...old, id: id || undefined, title: document.getElementById('t-title').value.trim(), contactId: +document.getElementById('t-who').value || null, due: document.getElementById('t-due').value || '', done: old.done || false });
+      const due = document.getElementById('t-due').value || '', time = document.getElementById('t-time').value || '';
+      const r = await save('task', { ...old, id: id || undefined, title: document.getElementById('t-title').value.trim(), contactId: +document.getElementById('t-who').value || null, due, time, pushed: old.due === due && old.time === time ? old.pushed || null : null, done: old.done || false });
       if (id) Object.assign(old, r); else S.data.tasks.push(r);
       closeSheet(); toast(r.due ? `Pendiente para ${dueLabel(r.due)}` : 'Pendiente guardado'); render(); return;
     }
@@ -2028,6 +2198,7 @@ async function boot() {
   }
   if (!me.authed) return renderLogin();
   S.ai = !!me.ai; S.authed = true;
+  if (cache?.data && cache.sync) { S.data = normData(cache.data); S.sync = cache.sync; } // se completa con los cambios
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render();

@@ -41,6 +41,7 @@ async function migrate() {
     CREATE INDEX IF NOT EXISTS items_kind ON items(kind);
     CREATE INDEX IF NOT EXISTS items_session_hash ON items((data->>'hash')) WHERE kind='session';
   `);
+  await pool.query(`CREATE INDEX IF NOT EXISTS items_kind_updated ON items(kind, updated_at)`);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
   await pool.query(`
     INSERT INTO items(kind, data)
@@ -96,9 +97,9 @@ async function insert(kind, data) {
 const app = express();
 app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
 // Cuerpos JSON: chicos para lo público, grandes solo para restaurar y mails con adjuntos
-const jsonTiny = express.json({ limit: '100kb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
-const PUBLIC_RE = /^\/api\/(public\/|passkey\/(available|login)|hook\/capture|login)/;
-app.use((req, res, next) => (req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
+const jsonTiny = express.json({ limit: '100kb' }), jsonCapture = express.json({ limit: '2mb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
+const PUBLIC_RE = /^\/api\/(public\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
+app.use((req, res, next) => (req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 
 // ---------- auth ----------
@@ -193,11 +194,12 @@ function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); con
 setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (!h.some((t) => now - t < 3600e3)) hits.delete(k); }, 600e3).unref();
 
 // Atajo de Siri / cualquier app: POST /api/hook/capture  (Authorization: Bearer red_…)  {"text": "…"} o texto plano
-app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '200kb' }), async (req, res, next) => {
+app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), async (req, res, next) => {
   try {
     if (limited(req, 'capture', 60, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
-    const text = String(typeof req.body === 'string' ? req.body : req.body?.text || '').trim().slice(0, 15000);
+    let text = String(typeof req.body === 'string' ? req.body : req.body?.text || '').trim();
+    if (text.length > 15000) text = '…' + text.slice(-15000); // chats exportados: lo más reciente
     if (!text) return res.status(400).json({ error: 'Texto vacío' });
     const it = await insert('inbox', { type: 'share', source: 'atajo', text, date: localDate() });
     res.json({ ok: true, id: it.id, message: 'Anotado en Red' });
@@ -343,7 +345,7 @@ app.post('/api/restore', async (req, res, next) => {
         const { rows } = await client.query('INSERT INTO items(kind,data,created_at) VALUES ($1,$2,COALESCE($3::timestamptz, now())) RETURNING id', [k, data, createdAt || null]);
         if (id != null) map.set(+id, rows[0].id); created.push([rows[0].id, k, data]);
       }
-      for (const [nid, k, data] of created) { const nd = lib.remapAll(k, data, map); if (JSON.stringify(nd) !== JSON.stringify(data)) await client.query('UPDATE items SET data=$1 WHERE id=$2', [nd, nid]); }
+      for (const [nid, k, data] of created) { const nd = lib.remapAll(k, data, map); if (JSON.stringify(nd) !== JSON.stringify(data)) await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, nid]); }
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     const st = b.settings || {};
@@ -356,10 +358,29 @@ app.post('/api/restore', async (req, res, next) => {
 
 
 // ---------- CRUD ----------
+// Con ?since=<syncAt anterior>&trash=<trashKey> devuelve solo lo que cambió, más los ids de cada tipo (para ver qué se borró).
+// Si cambió la papelera, devuelve todo: esconder o recuperar a alguien cambia cómo se ven otras filas.
 app.get('/api/all', async (req, res, next) => {
   try {
-    const d = await loadAll();
-    const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
+    const syncAt = (await pool.query('SELECT now() AS t')).rows[0].t; // antes de leer: lo que cambie mientras tanto entra la próxima vez
+    // índice liviano (sin los datos): alcanza para saber qué hay, qué está en la papelera y qué esconder
+    const { rows: idx } = await pool.query(`SELECT id, kind, data->>'a' AS a, data->>'b' AS b, data->>'contactId' AS cid, (data ? 'deletedAt') AS del FROM items WHERE kind = ANY($1) ORDER BY id`, [KINDS]);
+    const gone = new Set(idx.filter((r) => r.kind === 'contact' && r.del).map((r) => r.id));
+    const trashKey = sha256([...gone].sort((a, b) => a - b).join(',')).slice(0, 16);
+    const since = Date.parse(String(req.query.since || ''));
+    const partial = Number.isFinite(since) && req.query.trash === trashKey;
+    const out = { syncAt: syncAt.toISOString(), trashKey };
+    let d;
+    if (partial) {
+      const { rows } = await pool.query(`SELECT * FROM items WHERE kind = ANY($1) AND updated_at >= $2 ORDER BY id`, [KINDS, new Date(since)]);
+      const by = {}; KINDS.forEach((k) => (by[k] = [])); rows.forEach((r) => by[r.kind].push(row(r)));
+      d = lib.hideContacts(by, gone);
+      d.trash = gone.size ? (await pool.query(`SELECT * FROM items WHERE kind='contact' AND data ? 'deletedAt' ORDER BY id`)).rows.map(row) : [];
+      const g = (v) => v != null && gone.has(+v);
+      const visible = (r) => !(r.kind === 'contact' && r.del) && !((r.kind === 'relation' || r.kind === 'intro') && (g(r.a) || g(r.b))) && !(r.kind === 'favor' && g(r.cid));
+      out.partial = true; out.ids = Object.fromEntries(KINDS.map((k) => [k + 's', []])); idx.forEach((r) => { if (visible(r)) out.ids[r.kind + 's'].push(r.id); });
+    } else d = await loadAll();
+    KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
@@ -383,6 +404,7 @@ async function keepTrashedRefs(kind, id, data) {
   if (kind === 'idea' && Array.isArray(out.needs)) { const was = new Map((old.needs || []).filter((n) => g(n.contactId)).map((n) => [n.label, n.contactId])); out.needs = out.needs.map((n) => (!n.contactId && was.has(n.label) ? { ...n, contactId: was.get(n.label) } : n)); }
   return out;
 }
+const taskTitle = (t, byId) => { const c = t.contactId && byId[t.contactId]; return t.type === 'escribir' && c ? `Escribirle a ${c.name.split(' ')[0]}${t.reason ? ': ' + t.reason : ''}` : t.title; };
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 
@@ -410,11 +432,11 @@ async function purgeContact(client, id) {
   await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, 'contact']);
   await client.query(`DELETE FROM items WHERE kind IN ('relation','intro') AND ((data->>'a')::int=$1 OR (data->>'b')::int=$1)`, [id]);
   await client.query(`DELETE FROM items WHERE kind='favor' AND (data->>'contactId')::int=$1`, [id]);
-  await client.query(`UPDATE items SET data = jsonb_set(data,'{contactIds}',
+  await client.query(`UPDATE items SET updated_at = now(), data = jsonb_set(data,'{contactIds}',
     COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
     WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
-  await client.query(`UPDATE items SET data = data - 'introducedBy' WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
-  await client.query(`UPDATE items SET data = data - 'contactId' WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
+  await client.query(`UPDATE items SET data = data - 'introducedBy', updated_at = now() WHERE kind='contact' AND (data->>'introducedBy')::int=$1`, [id]);
+  await client.query(`UPDATE items SET data = data - 'contactId', updated_at = now() WHERE kind='task' AND (data->>'contactId')::int=$1`, [id]);
 }
 app.post('/api/contacts/:id/restore', async (req, res, next) => {
   try {
@@ -654,7 +676,7 @@ Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors
       for (const c of batch) {
         const t = out[String(c.id)] || out['#' + c.id]; if (!t) continue;
         const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash: hashContact(c) };
-        await pool.query(`UPDATE items SET data = data || jsonb_build_object('ai', $1::jsonb) WHERE id=$2 AND kind='contact'`, [ai, c.id]);
+        await pool.query(`UPDATE items SET data = data || jsonb_build_object('ai', $1::jsonb), updated_at = now() WHERE id=$2 AND kind='contact'`, [ai, c.id]);
         n++;
       }
     }
@@ -792,6 +814,22 @@ Secciones cortas con viñetas: "Contexto" (2 líneas), "Pendientes", "Para pregu
   } catch (e) { next(e); }
 });
 
+// --- completar un perfil: lo que contás de alguien → ofrece / busca / le interesa / rubro ---
+app.post('/api/ai/profile', async (req, res, next) => {
+  try {
+    const id = +req.body.contactId; const text = String(req.body.text || '').slice(0, 3000).trim();
+    if (!text) return res.status(400).json({ error: 'Contame algo primero' });
+    const { contact } = await loadAll(); const c = contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
+    if (c.private) throw PRIVATE_ERR();
+    const out = await claudeJson(SYS_BASE + ' Ordenás lo que el usuario cuenta de un contacto para completar su perfil.',
+      `Contacto: ${c.name}${(c.rubros || []).length ? ' (' + c.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', ') + ')' : ''}
+Lo que cuenta el usuario: «${text}»
+
+Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600);
+    res.json({ rubro: String(out.rubro || ''), role: String(out.role || ''), canHelp: String(out.canHelp || ''), seeks: String(out.seeks || ''), interests: String(out.interests || '') });
+  } catch (e) { next(e); }
+});
+
 // --- redactar mensajes de intro (doble opt-in) ---
 app.post('/api/ai/intro', async (req, res, next) => {
   try {
@@ -861,6 +899,7 @@ app.post('/api/ai/reconnect', async (req, res, next) => {
 PERSONA: ${profile(c, names)}
 ${c.birthday ? 'Cumpleaños: ' + c.birthday : ''}
 Últimos encuentros: ${hist.map((i) => `${i.date}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`).join(' | ') || 'ninguno registrado'}
+${req.body.reason ? 'El usuario se anotó escribirle por esto (usalo como motivo principal): ' + String(req.body.reason).slice(0, 300) : ''}
 Hoy es ${localDate()}.
 
 Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700);
@@ -1001,11 +1040,27 @@ async function briefPush() {
 }
 app.post('/api/calendar/sync', async (req, res, next) => { try { res.json(await calendarPollOnce()); } catch (e) { next(Object.assign(e, { status: 400 })); } });
 
+// ---------- recordatorios con hora (pendientes con fecha y hora: aviso a esa hora) ----------
+async function timedReminders() {
+  const now = lib.localClock(); const hm = `${String(now.hour).padStart(2, '0')}:${String(now.minute ?? 0).padStart(2, '0')}`;
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='task' AND data->>'due' = $1 AND COALESCE(data->>'time','') <> '' AND COALESCE(data->>'done','false') <> 'true' AND COALESCE(data->>'pushed','') <> $1`, [now.date]);
+  const due = rows.filter((r) => r.data.time <= hm); if (!due.length) return 0;
+  const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c]));
+  for (const r of due) {
+    const t = r.data; const c = t.contactId && nm[t.contactId];
+    await pushAll({ title: taskTitle(t, nm).slice(0, 80), body: t.reason ? t.reason.slice(0, 160) : c ? `Con ${c.name}` : 'Pendiente de hoy', url: c ? `/#/contacto/${c.id}` : '/#/hoy', tag: 'task-' + r.id }).catch(() => {});
+    await pool.query(`UPDATE items SET data = data || jsonb_build_object('pushed', $2::text), updated_at = now() WHERE id=$1`, [r.id, now.date]);
+  }
+  return due.length;
+}
+
 // ---------- tareas periódicas ----------
 const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
 async function todayItems(date) {
-  const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const out = [];
-  d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.title}${t.contactId && nm[t.contactId] ? ' (' + nm[t.contactId] + ')' : ''}`));
+  const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const byId = Object.fromEntries(d.contact.map((c) => [c.id, c])); const out = [];
+  d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.time && t.due === date ? t.time + ' ' : ''}${taskTitle(t, byId)}${t.contactId && nm[t.contactId] && t.type !== 'escribir' ? ' (' + nm[t.contactId] + ')' : ''}`));
+  const stale = d.request.filter((r) => r.status !== 'resuelto' && r.date && daysSince(r.date) >= 14 && (!r.checkedAt || daysSince(r.checkedAt) >= 14)).length;
+  if (stale) out.push(`${stale} pedido${stale > 1 ? 's' : ''} sin novedad`);
   core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(`Cumple ${x.c.name}`));
   const late = (i, s) => i[s + 'Asked'] && i[s + 'Ok'] == null && daysSince(i[s + 'AskedAt'] || i.askedAt || i.date) >= 3;
   d.intro.filter((i) => i.status === 'consultando' && (late(i, 'a') || late(i, 'b'))).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
@@ -1020,6 +1075,7 @@ async function tick() {
   try {
     if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPollOnce().catch((e) => console.error('cal', e.message)); }
     await briefPush().catch((e) => console.error('brief push', e.message));
+    await timedReminders().catch((e) => console.error('recordatorios', e.message));
     const now = lib.localClock();
     if ((await getSetting('trashPurged')) !== now.date) { await setSetting('trashPurged', now.date); await purgeTrash(); }
     // resumen: lunes 9-10 hs (hora local), una vez por semana
@@ -1056,7 +1112,7 @@ async function tick() {
         const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c.name]));
         const first = due[0].data;
         await pushAll({ title: '¿Cómo salió la intro?', body: due.length === 1 ? `${nm[first.a] || '¿?'} y ${nm[first.b] || '¿?'}: ¿dio fruto?` : `${due.length} intros esperan resultado`, url: '/#/conectar' });
-        await pool.query(`UPDATE items SET data = data || '{"followupPushed": true}'::jsonb WHERE id = ANY($1)`, [due.map((r) => r.id)]);
+        await pool.query(`UPDATE items SET data = data || '{"followupPushed": true}'::jsonb, updated_at = now() WHERE id = ANY($1)`, [due.map((r) => r.id)]);
       }
     }
   } catch (e) { console.error('tick', e.message); }

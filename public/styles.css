@@ -193,3 +193,9 @@ details[open] summary::before{content:'▾ '}
 .priv-tag{display:inline-flex;align-items:center;gap:4px;margin-top:6px;background:var(--tv-bg);color:var(--tv)}
 /* opciones con explicación (ej: ¿por qué no?) */
 .btn.opt{height:auto;padding:10px 14px;flex-direction:column;align-items:flex-start;gap:2px;text-align:left;line-height:1.35}
+
+/* árbol de presentaciones */
+ul.tree{list-style:none;margin:4px 0 0;padding-left:14px;border-left:1px solid var(--line2)}
+.card > ul.tree:first-of-type{border-left:none;padding-left:0}
+ul.tree li{margin:6px 0}
+ul.tree .person{display:inline-flex}

@@ -5,7 +5,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "e2e": "node test/e2e/run.js"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.1.0",
