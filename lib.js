@@ -84,7 +84,7 @@ function remapRefs(kind, data, from, to) {
   const fix = (o, k) => { if (o && +o[k] === from) { o[k] = to; ch = true; } };
   const fixArr = (o, k) => { if (o && Array.isArray(o[k]) && o[k].some((x) => +x === from)) { o[k] = [...new Set(o[k].map((x) => (+x === from ? to : +x)))]; ch = true; } };
   if (kind === 'relation' || kind === 'intro') { fix(d, 'a'); fix(d, 'b'); }
-  if (kind === 'favor') fix(d, 'contactId');
+  if (kind === 'favor' || kind === 'task') fix(d, 'contactId');
   if (kind === 'interaction' || kind === 'inbox') fixArr(d, 'contactIds');
   if (kind === 'request') { fix(d, 'fromId'); fix(d, 'resolvedBy'); }
   if (kind === 'idea') { fix(d, 'fromId'); (d.needs || []).forEach((n) => fix(n, 'contactId')); }
@@ -92,4 +92,28 @@ function remapRefs(kind, data, from, to) {
   return ch ? d : null;
 }
 
-module.exports = { APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// Restaurar un backup en otra base: cada item recibe un id nuevo; esto reescribe todas sus referencias.
+function remapAll(kind, data, map) {
+  const d = JSON.parse(JSON.stringify(data)); const m = (v) => (v == null || v === '' ? v : map.has(+v) ? map.get(+v) : null);
+  const one = (o, k) => { if (o && o[k] != null && o[k] !== '') o[k] = m(o[k]); };
+  const arr = (o, k) => { if (o && Array.isArray(o[k])) o[k] = [...new Set(o[k].map(m).filter((x) => x != null))]; };
+  if (kind === 'relation' || kind === 'intro') { one(d, 'a'); one(d, 'b'); }
+  if (kind === 'favor' || kind === 'task') one(d, 'contactId');
+  if (kind === 'interaction' || kind === 'inbox') arr(d, 'contactIds');
+  if (kind === 'request') { one(d, 'fromId'); one(d, 'resolvedBy'); }
+  if (kind === 'idea') { one(d, 'fromId'); (d.needs || []).forEach((n) => one(n, 'contactId')); }
+  if (kind === 'contact') one(d, 'introducedBy');
+  return d;
+}
+// Mail reenviado (Postmark, SendGrid, Mailgun, Cloudflare/genérico) → texto para la bandeja
+function emailToText(b = {}) {
+  const pick = (...ks) => ks.map((k) => b[k]).find((v) => v != null && String(v).trim() !== '');
+  const from = pick('From', 'from', 'sender', 'Sender') || (b.FromFull && b.FromFull.Email) || '';
+  const subject = pick('Subject', 'subject') || '';
+  let body = pick('TextBody', 'StrippedTextReply', 'text', 'body-plain', 'stripped-text', 'plain') || '';
+  if (!body) { const html = pick('HtmlBody', 'html', 'body-html') || ''; body = String(html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'); }
+  const text = [from && `Mail de ${from}`, subject && `Asunto: ${subject}`, String(body).trim()].filter(Boolean).join('\n');
+  return text.length > 15000 ? text.slice(0, 15000) + '…' : text;
+}
+
+module.exports = { remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

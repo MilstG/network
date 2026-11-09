@@ -1,5 +1,5 @@
 /* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
-const VERSION = 'red-v7';
+const VERSION = 'red-v8';
 const SHELL = ['/', '/app.js', '/core.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
 const FONTS = 'red-fonts';
 const SHARE = 'red-share';
@@ -37,7 +37,8 @@ self.addEventListener('fetch', (e) => {
     }));
     return;
   }
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname === '/__share') return;
+  // fuera de la app: la API, el link público de pedidos y lo compartido sin conexión
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname === '/__share') return;
   // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
   e.respondWith(fetch(req).then((r) => {
     if (r.ok && r.type === 'basic') { const cp = r.clone(); caches.open(VERSION).then((c) => c.put(req.mode === 'navigate' ? '/' : req, cp)); }

@@ -258,5 +258,19 @@
   // Contactos acumulados por mes (para la curva de evolución). months: ['2025-01', …]
   const cumulative = (dates, months) => months.map((m) => dates.filter((d) => String(d).slice(0, 7) <= m).length);
 
-  return { quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // Pares que vale la pena evaluar para una intro: comparten alguna palabra entre lo que uno ofrece y el otro busca
+  // o le interesa, o intereses en común. items: [{id, o:Set, s:Set, i:Set}] → [[idA, idB], …]
+  function candidatePairs(items) {
+    const idx = { s: new Map(), i: new Map() }; const add = (m, t, id) => { if (!m.has(t)) m.set(t, []); m.get(t).push(id); };
+    items.forEach((x) => { x.s.forEach((t) => add(idx.s, t, x.id)); x.i.forEach((t) => add(idx.i, t, x.id)); });
+    const seen = new Set(); const out = [];
+    const pair = (a, b) => { if (a === b) return; const k = a < b ? a + '-' + b : b + '-' + a; if (seen.has(k)) return; seen.add(k); out.push(a < b ? [a, b] : [b, a]); };
+    items.forEach((x) => {
+      x.o.forEach((t) => { (idx.s.get(t) || []).forEach((y) => pair(x.id, y)); (idx.i.get(t) || []).forEach((y) => pair(x.id, y)); });
+      x.i.forEach((t) => (idx.i.get(t) || []).forEach((y) => pair(x.id, y)));
+    });
+    return out;
+  }
+
+  return { candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

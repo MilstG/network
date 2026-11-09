@@ -48,3 +48,20 @@ test('remapRefs cambia todas las referencias al contacto unido', () => {
   assert.deepEqual(lib.remapRefs('request', { fromId: 3, resolvedBy: 2 }, 2, 1), { fromId: 3, resolvedBy: 1 });
   assert.equal(lib.remapRefs('favor', { contactId: 9 }, 2, 1), null);
 });
+
+test('remapAll pasa todas las referencias a los ids nuevos y descarta las que no existen', () => {
+  const m = new Map([[1, 10], [2, 20]]);
+  assert.deepEqual(lib.remapAll('interaction', { contactIds: [1, 2, 99] }, m), { contactIds: [10, 20] });
+  assert.deepEqual(lib.remapAll('task', { contactId: 2, title: 'x' }, m), { contactId: 20, title: 'x' });
+  assert.deepEqual(lib.remapAll('request', { fromId: null, fromName: 'Ana' }, m), { fromId: null, fromName: 'Ana' });
+  assert.deepEqual(lib.remapAll('idea', { fromId: 1, needs: [{ label: 'x', contactId: 2 }, { label: 'y' }] }, m), { fromId: 10, needs: [{ label: 'x', contactId: 20 }, { label: 'y' }] });
+  assert.deepEqual(lib.remapAll('contact', { introducedBy: 5 }, m), { introducedBy: null });
+});
+
+test('emailToText arma el texto de mails de distintos proveedores', () => {
+  assert.equal(lib.emailToText({ From: 'Ana <a@b.c>', Subject: 'Reunión', TextBody: 'Nos vemos el jueves' }), 'Mail de Ana <a@b.c>\nAsunto: Reunión\nNos vemos el jueves');
+  assert.equal(lib.emailToText({ from: 'x@y.z', subject: 'Hola', text: 'cuerpo' }), 'Mail de x@y.z\nAsunto: Hola\ncuerpo');
+  assert.equal(lib.emailToText({ sender: 'm@g.com', 'body-plain': 'mailgun' }), 'Mail de m@g.com\nmailgun');
+  assert.match(lib.emailToText({ HtmlBody: '<p>Uno</p><p>Dos &amp; tres</p>' }), /Uno\nDos & tres/);
+  assert.equal(lib.emailToText({}), '');
+});
