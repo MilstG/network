@@ -289,3 +289,21 @@ test('whoDoes: mismo rubro que quien lo hace cuenta como afín', () => {
   assert.deepEqual(r.afines.map((x) => [x.id, x.like]), [[2, 1]]);
   assert.ok(K.whoDoes('alguien de impuestos', cs).hace.some((x) => x.id === 1), 'impuestos ↔ contador');
 });
+
+test('voiceContact: lo dictado se convierte en un contacto listo para guardar', () => {
+  const c = K.voiceContact({ name: ' Juan Pérez ', rubros: [{ name: 'Legal', role: 'abogado' }, { name: '' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 1234' }, { type: 'email', value: 'j@e.com' }, { type: 'fax', value: '1' }, { type: 'phone', value: '' }], birthday: '3/4', closeness: 9, introducedById: '7', metAt: 'ayer', canHelp: 'sociedades' }, '2026-11-09');
+  assert.equal(c.name, 'Juan Pérez'); assert.deepEqual(c.rubros, [{ name: 'Legal', role: 'abogado' }]);
+  assert.equal(c.methods.length, 2); assert.equal(c.phone, '+54 9 11 5555 1234'); assert.equal(c.email, 'j@e.com');
+  assert.equal(c.birthday, '--04-03'); assert.equal(c.closeness, 5); assert.equal(c.introducedBy, 7); assert.equal(c.metAt, '2026-11-09');
+  assert.equal(K.voiceContact({ name: 'X', birthday: 'cualquiera' }, '2026-11-09').birthday, '');
+});
+
+test('mergeVoice: suma lo dictado a un contacto existente sin pisar nada', () => {
+  const old = { id: 3, name: 'Beto', canHelp: 'local comercial', city: 'Córdoba', rubros: [{ name: 'Inmobiliaria' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0002' }], notes: 'viejo' };
+  const m = K.mergeVoice(old, { canHelp: 'alquileres', city: 'Rosario', rubros: [{ name: 'inmobiliaria', role: 'dueño' }, { name: 'Gastronomía', role: '' }], methods: [{ type: 'whatsapp', value: '011 5555 0002' }, { type: 'email', value: 'b@l.com' }], notes: 'nuevo', introducedBy: 9 });
+  assert.equal(m.id, 3); assert.equal(m.canHelp, 'local comercial, alquileres'); assert.equal(m.city, 'Córdoba');
+  assert.deepEqual(m.rubros.map((r) => r.name), ['Inmobiliaria', 'Gastronomía']);
+  assert.equal(m.methods.length, 2, 'el mismo WhatsApp no se repite'); assert.equal(m.email, 'b@l.com');
+  assert.equal(m.notes, 'viejo\nnuevo'); assert.equal(m.introducedBy, 9);
+  assert.equal(K.mergeVoice({ ...old, canHelp: 'Alquileres' }, { canHelp: 'alquileres' }).canHelp, 'Alquileres');
+});

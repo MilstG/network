@@ -499,5 +499,32 @@
     return res;
   }
 
-  return { whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // ---------- contacto dictado ----------
+  // Lo que entendió Claude de "conocí a…" → contacto listo para guardar
+  function voiceContact(p, todayStr) {
+    const s = (v) => String(v || '').trim();
+    const methods = (p.methods || []).filter((m) => m && s(m.value) && METHODS[m.type]).map((m) => ({ type: m.type, value: s(m.value) }));
+    const bday = parseBirthday(p.birthday);
+    return {
+      name: s(p.name), rubros: (p.rubros || []).filter((r) => r && s(r.name)).map((r) => ({ name: s(r.name), role: s(r.role) })),
+      closeness: Math.min(5, Math.max(1, +p.closeness || 2)), canHelp: s(p.canHelp), seeks: s(p.seeks), interests: s(p.interests),
+      city: s(p.city), country: s(p.country), introducedBy: +p.introducedById || null, metAt: /^\d{4}-\d{2}-\d{2}$/.test(p.metAt || '') ? p.metAt : todayStr,
+      methods: mergeMethods(methods, []), ...legacyFields(methods), birthday: bday || '', notes: s(p.notes), source: 'voz',
+    };
+  }
+  // Sumar lo dictado a alguien que ya estaba: completa lo vacío, agrega lo nuevo a los textos y a los medios, no pisa nada
+  function mergeVoice(old, n) {
+    const add = (a, b) => { if (!b) return a || ''; if (!a) return b; return norm(a).includes(norm(b)) ? a : a + ', ' + b; };
+    const rk = (r) => norm(r.name).trim();
+    const methods = mergeMethods(methodsOf(old), n.methods || []);
+    return {
+      ...old, rubros: [...(old.rubros || []).filter((r) => r && r.name), ...(n.rubros || []).filter((r) => !(old.rubros || []).some((o) => o && o.name && rk(o) === rk(r)))],
+      canHelp: add(old.canHelp, n.canHelp), seeks: add(old.seeks, n.seeks), interests: add(old.interests, n.interests),
+      notes: [old.notes, n.notes].filter(Boolean).join(old.notes && n.notes ? '\n' : ''),
+      city: old.city || n.city || '', country: old.country || n.country || '', birthday: old.birthday || n.birthday || '',
+      introducedBy: old.introducedBy || n.introducedBy || null, methods, ...legacyFields(methods),
+    };
+  }
+
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

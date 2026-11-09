@@ -867,6 +867,52 @@ app.post('/api/ai/parse-image', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// --- contacto nuevo dictado: "conocí a Juan, es abogado, hace sociedades, su número es…" ---
+app.post('/api/ai/contact', async (req, res, next) => {
+  try {
+    const text = String(req.body.text || '').slice(0, 6000);
+    if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
+    const { contact } = await aiData();
+    const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+    const out = await claudeJson(SYS_BASE + ' El usuario te dicta (por voz, así que puede haber errores de transcripción, números dichos en palabras o datos desordenados) a una persona que acaba de conocer. Armá su ficha de contacto.', `Hoy es ${localDate()}.
+Lo que dictó:
+"""${text}"""
+
+Contactos que ya tiene (id: nombre (rubros)):
+${list || '(ninguno)'}
+
+Devolvé:
+{
+  "name": "nombre y apellido tal como se dijo, con mayúsculas bien puestas",
+  "rubros": [{"name":"Rubro o empresa (ej: Legal, Gastronomía, Mercado Libre)","role":"rol corto (ej: abogada societaria, dueño, CFO)"}],
+  "canHelp": "qué hace o puede ofrecer, en frases cortas separadas por coma",
+  "seeks": "qué busca ahora, si se dijo",
+  "interests": "qué le interesa o le gusta, si se dijo",
+  "city": "ciudad donde vive o trabaja, si se dijo", "country": "país, si se dijo o se deduce de la ciudad",
+  "methods": [{"type":"phone|whatsapp|email|instagram|linkedin|telegram|x|web","value":"..."}],
+  "birthday": "dd/mm o dd/mm/aaaa si se dijo, si no vacío",
+  "closeness": 1-5 (1 = lo vio una vez; si recién lo conoció, 1 o 2),
+  "introducedById": id de la lista si alguien de ahí se lo presentó, si no null,
+  "metAt": "YYYY-MM-DD en que se conocieron (hoy si no se dice)",
+  "notes": "dónde o cómo se conocieron y cualquier otro dato útil que no entre arriba, breve",
+  "existingId": id de la lista si claramente es alguien que ya tiene cargado, si no null
+}
+Teléfonos: solo dígitos y + (números dichos en palabras pasalos a dígitos; si es de Argentina y no se dice el código, dejalo como se dijo). Si dice "WhatsApp" usá "whatsapp"; un celular sin aclarar va como "phone". Emails dictados ("juan arroba gmail punto com") pasalos a juan@gmail.com. Campos vacíos como "" o []. No inventes datos.`, 1500);
+    const ids = new Set(contact.map((c) => c.id)); const TYPES = ['phone', 'whatsapp', 'email', 'instagram', 'linkedin', 'telegram', 'x', 'web', 'other'];
+    const s = (v, n = 400) => String(v || '').trim().slice(0, n);
+    res.json({
+      name: s(out.name, 120),
+      rubros: (Array.isArray(out.rubros) ? out.rubros : []).map((r) => ({ name: s(r?.name, 80), role: s(r?.role, 80) })).filter((r) => r.name).slice(0, 4),
+      canHelp: s(out.canHelp), seeks: s(out.seeks), interests: s(out.interests), city: s(out.city, 80), country: s(out.country, 80),
+      methods: (Array.isArray(out.methods) ? out.methods : []).map((m) => ({ type: TYPES.includes(m?.type) ? m.type : 'other', value: s(m?.value, 200) })).filter((m) => m.value).slice(0, 8),
+      birthday: s(out.birthday, 10), closeness: Math.min(5, Math.max(1, Math.round(+out.closeness) || 2)),
+      introducedById: ids.has(+out.introducedById) ? +out.introducedById : null,
+      metAt: /^\d{4}-\d{2}-\d{2}$/.test(out.metAt || '') ? out.metAt : localDate(),
+      notes: s(out.notes, 1000), existingId: ids.has(+out.existingId) ? +out.existingId : null,
+    });
+  } catch (e) { next(e); }
+});
+
 // --- preguntas libres ---
 app.post('/api/ai/ask', async (req, res, next) => {
   try {

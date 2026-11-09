@@ -20,6 +20,7 @@ const mock = http.createServer((req, res) => {
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
     else if (/mejor conector/.test(msg)) text = JSON.stringify({ intros: [], ideas: [], gaps: [] });
+    else if (/Armá su ficha de contacto/.test(sys)) { const ana = +(msg.match(/(\d+): Ana Abre/) || [])[1]; text = JSON.stringify(/crucé a Beto/.test(msg) ? { name: 'Beto Local', methods: [{ type: 'email', value: 'beto@local.com' }], canHelp: 'alquileres', closeness: 2 } : { name: 'Juan Pérez', rubros: [{ name: 'Legal', role: 'abogado societario' }], canHelp: 'armar sociedades para startups', city: 'Buenos Aires', country: 'Argentina', methods: [{ type: 'whatsapp', value: '+5491155551234' }, { type: 'email', value: 'juan@estudio.com' }, { type: 'fax', value: '123' }], birthday: '3/4', closeness: 2, introducedById: ana, notes: 'Lo conocí en el cumple de Ana' }); }
     else if (/qué contactos de su red hacen algo/.test(msg)) { const id = +(msg.match(/#(\d+) Caro/) || [])[1]; text = JSON.stringify({ understood: 'gente de cocina', related: ['gastronomía'], matches: [{ id, fit: 'hace', why: 'Es chef y busca socio gastronómico', via: null }, { id: 99999, fit: 'hace', why: 'no existe' }], seekers: [], missing: '' }); }
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
     setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: 'end_turn' })); }, slow ? 1500 : 0);
@@ -212,6 +213,25 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('[data-act=wai]'); await p.waitForSelector('.who-card .ai-tag', { timeout: 5000 }).catch(() => {});
     ok(await p.locator('.who-card:has-text("Caro Chef"):has-text("Es chef y busca socio")').count() === 1 && await p.locator('.who-card').count() === 1, 'con IA: explica por qué y descarta ids que no existen');
     ok(await p.locator('[data-act=wq][data-v="gastronomía"]').count() === 1, 'propone búsquedas afines');
+
+    console.log('Contacto por voz');
+    await p.goto(U + '#/hoy'); await wait(400); await p.click('.capture [data-act=vcontact]'); await wait(300);
+    ok(await p.locator('#vc-text').count() === 1, 'Hoy tiene el acceso para cargar un contacto por voz');
+    await p.fill('#vc-text', 'Conocí a Juan Pérez en el cumple de Ana, es abogado societario, su WhatsApp es 11 5555 1234'); await p.click('[data-act=vcgo]');
+    await p.waitForURL(/#\/contacto\/\d+/, { timeout: 6000 }).catch(() => {}); await wait(500);
+    d = await data(); const juan = d.contacts.find((c) => c.name === 'Juan Pérez');
+    ok(juan && juan.rubros[0]?.role === 'abogado societario' && juan.canHelp === 'armar sociedades para startups' && juan.city === 'Buenos Aires' && juan.birthday === '--04-03', 'Claude arma la ficha y se guarda sola');
+    ok(juan && juan.methods.length === 3 && juan.phone === '+5491155551234' && juan.email === 'juan@estudio.com' && juan.methods.some((m) => m.type === 'other' && m.value === '123'), 'medios de contacto cargados (uno de tipo raro queda como "otro")');
+    ok(juan && juan.introducedBy === ana.id && d.relations.some((r) => [r.a, r.b].sort().join() === [ana.id, juan.id].sort().join()), 'quien te lo presentó queda vinculado');
+    ok(juan && p.url().endsWith('#/contacto/' + juan.id) && await p.locator('h1:has-text("Juan Pérez")').count() === 1, 'abre la ficha nueva');
+    await p.click('#toast button'); await wait(900); d = await data();
+    ok(!d.contacts.some((c) => c.name === 'Juan Pérez') && !(d.trash || []).some((c) => c.name === 'Juan Pérez'), '"Deshacer" lo borra del todo');
+    await p.click('.nav [data-go=red]'); await wait(300); await p.click('[data-act=fab]'); await wait(200); await p.click('#sheet [data-act=vcontact]'); await wait(300);
+    await p.fill('#vc-text', 'Me crucé a Beto Local, ahora hace alquileres, su mail es beto arroba local punto com'); await p.click('[data-act=vcgo]');
+    await p.waitForSelector('#sheet [data-act=vcmerge]', { timeout: 6000 }).catch(() => {});
+    ok(await p.locator('#sheet h2:has-text("¿Es Beto Local?")').count() === 1, 'si ya lo tenés, pregunta antes de duplicarlo');
+    await p.click('#sheet [data-act=vcmerge]'); await wait(800); d = await data(); const b2 = d.contacts.find((c) => c.id === beto.id);
+    ok(d.contacts.filter((c) => c.name === 'Beto Local').length === 1 && b2.email === 'beto@local.com' && /local comercial en Núñez, alquileres/.test(b2.canHelp) && b2.methods.some((m) => m.type === 'whatsapp'), 'suma los datos sin pisar lo que tenía');
 
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);

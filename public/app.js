@@ -321,6 +321,7 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 
 function render() {
   const [p, id, sub] = route();
+  if (p === 'voz') { history.replaceState(null, '', '#/hoy'); render(); if (S.ai) sheetVoiceContact(); return; }
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
   const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, quien: vQuien, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null), viajes: vViajes, viaje: () => vViaje(+id), eventos: vEventos, evento: () => vEvento(+id) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
@@ -1281,7 +1282,7 @@ function vEdit(id) {
   const c = id ? C(id) : { closeness: 2, rubros: [{}], name: S.newName || '' }; S.newName = '';
   if (!c) return shell(`<div class="empty">No existe.</div>`, '');
   const rubs = c.rubros && c.rubros.length ? c.rubros : [{}];
-  return shell(header(id ? 'Editar contacto' : 'Nuevo contacto') + `
+  return shell(header(id ? 'Editar contacto' : 'Nuevo contacto') + `${!id && S.ai ? `<button type="button" class="banner" style="margin:0 0 8px" data-act="vcontact" data-mic="1">${I.mic} Dictalo y Claude lo carga solo →</button>` : ''}
   <form id="fc" data-id="${id || ''}">
   <label for="f-name">Nombre</label><input id="f-name" required value="${esc(c.name || '')}">
   <label>Medios de contacto <span class="tiny">(el email sirve para cruzar el calendario)</span></label><div id="methods">${(K.methodsOf(c).length ? K.methodsOf(c) : [{ type: 'phone', value: '' }]).map(methodRow).join('')}</div><button type="button" class="btn sm" data-act="addmethod">+ Medio de contacto</button>
@@ -1445,7 +1446,7 @@ function openSheet(html) {
   const f = $sheet.querySelector('input:not([type=checkbox]):not([type=date]),textarea'); if (f && matchMedia('(pointer:fine)').matches) f.focus();
   markJobButtons();
 }
-function closeSheet() { if (rec && $sheet.contains(document.getElementById('micbtn'))) rec.stop(); $sheet.classList.add('hidden'); $sheet.innerHTML = ''; document.body.style.overflow = ''; }
+function closeSheet() { if (rec && $sheet.querySelector('.mic')) rec.stop(); $sheet.classList.add('hidden'); $sheet.innerHTML = ''; document.body.style.overflow = ''; }
 // Teclado: Esc cierra, "/" busca, "n" agrega (fuera de campos de texto)
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$sheet.classList.contains('hidden')) { closeSheet(); return; }
@@ -1473,8 +1474,42 @@ window.addEventListener('beforeunload', (e) => { if (S.dirty) e.preventDefault()
 $sheet.addEventListener('click', (e) => { if (e.target === $sheet) closeSheet(); });
 const contactOptions = (sel, excl) => S.data.contacts.filter((c) => c.id !== excl).sort((a, b) => a.name.localeCompare(b.name)).map((c) => `<option value="${c.id}" ${+sel === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 
+// ---------------- CONTACTO POR VOZ ----------------
+// "Conocí a Juan Pérez, es abogado societario, me lo presentó Ana, su WhatsApp es…": Claude arma la ficha y se guarda sola
+function sheetVoiceContact(mic = false) {
+  openSheet(`<h2>Contacto por voz</h2><div class="small muted" style="margin-bottom:8px">Contá a quién conociste: nombre, a qué se dedica, qué hace, dónde vive, quién te lo presentó, su número o mail. Claude arma la ficha y la guarda.</div>
+  <textarea id="vc-text" style="min-height:110px" placeholder="Ej: Conocí a Juan Pérez en el cumple de Ana. Es abogado societario en un estudio, ayuda a startups a armar sociedades. Vive en Palermo. Su WhatsApp es 11 5555 1234 y su mail juan@estudio.com" aria-label="Qué sabés de la persona">${esc(S.vcText || '')}</textarea>
+  <div class="row" style="margin-top:8px"><button type="button" class="btn mic" id="vc-mic" data-act="vcmic">${I.mic}<span>Dictar</span></button><button type="button" class="btn primary grow" data-act="vcgo">Cargar contacto</button></div>
+  <button type="button" class="btn full" style="margin-top:8px" data-act="close">Cancelar</button>`);
+  if (mic && (window.SpeechRecognition || window.webkitSpeechRecognition)) toggleMic(document.getElementById('vc-mic'), document.getElementById('vc-text'));
+  else setTimeout(() => document.getElementById('vc-text')?.focus(), 50);
+}
+async function saveVoiceContact(obj, open = true) {
+  const r = await save('contact', obj); S.data.contacts.push(r); S.vcText = '';
+  if (r.introducedBy && C(r.introducedBy)) await ensureRelation(r.id, +r.introducedBy, 'presentado');
+  if (!open) { if (route()[0] !== 'contacto') render(); toast(`Cargué a ${r.name}`, { label: 'Ver', fn: () => go('contacto/' + r.id) }); return; } // te fuiste a otra cosa: no te saco de ahí
+  go('contacto/' + r.id);
+  toast(`Cargué a ${r.name}`, { label: 'Deshacer', fn: async () => { await api('DELETE', `/api/contact/${r.id}?hard=1`); await reload(); go('hoy'); toast('Listo, no quedó cargado'); } });
+}
+// Lo dictado parece ser alguien que ya tenés: sumar los datos o crear igual
+function sheetVoiceDup(obj, old, why) {
+  S.vcPending = { obj, old: old.id };
+  const bits = [obj.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '), obj.canHelp, K.placeOf(obj), K.methodsOf(obj).map((m) => m.value).join(', ')].filter(Boolean);
+  openSheet(`<h2>¿Es ${esc(old.name)}?</h2><div class="small muted">Ya tenés a <b>${esc(old.name)}</b> (${esc(why)}).</div>
+  <div class="card small" style="margin:10px 0;color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(obj.name)}</b>${bits.length ? '<br>' + esc(bits.join(' · ')) : ''}</div>
+  <div class="col"><button class="btn primary full" data-act="vcmerge">Sumar los datos a ${esc(firstName(old.name))}</button><button class="btn full" data-act="vcnew">Es otra persona: crearla</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+}
+async function voiceContactReady(r, x) {
+  const obj = K.voiceContact(r, today());
+  if (!obj.name) { S.vcText = x.t; toast('No entendí el nombre: decilo de nuevo'); sheetVoiceContact(); return; }
+  const old = (r.existingId && C(r.existingId)) || null; const dup = old ? [obj, old, 'Claude cree que es la misma persona'] : K.findDuplicates(S.data.contacts, [obj])[0];
+  if (dup) { const open = () => sheetVoiceDup(obj, dup[1], dup[2]); if ($sheet.classList.contains('hidden') || document.getElementById('vc-text')) open(); else toast(`¿${obj.name} es alguien que ya tenés?`, { label: 'Revisar', fn: open }); return; }
+  const waiting = !!document.getElementById('vc-text'); if (waiting) closeSheet();
+  await saveVoiceContact(obj, waiting);
+}
+
 function sheetFab() {
-  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newtrip">Nuevo viaje</button><button class="btn full" data-act="newgathering">Nuevo evento</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
+  openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button>${S.ai ? `<button class="btn full" data-act="vcontact" data-mic="1">${I.mic} Nuevo contacto por voz</button>` : ''}<button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newtrip">Nuevo viaje</button><button class="btn full" data-act="newgathering">Nuevo evento</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
 }
 function sheetReq(need = '') {
   openSheet(`<h2>Nuevo pedido</h2><form id="freq"><label for="r-from">¿Quién lo necesita?</label><select id="r-from"><option value="">Vos</option>${contactOptions()}</select>
@@ -1673,7 +1708,7 @@ function vHoy() {
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>Hoy</h1></div>
     <div class="row" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.bell}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
   if (!S.data.contacts.length) return shell(b + `<div class="empty" style="margin-top:12px">Cuando cargues gente, acá vas a ver lo que conviene hacer cada día. <button class="btn sm" style="margin-top:10px" data-go="red">Empezar</button></div>`, 'hoy');
-  b += `<div class="grid3 capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span></button><label class="card clickable cap">${I.camera}<span>Foto</span><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span></button></div>`;
+  b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span></button><button class="card clickable cap" data-act="vcontact" data-mic="1">${I.plus}<span>Contacto</span></button><label class="card clickable cap">${I.camera}<span>Foto</span><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span></button></div>`;
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
   b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>`;
@@ -2075,17 +2110,18 @@ async function doRestore(payload, label) {
 
 // ---------------- voz ----------------
 let rec = null;
-function toggleMic() {
+function toggleMic(btn = document.getElementById('micbtn'), ta = document.getElementById('voice')) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const btn = document.getElementById('micbtn'); const ta = document.getElementById('voice');
+  if (!btn || !ta) return;
   if (!SR) { toast('Tu navegador no dicta: usá el micrófono del teclado'); ta.focus(); return; }
   if (rec) { rec.stop(); return; }
   rec = new SR(); rec.lang = 'es-AR'; rec.continuous = true; rec.interimResults = true;
   const base = ta.value ? ta.value.trim() + ' ' : '';
   rec.onresult = (e) => { let t = ''; for (let i = 0; i < e.results.length; i++) t += e.results[i][0].transcript; ta.value = base + t; };
   rec.onend = () => { rec = null; btn.classList.remove('on'); btn.querySelector('span').textContent = 'Dictar'; };
-  rec.onerror = () => toast('No pude usar el micrófono');
-  rec.start(); btn.classList.add('on'); btn.querySelector('span').textContent = 'Parar';
+  rec.onerror = (e) => { if (e?.error !== 'aborted' && e?.error !== 'no-speech') toast('No pude usar el micrófono'); };
+  try { rec.start(); } catch (_) { rec = null; ta.focus(); return; }
+  btn.classList.add('on'); btn.querySelector('span').textContent = 'Parar';
 }
 
 // ---------------- push ----------------
@@ -2194,6 +2230,7 @@ const AI_DONE = {
     S.tableAi = r; const ord = (r.order || []).map(Number).filter((id) => S.table.ids.includes(id)); if (ord.length === S.table.ids.length) S.table.ids = ord;
     aiReady(x, 'Claude ordenó la mesa');
   } },
+  vcontact: { done: (r, x) => voiceContactReady(r, x), fail: (m, x) => { S.vcText = x.t; toast(m || 'No pude cargarlo', { label: 'Reintentar', fn: () => sheetVoiceContact() }); } },
   who: { done: (r, x) => { S.who = { q: x.q, r: whoSearch(x.q), ai: r }; aiReady(x, `Claude encontró quién hace "${x.q}"`); } },
   reach: { done: (r, x) => { S.reach = { q: x.q, targets: r.targetIds?.length ? r.targetIds : reachTargets(x.q), ai: r }; aiReady(x, `Claude encontró caminos para llegar a ${x.q}`); } },
   parse: { done: (r, x) => { S.voiceText = x.t; S.parsed = r; aiReady(x, 'Claude ordenó lo que contaste', null, () => document.getElementById('pv')?.scrollIntoView()); } },
@@ -2348,6 +2385,8 @@ document.addEventListener('click', async (e) => {
     case 'bktag': document.getElementById('bk-tag').value = d.v; return;
     case 'reconnect': return sheetReconnect(+d.id);
     case 'mic': return toggleMic();
+    case 'vcontact': return sheetVoiceContact(!!d.mic);
+    case 'vcmic': return toggleMic(document.getElementById('vc-mic'), document.getElementById('vc-text'));
     case 'addrub': S.dirty = true; document.getElementById('rubs').insertAdjacentHTML('beforeend', rubroRow()); return;
     case 'addmethod': S.dirty = true; document.getElementById('methods').insertAdjacentHTML('beforeend', methodRow()); document.querySelector('#methods .m-row:last-child .m-t').focus(); return;
     case 'rmmethod': S.dirty = true; el.closest('.m-row').remove(); return;
@@ -2483,6 +2522,11 @@ document.addEventListener('click', async (e) => {
       case 'saveaiidea': { const x = S.data.aiMatch.ideas[+d.i]; S.data.ideas.push(await save('idea', { title: x.title, notes: x.why, fromId: null, needs: (x.people || []).filter((p) => C(p.id)).map((p) => ({ label: p.role || 'participa', contactId: p.id })) })); toast('Idea guardada'); render(); break; }
       case 'mai': await aiJob('table', '/api/ai/table', { ids: S.table.ids, occasion: S.tableOpts.occasion }, { ids: [...S.table.ids] }, { btn: '[data-act="mai"]' }); break;
       case 'wai': { const q = (document.getElementById('w-q')?.value || S.who?.q || '').trim(); if (!q) return toast('Escribí qué buscás'); S.who = { q, r: whoSearch(q), ai: null }; render(); await aiJob('who', '/api/ai/who', { question: q }, { q }, { btn: '[data-act="wai"]' }); break; }
+      case 'vcmerge': { const v = S.vcPending; const old = v && C(v.old); if (!old) { closeSheet(); break; } closeSheet(); const r = await save('contact', K.mergeVoice(old, v.obj)); Object.assign(old, r); S.vcPending = null; S.vcText = '';
+      if (r.introducedBy && C(r.introducedBy)) await ensureRelation(r.id, +r.introducedBy, 'presentado');
+        go('contacto/' + r.id); toast(`Sumé los datos a ${r.name}`); break; }
+      case 'vcnew': { const v = S.vcPending; if (!v) { closeSheet(); break; } closeSheet(); S.vcPending = null; await saveVoiceContact(v.obj); break; }
+      case 'vcgo': { const ta = document.getElementById('vc-text'); if (rec) rec.stop(); const t = (ta?.value || '').trim(); if (!t) { ta?.focus(); return toast('Contá a quién conociste'); } S.vcText = t; await aiJob('vcontact', '/api/ai/contact', { text: t }, { t }, { btn: '[data-act="vcgo"]' }); break; }
       case 'lai': { const q = document.getElementById('l-q').value.trim(); if (!q) return; await aiJob('reach', '/api/ai/reach', { target: q }, { q }, { btn: '[data-act="lai"]' }); break; }
       case 'digest': await aiJob('digest', '/api/digest', {}, {}, { btn: '[data-act="digest"]' }); break;
       case 'pushon': await enablePush(); break;
