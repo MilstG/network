@@ -33,9 +33,12 @@ async function api(method, url, body) {
   if (!r.ok) throw new Error(j.error || 'Error');
   return j;
 }
-async function reload() { S.data = await api('GET', '/api/all'); }
-async function save(kind, obj) { return obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj); }
-async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); }
+// Los caches derivados (ver invalidate) sólo se limpian cuando cambia S.data: al recargar y tras cada
+// escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
+// request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
+async function reload() { S.data = await api('GET', '/api/all'); invalidate(); }
+async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
+async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
 // ---------------- texto / matching ----------------
 const STOP = new Set('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos poco otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere busca buscan necesita necesitan anda andan algun alguna algunos algunas nuevo nueva gente persona personas sabe saber cerca'.split(' '));
@@ -89,7 +92,7 @@ function adjacency() {
   S.data.relations.forEach((r) => { if (adj.has(r.a) && adj.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
   return (_adj = adj);
 }
-function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; }
+function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 const introExists = (a, b) => S.data.intros.some((i) => pairKey(i.a, i.b) === pairKey(a, b));
 
@@ -150,7 +153,9 @@ function suggestions() {
   return (_sugs = out.sort((p, q) => q.score - p.score).slice(0, 40));
 }
 
+let _bc = null;
 function betweenness() {
+  if (_bc) return _bc;
   const adj = adjacency(); const V = [...adj.keys()]; const CB = new Map(V.map((v) => [v, 0]));
   V.forEach((s) => {
     const St = [], P = new Map(V.map((v) => [v, []])), sig = new Map(V.map((v) => [v, 0])), d = new Map(V.map((v) => [v, -1]));
@@ -159,7 +164,7 @@ function betweenness() {
     const dl = new Map(V.map((v) => [v, 0]));
     while (St.length) { const w = St.pop(); P.get(w).forEach((v) => dl.set(v, dl.get(v) + (sig.get(v) / sig.get(w)) * (1 + dl.get(w)))); if (w !== s) CB.set(w, CB.get(w) + dl.get(w)); }
   });
-  return CB;
+  return (_bc = CB);
 }
 
 // Camino más cálido desde vos hasta un contacto (Dijkstra). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
@@ -215,7 +220,6 @@ function shell(content, tab) {
 const header = (title, right = '') => `<div class="row" style="justify-content:space-between;margin-bottom:8px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="b">${title}</div>${right || '<span style="width:44px"></span>'}</div>`;
 
 function render() {
-  invalidate();
   const [p, id] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
   const views = { red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar };
@@ -790,7 +794,7 @@ async function enablePush() {
 async function ensureRelation(a, b, source) {
   if (!a || !b || +a === +b) return;
   if (S.data.relations.some((r) => pairKey(r.a, r.b) === pairKey(a, b))) return;
-  S.data.relations.push(await save('relation', { a: +a, b: +b, source })); _adj = null;
+  S.data.relations.push(await save('relation', { a: +a, b: +b, source })); invalidate();
 }
 function appendText(old, add) { if (!add) return old || ''; if (!old) return add; return norm(old).includes(norm(add)) ? old : old + ', ' + add; }
 async function busy(btn, fn) { const t = btn?.innerHTML; if (btn) { btn.disabled = true; btn.innerHTML = '…'; } try { await fn(); } catch (e) { toast(e.message); } finally { if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = t; } } }
