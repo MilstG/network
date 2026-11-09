@@ -103,3 +103,12 @@ test('unir contactos conserva ciudad y país del que los tenga', () => {
   const q = lib.mergeContactData({ id: 1, name: 'Ana', city: 'Quito' }, { id: 2, name: 'Ana', city: 'Lima', country: 'Perú' });
   assert.equal(q.city, 'Quito'); assert.equal(q.country, ''); // no mezcla Quito con Perú
 });
+
+test('viajes y eventos: referencias a contactos al unir, restaurar y esconder', () => {
+  assert.deepEqual(lib.remapRefs('trip', { city: 'Lima', seen: [2, 3] }, 2, 1), { city: 'Lima', seen: [1, 3] });
+  assert.deepEqual(lib.remapRefs('gathering', { attendees: [2, 5], met: [2], followed: [] }, 2, 1), { attendees: [1, 5], met: [1], followed: [] });
+  const m = new Map([[2, 20], [5, 50]]);
+  assert.deepEqual(lib.remapAll('gathering', { attendees: [2, 5, 9], met: [5], followed: [9] }, m), { attendees: [20, 50], met: [50], followed: [] });
+  const v = lib.hideContacts({ contact: [{ id: 1 }, { id: 2 }], trip: [{ seen: [1, 2] }], gathering: [{ attendees: [1, 2], met: [1] }] }, new Set([1]));
+  assert.deepEqual(v.trip[0].seen, [2]); assert.deepEqual(v.gathering[0].attendees, [2]); assert.deepEqual(v.gathering[0].met, []);
+});
