@@ -41,6 +41,14 @@ async function migrate() {
     CREATE INDEX IF NOT EXISTS items_kind ON items(kind);
     CREATE INDEX IF NOT EXISTS items_session_hash ON items((data->>'hash')) WHERE kind='session';
   `);
+  // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
+  await pool.query(`
+    INSERT INTO items(kind, data)
+    SELECT DISTINCT 'relation', jsonb_build_object('a', LEAST(c.id, p.id), 'b', GREATEST(c.id, p.id), 'source', 'presentado')
+    FROM items c JOIN items p ON p.kind = 'contact' AND c.data->>'introducedBy' = p.id::text
+    WHERE c.kind = 'contact' AND c.id <> p.id AND NOT EXISTS (
+      SELECT 1 FROM items r WHERE r.kind = 'relation' AND (
+        (r.data->>'a' = c.id::text AND r.data->>'b' = p.id::text) OR (r.data->>'a' = p.id::text AND r.data->>'b' = c.id::text)))`);
 }
 
 // ---------- helpers DB ----------

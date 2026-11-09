@@ -51,6 +51,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Quién te lo presentó y a quién te presentó.
 - Balance de favores e historial.
 - **Brief con IA** antes de verlo. Si conectaste el calendario, ~30 minutos antes de una reunión con alguien de tu red te llega un aviso que abre el brief, y en Hoy ves las reuniones del día.
+- **Quién te lo presentó:** al cargarlo (en el formulario o contando un encuentro), esas dos personas quedan vinculadas en la red automáticamente.
 - **Edición rápida:** tocá qué ofrece, qué busca, qué le interesa o las notas y se editan ahí mismo.
 - **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Resumen → Papelera con sus vínculos e intros.
 - **Elegir varios** en Buscar: agregar a una lista, cambiar la cercanía, marcar como privados o borrar.

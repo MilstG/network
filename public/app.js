@@ -1928,6 +1928,7 @@ async function saveParsed() {
     const methods = [n.phone && { type: 'phone', value: n.phone }, n.email && { type: 'email', value: n.email }, n.web && { type: /linkedin/i.test(n.web) ? 'linkedin' : 'web', value: n.web }].filter(Boolean);
     const c = await save('contact', { name: n.name, rubros: (n.rubros || []).filter((r) => r.name), closeness: Math.min(5, Math.max(1, +n.closeness || 2)), canHelp: n.canHelp || '', seeks: n.seeks || '', interests: n.interests || '', introducedBy: n.introducedById && C(n.introducedById) ? +n.introducedById : null, metAt: p.date || today(), methods, ...K.legacyFields(methods) });
     S.data.contacts.push(c); ids.push(c.id); newMap[norm(n.name)] = c.id;
+    if (c.introducedBy) await ensureRelation(c.id, c.introducedBy, 'presentado');
   }
   const ups = (p.updates || []).filter((u) => C(u.id) && (u.canHelp || u.interests || u.seeks));
   for (const i of q('.p-up')) { const u = ups[i]; const c = C(u.id); Object.assign(c, await save('contact', { ...c, canHelp: appendText(c.canHelp, u.canHelp), seeks: appendText(c.seeks, u.seeks), interests: appendText(c.interests, u.interests) })); }
@@ -1972,6 +1973,8 @@ document.addEventListener('submit', async (e) => {
       if (!id) { const d = K.findDuplicates(S.data.contacts, [obj])[0]; if (d && !confirm(`Ya tenés a ${d[1].name} (${d[2]}). ¿Crear igual?`)) return; }
       const r = await save('contact', obj); S.dirty = false;
       if (id) Object.assign(old, r); else S.data.contacts.push(r);
+      // quien te lo presentó lo conoce (y viceversa): el vínculo se crea solo
+      if (r.introducedBy && C(r.introducedBy)) await ensureRelation(r.id, +r.introducedBy, 'presentado');
       toast('Guardado'); history.replaceState(null, '', '#/contacto/' + r.id); render(); return;
     }
     if (f.id === 'fe') {
