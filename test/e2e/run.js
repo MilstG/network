@@ -20,6 +20,7 @@ const mock = http.createServer((req, res) => {
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
     else if (/mejor conector/.test(msg)) text = JSON.stringify({ intros: [], ideas: [], gaps: [] });
+    else if (/qué contactos de su red hacen algo/.test(msg)) { const id = +(msg.match(/#(\d+) Caro/) || [])[1]; text = JSON.stringify({ understood: 'gente de cocina', related: ['gastronomía'], matches: [{ id, fit: 'hace', why: 'Es chef y busca socio gastronómico', via: null }, { id: 99999, fit: 'hace', why: 'no existe' }], seekers: [], missing: '' }); }
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
     setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: 'end_turn' })); }, slow ? 1500 : 0);
   });
@@ -196,6 +197,21 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
 
     await p.fill('#ask', '¿Y a Beto? (lento)'); await p.click('[data-act=ask]'); await wait(300); await p.reload(); await wait(3500);
     ok(await p.locator('.answer:has-text("Respuesta lenta")').count() === 1 && await p.inputValue('#ask') === '¿Y a Beto? (lento)', 'si la app se recarga, retoma el pedido y muestra la respuesta');
+
+    console.log('¿Quién hace…?');
+    const gabi = await api('POST', '/api/contact', { name: 'Gabi Gastro', closeness: 3, seeks: 'un local comercial' });
+    await p.goto(U + '#/buscar'); await p.reload(); await wait(1200); await p.fill('#q', 'local comercial'); await wait(200);
+    await p.click('#results [data-act=wq]'); await wait(500);
+    ok(/#\/quien/.test(p.url()) && await p.inputValue('#w-q') === 'local comercial', 'desde Buscar se pregunta quién hace eso');
+    ok(await p.locator('.section:has-text("Lo hacen") + .who-card:has-text("Beto Local")').count() === 1, 'Beto ofrece local comercial: lo hace');
+    ok(await p.locator('.who-card:has-text("Beto Local"):has-text("te lo presentó Ana Abre")').count() === 1, 'trae data relacionada: quién te lo presentó');
+    ok(await p.locator('.section:has-text("Lo buscan")').count() === 1 && await p.locator(`.card:has-text("Gabi Gastro") [data-act=intro][data-a="${gabi.id}"][data-b="${beto.id}"]`).count() === 1, 'quien lo busca, con el botón para presentarlo a Beto');
+    ok(await p.locator('.card:has-text("Edu Busca")').count() === 1 && await p.locator('.card:has-text("Edu Busca") [data-act=intro]').count() === 0, 'si ya hay intro con Beto, no la vuelve a ofrecer');
+    await p.goto(U + '#/conectar'); await wait(300); await p.fill('#w-q', 'cocina'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(/#\/quien/.test(p.url()) && await p.locator('.who-card:has-text("Caro Chef")').count() === 1, 'desde Conectar también, con Enter');
+    await p.click('[data-act=wai]'); await p.waitForSelector('.who-card .ai-tag', { timeout: 5000 }).catch(() => {});
+    ok(await p.locator('.who-card:has-text("Caro Chef"):has-text("Es chef y busca socio")').count() === 1 && await p.locator('.who-card').count() === 1, 'con IA: explica por qué y descarta ids que no existen');
+    ok(await p.locator('[data-act=wq][data-v="gastronomía"]').count() === 1, 'propone búsquedas afines');
 
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);

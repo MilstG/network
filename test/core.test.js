@@ -245,3 +245,47 @@ test('importar: ciudad y país desde vCard (ADR) y CSV de Google u Outlook', () 
   assert.equal(o[0].city, 'Madrid'); assert.equal(o[0].country, 'España');
   assert.match(K.buildVcard({ name: 'Ana', city: 'Montevideo', country: 'Uruguay' }), /ADR:;;;Montevideo;;;Uruguay/);
 });
+
+test('whoDoes: quién hace algo, afines, quién lo busca y quién te lo presenta', () => {
+  const cs = [
+    { id: 1, name: 'Ana', closeness: 4, rubros: [{ name: 'Legal', role: 'abogada' }], canHelp: 'contratos, sociedades', city: 'Madrid', country: 'España' },
+    { id: 2, name: 'Beto', closeness: 2, rubros: [{ name: 'Legal', role: 'escribano' }] },
+    { id: 3, name: 'Caro', closeness: 3, canHelp: 'diseño UX', interests: 'derecho del consumidor' },
+    { id: 4, name: 'Dani', closeness: 4, seeks: 'un abogado para la sociedad' },
+    { id: 5, name: 'Eli', closeness: 5, rubros: [{ name: 'Tecnología' }] },
+    { id: 6, name: 'Fer', closeness: 3, canHelp: 'estudio jurídico propio, derecho laboral', city: 'Buenos Aires' },
+  ];
+  const relations = [{ a: 5, b: 2 }, { a: 5, b: 6 }, { a: 1, b: 6 }];
+  const places = ['Madrid', 'España', 'Buenos Aires'];
+  const r = K.whoDoes('¿Qué contactos tengo que sean abogados o algo afín?', cs, { relations, places });
+  assert.deepEqual(r.terms, ['abogad']); // el relleno de la pregunta no cuenta
+  assert.equal(r.hace[0].id, 1);
+  assert.deepEqual(r.hace[0].hits, [{ f: 'rubro', text: 'Legal · abogada' }]);
+  assert.ok(r.hace.some((x) => x.id === 6), 'sinónimo: "jurídico" cuenta como abogado');
+  assert.deepEqual(r.afines.map((x) => x.id), [3], 'le interesa el derecho: afín, no lo hace');
+  assert.deepEqual(r.seekers.map((x) => x.id), [4]);
+  assert.equal(r.hace.find((x) => x.id === 2).via, 5, 'a Beto lo conocés poco: te lo presenta Eli');
+  assert.deepEqual(r.connectors[0], { id: 5, ids: [6, 2], score: 2.5 });
+  assert.ok(!r.hace.concat(r.afines).some((x) => x.id === 5 || x.id === 4));
+
+  const m = K.whoDoes('abogados en Madrid', cs, { relations, places });
+  assert.equal(m.place, 'Madrid'); assert.deepEqual(m.hace.map((x) => x.id), [1]);
+  assert.deepEqual(m.connectors.map((x) => x.id), [6], 'Fer no está en Madrid pero conoce a Ana');
+  const miss = K.whoDoes('abogados en Buenos Aires', cs.filter((c) => c.id !== 6), { places });
+  assert.ok(miss.placeMiss && miss.hace.length, 'nadie en el lugar: muestra de otros lados y avisa');
+
+  assert.deepEqual(K.whoDoes('quién hace UX', cs).hace.map((x) => x.id), [3], 'siglas cortas como palabra entera');
+  assert.equal(K.whoDoes('¿quién?', cs).hace.length, 0);
+});
+
+test('whoDoes: mismo rubro que quien lo hace cuenta como afín', () => {
+  const cs = [
+    { id: 1, name: 'Pau', rubros: [{ name: 'Estudio Ríos', role: 'contadora' }] },
+    { id: 2, name: 'Leo', rubros: [{ name: 'Estudio Ríos', role: 'administrativo' }] },
+    { id: 3, name: 'Mia', rubros: [{ name: 'Gastronomía' }] },
+  ];
+  const r = K.whoDoes('contadores', cs);
+  assert.deepEqual(r.hace.map((x) => x.id), [1]);
+  assert.deepEqual(r.afines.map((x) => [x.id, x.like]), [[2, 1]]);
+  assert.ok(K.whoDoes('alguien de impuestos', cs).hace.some((x) => x.id === 1), 'impuestos ↔ contador');
+});

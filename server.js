@@ -1029,6 +1029,32 @@ Formato: {"targetIds":[ids, máx 4, del más al menos probable],"why":"1-2 líne
   } catch (e) { next(e); }
 });
 
+// --- ¿quién de mi red hace X (o algo afín)? ---
+app.post('/api/ai/who', async (req, res, next) => {
+  try {
+    const q = String(req.body.question || '').slice(0, 500);
+    if (!q.trim()) return res.status(400).json({ error: 'Pregunta vacía' });
+    const d = await aiData();
+    if (!d.contact.length) return res.json({ understood: '', related: [], matches: [], seekers: [], missing: '' });
+    const ctx = await networkContext(d);
+    const out = await claudeJson(SYS_BASE, `${ctx}
+
+El usuario pregunta qué contactos de su red hacen algo: "${q}".
+Buscá quién se dedica a eso o a algo afín (un oficio parecido, complementario o del mismo mundo), y quién seguramente conoce a alguien que lo hace. Usá rubros, roles, lo que ofrecen, sus intereses y notas. Si la pregunta menciona un lugar, priorizá a quienes viven ahí. No inventes: si alguien no encaja, no lo pongas.
+"fit": "hace" = se dedica a eso o lo ofrece; "afin" = algo parecido o complementario; "conoce" = no lo hace pero por su rubro o sus vínculos seguramente conoce a alguien que sí (indicá en "why" a quién o qué tipo de gente).
+Formato: {"understood":"qué buscás, en pocas palabras","related":["actividades afines que también tuviste en cuenta", máx 6],"matches":[{"id":id,"fit":"hace|afin|conoce","why":"máx 20 palabras, concreto: qué hace de eso","via":id de un contacto cercano que te lo presenta si a esa persona la conocés poco, o null}],"seekers":[{"id":id,"why":"qué busca, máx 15 palabras"}],"missing":"si nadie lo hace, qué tipo de persona sumar; si no, vacío"}  (matches: máx 10, del más al menos relevante; seekers: quienes BUSCAN eso hoy, máx 4)`, 2000);
+    const ids = new Set(d.contact.map((c) => c.id)); const FITS = ['hace', 'afin', 'conoce'];
+    const uniq = (xs) => xs.filter((x, i) => xs.findIndex((y) => y.id === x.id) === i);
+    res.json({
+      understood: String(out.understood || ''),
+      related: (Array.isArray(out.related) ? out.related : []).map(String).slice(0, 6),
+      matches: uniq((out.matches || []).filter((m) => ids.has(+m.id)).map((m) => ({ id: +m.id, fit: FITS.includes(m.fit) ? m.fit : 'afin', why: String(m.why || ''), via: ids.has(+m.via) && +m.via !== +m.id ? +m.via : null }))).slice(0, 10),
+      seekers: uniq((out.seekers || []).filter((m) => ids.has(+m.id)).map((m) => ({ id: +m.id, why: String(m.why || '') }))).slice(0, 4),
+      missing: String(out.missing || ''),
+    });
+  } catch (e) { next(e); }
+});
+
 // --- excusa para escribirle a alguien que se enfría ---
 app.post('/api/ai/reconnect', async (req, res, next) => {
   try {

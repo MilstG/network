@@ -9,7 +9,7 @@ const S = {
   mapFilter: null, mapMode: null, timeIdx: null,
   connFilter: 'todas',
   askAnswer: null, parsed: null, voiceText: '', prefill: null,
-  solve: {}, table: null, tableAi: null, reach: null,
+  solve: {}, table: null, tableAi: null, reach: null, who: null,
 };
 const $app = document.getElementById('app');
 const $sheet = document.getElementById('sheet');
@@ -322,7 +322,7 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 function render() {
   const [p, id, sub] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
-  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null), viajes: vViajes, viaje: () => vViaje(+id), eventos: vEventos, evento: () => vEvento(+id) };
+  const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, quien: vQuien, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null), viajes: vViajes, viaje: () => vViaje(+id), eventos: vEventos, evento: () => vEvento(+id) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
   if (!same && !$sheet.classList.contains('hidden')) closeSheet(); // al cambiar de pantalla no queda un panel abierto encima
@@ -949,6 +949,7 @@ function vDin() {
 function vCon() {
   const f = S.connFilter;
   let b = `<div class="eyebrow">Conectar</div><h1>A quién presentar</h1><p class="sub">Por negocio, por un favor puntual o porque se van a llevar bien.</p>
+  <form id="fwho" class="card row" style="gap:8px;margin-bottom:8px"><input id="w-q" type="search" enterkeyhint="search" autocomplete="off" placeholder="¿Quién de tu red hace…? Ej: abogados, UX" aria-label="Quién de tu red hace algo"><button type="submit" class="btn primary">Buscar</button></form>
   <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="mesa">Mesa óptima</button><button class="btn" data-go="llegar">Llegar a alguien</button></div>
   <div class="grid2" style="margin-bottom:8px"><button class="btn" data-go="viajes">Viajes</button><button class="btn" data-go="eventos">Eventos</button></div>`;
   const fu = followups();
@@ -1063,6 +1064,82 @@ function vLlegar() {
   return shell(b, 'form');
 }
 
+// ---------------- ¿QUIÉN HACE…? ----------------
+// "¿Qué contactos tengo que hagan X o algo afín?": quién lo hace, quién hace algo parecido, quién lo busca y quién te los presenta
+const WHO_F = { rubro: 'Rubro', ofrece: 'Ofrece', sector: 'Sector', interes: 'Le interesa', notas: 'Notas', busca: 'Busca' };
+const FIT = { hace: ['Lo hace', 'var(--green)'], afin: ['Afín', 'var(--amber)'], conoce: ['Conoce a alguien', 'var(--teal)'] };
+const whoPlaces = () => [...placeStats('city'), ...placeStats('country')].map((x) => x[0]);
+const whoSearch = (q) => K.whoDoes(q, S.data.contacts, { relations: S.data.relations, places: whoPlaces() });
+const whoStart = (q) => { S.who = { q, r: whoSearch(q), ai: null }; if (route()[0] === 'quien') render(); else go('quien'); };
+const hitsText = (hits) => hits.map((h) => `<b style="color:var(--tx)">${esc(WHO_F[h.f] || h.f)}:</b> ${esc(h.text)}`).join(' · ');
+// Una persona con lo que hace y lo que rodea a la relación: cómo están, quién te la presentó, favores, qué busca, a quién conoce
+function whoCard(c, { hits = [], why = '', fit = '', via = null, knows = [], like = null, ai = false, q = '' } = {}) {
+  const [tl, tc] = tempLabel(temperature(c)); const lc = lastContact(c.id); const fb = favorBalance(c.id);
+  const meta = [rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '), K.placeOf(c)].filter(Boolean).join(' · ');
+  const seeks = seeksText(c); const intro = C(c.introducedBy);
+  const facts = [
+    CLOSE[(c.closeness || 2) - 1],
+    intro ? `te lo presentó <span class="clickable" data-go="contacto/${intro.id}">${esc(intro.name)}</span>` : '',
+    fb.received > fb.given ? `<span style="color:var(--amber)">le debés ${fb.received - fb.given === 1 ? 'un favor' : fb.received - fb.given + ' favores'}</span>` : fb.given > fb.received ? `le hiciste ${fb.given} favor${fb.given > 1 ? 'es' : ''}` : '',
+    like && C(like) ? `mismo rubro que ${esc(C(like).name)}` : '',
+    knows.length ? `conoce a ${knows.map((x) => esc(firstName(cname(x)))).join(', ')}` : '',
+  ].filter(Boolean);
+  const showSeeks = seeks && !hits.some((h) => h.f === 'busca');
+  const viaC = via && C(via);
+  return `<div class="card col who-card" data-id="${c.id}"><div class="row">${av(c)}<div class="grow clickable" data-go="contacto/${c.id}"><div class="b">${esc(c.name)}${c.private ? ` <span class="muted" title="Privado">${I.lock}</span>` : ''}</div>${meta ? `<div class="tiny muted">${esc(meta)}</div>` : ''}</div><div style="text-align:right;flex:none"><div class="tiny" style="color:${tc}">${tl}</div><div class="tiny muted">${lc ? 'hace ' + daysSince(lc) + 'd' : ''}</div></div></div>
+  ${fit || ai ? `<div class="row" style="gap:6px">${fit ? `<span class="tag" style="background:transparent;border:1px solid ${FIT[fit][1]};color:${FIT[fit][1]}">${FIT[fit][0]}</span>` : ''}${ai ? aiBadge : ''}</div>` : ''}
+  ${why ? `<div class="small" style="color:var(--tx2);line-height:1.45">${esc(why)}</div>` : ''}
+  ${hits.length ? `<div class="${why ? 'tiny muted' : 'small'}" style="${why ? '' : 'color:var(--tx2);'}line-height:1.45">${hitsText(hits)}</div>` : ''}
+  ${showSeeks ? `<div class="tiny muted">Busca: ${esc(seeks.length > 110 ? seeks.slice(0, 108) + '…' : seeks)}</div>` : ''}
+  <div class="tiny muted">${facts.join(' · ')}</div>
+  ${viaC ? `<div class="row small" style="color:var(--amber)"><span class="grow">Lo conocés poco: mejor que te lo presente ${esc(viaC.name)}</span><button class="btn sm" data-act="intro" data-a="${viaC.id}" data-b="${c.id}" data-t="puntual" data-why="${esc(q ? 'Por ' + q : '')}">Pedir intro</button></div>` : ''}
+  <div class="row" style="flex-wrap:wrap;gap:6px">${quickActions(c).replace(/^<div class="qa">|<\/div>$/g, '')}<button class="btn sm" data-go="contacto/${c.id}">Ficha</button></div></div>`;
+}
+function vQuien() {
+  const W = S.who; const q = W?.q || '';
+  let b = header('¿Quién hace…?') + `<p class="sub">Preguntá qué contactos se dedican a algo o a algo afín. Te muestro qué hace cada uno, cómo estás con ellos, quién lo busca y quién te los presenta.</p>
+  <form id="fwho" class="card"><label for="w-q">Qué buscás</label><input id="w-q" type="search" enterkeyhint="search" autocomplete="off" placeholder="Ej: abogados, alguien de UX en Madrid" value="${esc(q)}">
+  <div class="row" style="margin-top:12px"><button type="submit" class="btn primary grow">Buscar</button>${S.ai ? `<button type="button" class="btn grow" data-act="wai">${I.spark} Con IA</button>` : ''}</div></form>`;
+  if (!W) {
+    const ex = rubroStats().slice(0, 6).map((x) => x[0]);
+    if (ex.length) b += `<div class="section">Por ejemplo</div><div class="chips">${ex.map((v) => `<button class="chip" data-act="wq" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>`;
+    return shell(b, 'form');
+  }
+  const r = W.r; const ai = W.ai;
+  if (!r.terms.length && !r.short.length && !ai) return shell(b + `<div class="empty">Contame qué buscás: un oficio, un tema o algo que alguien ofrezca (por ejemplo "contador" o "importación").</div>`, 'form');
+  const local = new Map([...r.hace, ...r.afines].map((x) => [x.id, x]));
+  const opts = (x, extra = {}) => ({ hits: x?.hits || [], knows: x?.knows || [], via: x?.via || null, like: x?.like || null, q, ...extra });
+  let top = null; // quien mejor lo hace: para presentarle a quienes lo buscan
+  if (ai) {
+    const ms = ai.matches.filter((m) => C(m.id));
+    top = ms.find((m) => m.fit === 'hace')?.id || null;
+    b += `<div class="card small" style="color:var(--tx2);line-height:1.45">${aiBadge} ${ai.understood ? `Buscás <b style="color:var(--tx)">${esc(ai.understood)}</b>.` : ''}${ai.related.length ? `<div class="chips" style="padding:6px 0 0">${ai.related.map((v) => `<button class="chip" data-act="wq" data-v="${esc(v)}">${esc(v)}</button>`).join('')}</div>` : ''}${ai.missing ? `<div style="margin-top:6px;color:var(--amber)">Falta: ${esc(ai.missing)}</div>` : ''}</div>`;
+    ['hace', 'afin', 'conoce'].forEach((f) => { const g = ms.filter((m) => m.fit === f); if (g.length) b += `<div class="section">${FIT[f][0]} · ${g.length}</div>` + g.map((m) => whoCard(C(m.id), opts(local.get(m.id), { why: m.why, fit: f, ai: true, via: m.via || local.get(m.id)?.via || null }))).join(''); });
+    const ids = new Set(ms.map((m) => m.id)); const rest = [...r.hace, ...r.afines].filter((x) => !ids.has(x.id) && C(x.id));
+    if (rest.length) b += `<div class="section">También por lo que tienen cargado · ${rest.length}</div>` + rest.slice(0, 10).map((x) => whoCard(C(x.id), opts(x, { fit: x.kind }))).join('');
+    if (!ms.length && !rest.length) b += `<div class="empty">No encontré a nadie que haga eso en tu red.</div>`;
+  } else {
+    top = r.hace[0]?.id || null;
+    const n = r.hace.length + r.afines.length;
+    b += `<div class="count" style="margin:0 0 8px">${n ? `${r.hace.length} lo hace${r.hace.length === 1 ? '' : 'n'} · ${r.afines.length} ${r.afines.length === 1 ? 'afín' : 'afines'}` : 'Nadie por ahora'}${r.seekers.length ? ` · ${r.seekers.length} lo busca${r.seekers.length === 1 ? '' : 'n'}` : ''}${r.place && !r.placeMiss ? ` · en ${esc(r.place)}` : ''}</div>`;
+    if (r.placeMiss) b += `<div class="small" style="color:var(--amber);margin-bottom:8px">Nadie en ${esc(r.place)}: te muestro gente de otros lugares.</div>`;
+    const list = (xs, label) => (xs.length ? `<div class="section">${label} · ${xs.length}</div>` + xs.slice(0, 15).map((x) => whoCard(C(x.id), opts(x))).join('') + (xs.length > 15 ? `<div class="tiny muted" style="margin:4px 0 10px">y ${xs.length - 15} más</div>` : '') : '');
+    b += list(r.hace, 'Lo hacen') + list(r.afines, 'Afines');
+    if (!n) b += `<div class="empty">No encontré a nadie con eso en lo que ofrece, su rubro o sus intereses.${S.ai ? ' Probá "Con IA": entiende sinónimos y oficios parecidos.' : ''}</div>`;
+  }
+  // quiénes lo buscan: oportunidad de presentarlos con quien lo hace
+  const seekers = ai ? [...ai.seekers.filter((s) => C(s.id)).map((s) => ({ id: s.id, why: s.why })), ...r.seekers.filter((s) => !ai.seekers.some((x) => x.id === s.id))] : r.seekers;
+  if (seekers.length) b += `<div class="section">Lo buscan · ${seekers.length}</div>` + seekers.slice(0, 6).filter((s) => C(s.id)).map((s) => { const c = C(s.id); const why = s.why || (s.hits || []).map((h) => h.text).join(' · '); const canIntro = top && top !== c.id && !related(top, c.id) && !introExists(top, c.id); return `<div class="card row">${av(c, 'sm')}<div class="grow clickable small" data-go="contacto/${c.id}"><b>${esc(c.name)}</b>${why ? `<div class="tiny muted">${esc(why)}</div>` : ''}</div>${canIntro ? `<button class="btn sm amber" data-act="intro" data-a="${c.id}" data-b="${top}" data-t="negocio" data-why="${esc(`${firstName(c.name)} busca ${why || q}; ${cname(top)} lo hace`)}">Presentar a ${esc(firstName(cname(top)))}</button>` : ''}</div>`; }).join('');
+  // pedidos abiertos que piden esto
+  const qt = new Set([...r.terms, ...(ai ? ai.related.flatMap((x) => [...tokens(x)]) : [])]);
+  const reqs = S.data.requests.filter((x) => x.status !== 'resuelto' && overlap(tokens(x.need), qt).length);
+  if (reqs.length) b += `<div class="section">Pedidos abiertos de esto · ${reqs.length}</div>` + reqs.slice(0, 5).map((x) => `<div class="card row"><div class="grow small"><b>${x.fromId ? esc(cname(x.fromId)) : esc(x.fromName || 'Vos')}</b> necesita ${esc(x.need)}</div>${x.fromId && top && top !== x.fromId ? `<button class="btn sm" data-act="intro" data-a="${x.fromId}" data-b="${top}" data-t="puntual" data-req="${x.id}" data-why="${esc(x.need)}">Presentar a ${esc(firstName(cname(top)))}</button>` : `<button class="btn sm" data-go="conectar">Ver</button>`}</div>`).join('');
+  // quiénes te pueden presentar a alguien de la lista
+  if (r.connectors.length) b += `<div class="section">Te pueden presentar</div>` + r.connectors.filter((x) => C(x.id)).map((x) => { const c = C(x.id); return `<div class="card row">${av(c, 'sm')}<div class="grow clickable small" data-go="contacto/${c.id}"><b>${esc(c.name)}</b><div class="tiny muted">${esc(CLOSE[(c.closeness || 2) - 1])} · conoce a ${x.ids.map((i) => esc(firstName(cname(i)))).join(', ')}</div></div><button class="btn sm" data-act="intro" data-a="${c.id}" data-b="${x.ids[0]}" data-t="puntual" data-why="${esc('Por ' + q)}">Pedir intro</button></div>`; }).join('');
+  b += `<div class="row" style="margin-top:14px;flex-wrap:wrap">${S.ai && !ai ? `<button class="btn sm" data-act="wai">${I.spark} Buscar con IA</button>` : ''}<button class="btn sm" data-act="wreq">Cargarlo como pedido</button><button class="btn sm" data-act="wreach">Cómo llegar a alguien así</button></div>`;
+  return shell(b, 'form');
+}
+
 // ---------------- IDEAS ----------------
 function vIdeas() {
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">Ideas</div><h1>Qué querés armar</h1></div><button class="icon-btn" data-act="newidea" aria-label="Nueva idea">${I.plus}</button></div>
@@ -1113,8 +1190,9 @@ function drawResults() {
   S.lastList = list.map((c) => c.id);
   if (S.sel) { const vis = new Set(S.lastList); [...S.sel].forEach((id) => { if (!vis.has(id)) S.sel.delete(id); }); } // no actuar sobre contactos que no se ven
   document.getElementById('rcount').textContent = `${list.length} contacto${list.length === 1 ? '' : 's'}`;
-  document.getElementById('results').innerHTML = list.map((c) => { const [tl, tc] = tempLabel(temperature(c)); const d = lastContact(c.id); const on = S.sel?.has(c.id); return `<div class="card row clickable${on ? ' sel' : ''}" ${S.sel ? `data-act="selt" data-id="${c.id}" role="checkbox" aria-checked="${!!on}"` : `data-go="contacto/${c.id}"`}>${S.sel ? `<span class="selbox" aria-hidden="true">${on ? I.check : ''}</span>` : ''}${av(c)}<div class="grow"><div class="b">${esc(c.name)}${c.private ? ` <span class="muted" title="Privado">${I.lock}</span>` : ''}</div><div class="tiny muted">${esc([rubrosOf(c).map((r) => r.name).join(' · '), c.city || c.country, CLOSE[(c.closeness || 2) - 1]].filter(Boolean).join(' · '))}</div></div><div style="text-align:right;flex:none"><div class="tiny" style="color:${tc}">${tl}</div><div class="tiny muted">${d ? 'hace ' + daysSince(d) + 'd' : ''}</div></div></div>`; }).join('')
-    || (S.data.contacts.length ? `<div class="empty">Sin resultados.${t ? ` <button class="btn sm" style="margin-top:10px" data-act="newfromsearch">Crear "${esc(S.searchQ)}"</button>` : ''}</div>` : `<div class="empty">Todavía no cargaste contactos.</div>`);
+  const ask = t.length >= 3 && S.data.contacts.length ? `<button class="banner" data-act="wq" data-v="${esc(S.searchQ.trim())}">¿Quién hace “${esc(S.searchQ.trim())}” o algo afín? →</button>` : '';
+  document.getElementById('results').innerHTML = ask + (list.map((c) => { const [tl, tc] = tempLabel(temperature(c)); const d = lastContact(c.id); const on = S.sel?.has(c.id); return `<div class="card row clickable${on ? ' sel' : ''}" ${S.sel ? `data-act="selt" data-id="${c.id}" role="checkbox" aria-checked="${!!on}"` : `data-go="contacto/${c.id}"`}>${S.sel ? `<span class="selbox" aria-hidden="true">${on ? I.check : ''}</span>` : ''}${av(c)}<div class="grow"><div class="b">${esc(c.name)}${c.private ? ` <span class="muted" title="Privado">${I.lock}</span>` : ''}</div><div class="tiny muted">${esc([rubrosOf(c).map((r) => r.name).join(' · '), c.city || c.country, CLOSE[(c.closeness || 2) - 1]].filter(Boolean).join(' · '))}</div></div><div style="text-align:right;flex:none"><div class="tiny" style="color:${tc}">${tl}</div><div class="tiny muted">${d ? 'hace ' + daysSince(d) + 'd' : ''}</div></div></div>`; }).join('')
+    || (S.data.contacts.length ? `<div class="empty">Sin resultados.${t ? ` <button class="btn sm" style="margin-top:10px" data-act="newfromsearch">Crear "${esc(S.searchQ)}"</button>` : ''}</div>` : `<div class="empty">Todavía no cargaste contactos.</div>`));
   const bar = document.getElementById('selbar');
   if (bar && S.sel) {
     const n = S.sel.size; const all = list.length && list.every((c) => S.sel.has(c.id)); const dis = n ? '' : ' disabled';
@@ -1398,9 +1476,9 @@ const contactOptions = (sel, excl) => S.data.contacts.filter((c) => c.id !== exc
 function sheetFab() {
   openSheet(`<h2>Agregar</h2><div class="col"><button class="btn primary full" data-act="s-newcontact">Nuevo contacto</button><button class="btn full" data-act="s-encuentro">Registrar encuentro${S.ai ? ' (con voz)' : ''}</button>${S.ai ? `<label class="btn full" style="margin:0">${I.camera} Foto de tarjeta o nota<input type="file" accept="image/*" class="hidden photo-in"></label>` : ''}<button class="btn full" data-act="newtask">Nuevo pendiente</button><button class="btn full" data-act="newreq">Nuevo pedido</button><button class="btn full" data-act="newtrip">Nuevo viaje</button><button class="btn full" data-act="newgathering">Nuevo evento</button><button class="btn full" data-act="newidea">Nueva idea</button><button class="btn full" data-act="close">Cancelar</button></div>`);
 }
-function sheetReq() {
+function sheetReq(need = '') {
   openSheet(`<h2>Nuevo pedido</h2><form id="freq"><label for="r-from">¿Quién lo necesita?</label><select id="r-from"><option value="">Vos</option>${contactOptions()}</select>
-  <label for="r-need">¿Qué necesita?</label><input id="r-need" required placeholder="pediatra en Núñez, contador que sepa cripto…">
+  <label for="r-need">¿Qué necesita?</label><input id="r-need" required placeholder="pediatra en Núñez, contador que sepa cripto…" value="${esc(need)}">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetIdea(id) {
@@ -2116,6 +2194,7 @@ const AI_DONE = {
     S.tableAi = r; const ord = (r.order || []).map(Number).filter((id) => S.table.ids.includes(id)); if (ord.length === S.table.ids.length) S.table.ids = ord;
     aiReady(x, 'Claude ordenó la mesa');
   } },
+  who: { done: (r, x) => { S.who = { q: x.q, r: whoSearch(x.q), ai: r }; aiReady(x, `Claude encontró quién hace "${x.q}"`); } },
   reach: { done: (r, x) => { S.reach = { q: x.q, targets: r.targetIds?.length ? r.targetIds : reachTargets(x.q), ai: r }; aiReady(x, `Claude encontró caminos para llegar a ${x.q}`); } },
   parse: { done: (r, x) => { S.voiceText = x.t; S.parsed = r; aiReady(x, 'Claude ordenó lo que contaste', null, () => document.getElementById('pv')?.scrollIntoView()); } },
   photo: { done: (r, x) => {
@@ -2284,6 +2363,9 @@ document.addEventListener('click', async (e) => {
     case 'mrub': { S.tableOpts = readTableOpts(); const r = S.tableOpts.rubros; const i = r.indexOf(d.v); i < 0 ? r.push(d.v) : r.splice(i, 1); el.classList.toggle('on'); return; }
     case 'mbuild': S.tableOpts = readTableOpts(); S.table = buildTable(S.tableOpts); S.tableAi = null; render(); setTimeout(() => document.querySelector('.section:last-of-type')?.scrollIntoView({ block: 'start' })); return;
     case 'mlog': S.prefill = { ids: S.table.ids, title: S.tableOpts.occasion || 'Mesa', date: today() }; S.voiceText = ''; return go('encuentro');
+    case 'wq': return whoStart(d.v);
+    case 'wreq': return sheetReq(S.who?.q || '');
+    case 'wreach': { const q = S.who?.q || ''; S.reach = q ? { q, targets: reachTargets(q) } : null; return go('llegar'); }
     case 'lgo': { const q = document.getElementById('l-q').value.trim(); if (!q) return; S.reach = { q, targets: reachTargets(q) }; return render(); }
     case 'reachme': S.reach = { q: cname(d.id), targets: [+d.id] }; return go('llegar');
     case 'inboxopen': return openInbox(S.data.inboxs.find((x) => x.id === +d.id));
@@ -2400,6 +2482,7 @@ document.addEventListener('click', async (e) => {
       case 'aimatch': case 'aianalyze': await aiJob('match', '/api/ai/match', { force: a === 'aianalyze' }, {}, { btn: '[data-act="aimatch"],[data-act="aianalyze"]' }); break;
       case 'saveaiidea': { const x = S.data.aiMatch.ideas[+d.i]; S.data.ideas.push(await save('idea', { title: x.title, notes: x.why, fromId: null, needs: (x.people || []).filter((p) => C(p.id)).map((p) => ({ label: p.role || 'participa', contactId: p.id })) })); toast('Idea guardada'); render(); break; }
       case 'mai': await aiJob('table', '/api/ai/table', { ids: S.table.ids, occasion: S.tableOpts.occasion }, { ids: [...S.table.ids] }, { btn: '[data-act="mai"]' }); break;
+      case 'wai': { const q = (document.getElementById('w-q')?.value || S.who?.q || '').trim(); if (!q) return toast('Escribí qué buscás'); S.who = { q, r: whoSearch(q), ai: null }; render(); await aiJob('who', '/api/ai/who', { question: q }, { q }, { btn: '[data-act="wai"]' }); break; }
       case 'lai': { const q = document.getElementById('l-q').value.trim(); if (!q) return; await aiJob('reach', '/api/ai/reach', { target: q }, { q }, { btn: '[data-act="lai"]' }); break; }
       case 'digest': await aiJob('digest', '/api/digest', {}, {}, { btn: '[data-act="digest"]' }); break;
       case 'pushon': await enablePush(); break;
@@ -2474,6 +2557,7 @@ async function saveParsed() {
 document.addEventListener('submit', async (e) => {
   e.preventDefault(); const f = e.target; const btn = f.querySelector('button[type=submit]') || f.querySelector('button:not([type=button])');
   await busy(btn, async () => {
+    if (f.id === 'fwho') { const q = document.getElementById('w-q').value.trim(); if (!q) { document.getElementById('w-q').focus(); return; } whoStart(q); return; }
     if (f.id === 'flogin') { await api('POST', '/api/login', { password: document.getElementById('pw').value }); await boot(); return; }
     if (f.id === 'finline') {
       const c = C(+f.dataset.id); const k = f.dataset.f; if (!c || !INLINE_FIELDS.includes(k)) return;

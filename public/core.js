@@ -364,5 +364,140 @@
     if (n(a.country) && n(a.country) === n(b.country)) return 'country';
     return '';
   }
-  return { placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // ---------- ¿quién hace X? ----------
+  // Palabras de la pregunta que no dicen QUÉ se busca ("¿qué contactos tengo que hagan…?", "o algo afín")
+  const WHO_STOP = new Set(['tengo', 'tenga', 'tengan', 'hagan', 'haga', 'hacen', 'trabaja', 'trabajan', 'trabaje', 'trabajen', 'dedica', 'dedican', 'dedique', 'dediquen', 'sepan', 'sepa', 'pueda', 'puedan', 'conozco', 'conozca', 'conozcan', 'afin', 'afines', 'similar', 'similares', 'parecido', 'parecida', 'parecidos', 'relacionado', 'relacionada', 'relacionados', 'vinculado', 'vinculados', 'metido', 'metidos', 'esten', 'estan', 'algun', 'ningun', 'ninguno', 'alguno', 'sean', 'cualquiera', 'onda', 'estilo', 'mios', 'tiene', 'cuales', 'cual', 'dame', 'decime', 'mostrame', 'lista', 'listado', 'gente', 'quienes', 'quien', 'nadie', 'conocidos', 'amigos', 'contactos', 'contacto', 'personas', 'alguien', 'temas', 'tema', 'rubro', 'rubros', 'area', 'mundo', 'sector']
+    .map((w) => stem(w)));
+  // Siglas de 2-3 letras que sí dicen algo (las demás palabras cortas se ignoran)
+  const SHORT_STOP = new Set('que con los las del una uno unos hay mas sus por sin son soy muy ser ver dar tal mis tus les nos ese esa eso oye che sea fue era van voy hoy ahi tan vos el la lo le se te me al de en un es si no ni ya yo mi tu su'.split(' '));
+  // Sinónimos y oficios afines: si preguntás por uno, también cuentan los otros (valen un poco menos)
+  const SYN = [
+    'abogado abogada abogacia legal derecho juridico juridica estudio-juridico',
+    'escribano escribania notario notarial',
+    'contador contadora contable contabilidad impuestos impositivo tributario',
+    'inversor inversora inversion inversiones capital fondos financiamiento venture',
+    'arquitecto arquitecta arquitectura',
+    'construccion constructora obra obras albanil',
+    'medico medica medicina doctor doctora clinica salud',
+    'marketing publicidad branding growth agencia-digital',
+    'programador programadora desarrollador desarrolladora software programacion developer sistemas',
+    'disenador disenadora diseno grafico grafica',
+    'inmobiliaria inmobiliario inmuebles propiedades bienes-raices real-estate',
+    'gastronomia gastronomico restaurante restaurantes cocina chef cocinero',
+    'seguros aseguradora productor-de-seguros',
+    'reclutamiento recruiting headhunter seleccion talento recursos-humanos rrhh',
+    'periodista periodismo prensa',
+    'fotografo fotografa fotografia',
+    'psicologo psicologa psicologia terapia terapeuta',
+    'logistica transporte envios distribucion fletes',
+    'importacion importador exportacion exportador comercio-exterior aduana',
+    'docente profesor profesora educacion ensenanza',
+    'crypto cripto blockchain web3',
+    'igaming casino casinos apuestas betting',
+    'ecommerce e-commerce tienda-online marketplace',
+    'dentista odontologo odontologa odontologia',
+    'pediatra pediatria',
+    'nutricionista nutricion',
+    'entrenador entrenadora fitness gimnasio personal-trainer',
+    'veterinario veterinaria',
+    'traductor traductora traduccion',
+    'musico musica productor-musical',
+    'audiovisual video filmmaker productora cine',
+    'eventos organizador-de-eventos productora-de-eventos',
+    'banco bancos bancario finanzas financiero',
+  ].map((g) => g.split(' ').map((w) => [...tokens(w.replace(/-/g, ' '))]).filter((x) => x.length));
+  // Para cada palabra (raíz), los grupos de palabras afines
+  const synOf = (t) => { const out = []; SYN.forEach((g) => { if (g.some((ws) => ws.length === 1 && ws[0] === t)) g.forEach((ws) => { if (!(ws.length === 1 && ws[0] === t)) out.push(ws); }); }); return out; };
+  // Lugar mencionado en la pregunta ("en Madrid", "de Uruguay"), de entre los lugares que ya tenés cargados
+  function whoQuery(q, places = []) {
+    let s = ' ' + norm(q).replace(/[¿?¡!.]/g, ' ') + ' '; let place = '';
+    [...new Set(places.filter(Boolean))].sort((a, b) => b.length - a.length).some((p) => {
+      const np = norm(p).trim(); if (np.length < 3) return false;
+      const re = new RegExp(`\\s(en|de|desde|por|para)\\s+${np.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s)`);
+      if (!re.test(s)) return false; place = p; s = s.replace(re, ' '); return true;
+    });
+    const terms = [...tokens(s)].filter((t) => !WHO_STOP.has(t));
+    const short = [...new Set(s.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 2 && w.length <= 3 && !SHORT_STOP.has(w) && !/^\d+$/.test(w)))];
+    return { terms, short, place };
+  }
+  // Qué dice cada contacto de sí, por campo. "hace": a qué se dedica; "afín": lo que le interesa o se menciona en notas.
+  const WHO_FIELDS = [['rubro', 3, 'hace'], ['ofrece', 2.5, 'hace'], ['sector', 1.5, 'hace'], ['interes', 1, 'afin'], ['notas', 0.7, 'afin']];
+  function whoText(c) {
+    const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', ');
+    return {
+      rubro: (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '),
+      ofrece: j(c.canHelp, ai.offers || []), sector: j(ai.sectors || []), interes: j(c.interests, ai.interests || []),
+      notas: j(c.notes, (c.events || []).map((e) => e && e.text)), busca: j(c.seeks, ai.seeks || []),
+    };
+  }
+  // Quién de tu red hace algo (o algo afín), y lo que rodea a esa búsqueda: quién lo busca y quién te puede presentar a alguien.
+  // contacts: los contactos; relations: [{a, b}] quiénes se conocen; places: ciudades y países cargados (para leer "en Madrid").
+  function whoDoes(q, contacts, { relations = [], places = [] } = {}) {
+    const W = whoQuery(q, places);
+    const res = { ...W, hace: [], afines: [], seekers: [], connectors: [], placeMiss: false };
+    if (!W.terms.length && !W.short.length) return res;
+    const byId = new Map(contacts.map((c) => [c.id, c]));
+    const info = contacts.map((c) => { const tx = whoText(c); const tk = {}; const nt = {}; Object.keys(tx).forEach((k) => { tk[k] = tokens(tx[k]); nt[k] = ' ' + norm(tx[k]).replace(/[^a-z0-9ñ]+/g, ' ') + ' '; }); return { c, tx, tk, nt }; });
+    // peso de cada palabra: rara en tu red = específica = vale más
+    const df = new Map(); info.forEach((x) => new Set([...x.tk.rubro, ...x.tk.ofrece, ...x.tk.sector, ...x.tk.interes]).forEach((t) => df.set(t, (df.get(t) || 0) + 1)));
+    const N = contacts.length; const idf = (t) => Math.min(2, Math.max(0.5, Math.log((N + 1) / ((df.get(t) || 0) + 0.5))));
+    // cada término de la pregunta: sus variantes (la palabra, sus sinónimos —que pueden ser de varias palabras— o la sigla entera)
+    const asks = [...W.terms.map((t) => ({ key: t, alts: [{ ws: [t], k: 1 }, ...synOf(t).map((ws) => ({ ws, k: 0.75 }))] })), ...W.short.map((w) => ({ key: w, short: true, alts: [{ ws: [w], k: 1 }] }))];
+    const has = (x, f, ws, short) => (short ? x.nt[f].includes(' ' + ws[0] + ' ') : ws.every((t) => x.tk[f].has(t)));
+    const phrases = (x, f, hitWords) => String(x.tx[f] || '').split(/[,;|\n]+/).map((p) => p.trim()).filter((p) => { const pt = tokens(p); const pn = ' ' + norm(p).replace(/[^a-z0-9ñ]+/g, ' ') + ' '; return hitWords.some((h) => (h.short ? pn.includes(' ' + h.ws[0] + ' ') : h.ws.every((t) => pt.has(t)))); }).map((p) => (p.length > 90 ? p.slice(0, 88) + '…' : p));
+    const scoreFields = (x, fields) => {
+      let score = 0, matched = 0, hace = false; const hits = new Map();
+      asks.forEach((a) => {
+        let best = null;
+        fields.forEach(([f, fw, kind]) => a.alts.forEach((alt) => { if (!has(x, f, alt.ws, a.short)) return; const s = fw * alt.k * (a.short ? 1.5 : alt.ws.reduce((m, t) => Math.max(m, idf(t)), 0)); if (!best || s > best.s) best = { s, f, kind, alt }; }));
+        if (!best) return;
+        score += best.s; matched++; if (best.kind === 'hace') hace = true;
+        if (!hits.has(best.f)) hits.set(best.f, []); hits.get(best.f).push({ ws: best.alt.ws, short: a.short });
+      });
+      const out = []; hits.forEach((hw, f) => phrases(x, f, hw).slice(0, 2).forEach((p) => out.push({ f, text: p })));
+      return { score, matched, hace, hits: [...new Map(out.map((h) => [norm(h.text), h])).values()].slice(0, 3) };
+    };
+    const need = asks.length <= 2 ? 1 : Math.ceil(asks.length / 2); // con preguntas largas alcanza con la mitad de las palabras
+    const found = [];
+    info.forEach((x) => {
+      const m = scoreFields(x, WHO_FIELDS); if (m.matched < need) return;
+      found.push({ id: x.c.id, score: m.score * (m.matched / asks.length) + (x.c.closeness || 2) / 20, kind: m.hace && m.matched / asks.length >= 0.5 ? 'hace' : 'afin', hits: m.hits });
+    });
+    // afines: mismo rubro o mismo sector que alguien que lo hace (ej: preguntás por abogados y aparece la escribana del mismo estudio)
+    const hace = found.filter((x) => x.kind === 'hace'); const seen = new Set(found.map((x) => x.id));
+    const key = (s) => norm(s).trim();
+    const rubrosH = new Map(), sectorsH = new Map();
+    hace.forEach((h) => { const c = byId.get(h.id); (c.rubros || []).forEach((r) => r && r.name && !rubrosH.has(key(r.name)) && rubrosH.set(key(r.name), c)); ((c.ai && c.ai.sectors) || []).forEach((s) => !sectorsH.has(key(s)) && sectorsH.set(key(s), c)); });
+    const near = [];
+    info.forEach((x) => {
+      if (seen.has(x.c.id)) return;
+      const r = (x.c.rubros || []).find((y) => y && y.name && rubrosH.has(key(y.name)));
+      const s = !r && ((x.c.ai && x.c.ai.sectors) || []).find((y) => sectorsH.has(key(y)));
+      if (!r && !s) return;
+      const like = r ? rubrosH.get(key(r.name)) : sectorsH.get(key(s));
+      near.push({ id: x.c.id, score: 0.5 + (x.c.closeness || 2) / 20, kind: 'afin', like: like.id, hits: [{ f: r ? 'rubro' : 'sector', text: r ? r.name + (r.role ? ' · ' + r.role : '') : s }] });
+    });
+    found.push(...near.sort((a, b) => b.score - a.score).slice(0, 8)); // pocos: son los menos seguros
+    // lugar: primero los que están ahí; si no hay nadie, se muestran todos y se avisa
+    let list = found;
+    if (W.place) { const inP = found.filter((x) => { const c = byId.get(x.id); return [c.city, c.country].some((v) => v && key(v) === key(W.place)); }); if (inP.length) list = inP; else res.placeMiss = !!found.length; }
+    list.sort((a, b) => b.score - a.score);
+    res.hace = list.filter((x) => x.kind === 'hace'); res.afines = list.filter((x) => x.kind === 'afin');
+    // quiénes lo buscan hoy (para presentarlos con quien lo hace)
+    const mids = new Set(list.map((x) => x.id));
+    info.forEach((x) => { const m = scoreFields(x, [['busca', 1, 'busca']]); if (m.matched >= need) res.seekers.push({ id: x.c.id, score: m.score, hits: m.hits }); });
+    res.seekers.sort((a, b) => b.score - a.score);
+    // quiénes te pueden presentar a alguien de la lista: conocen a varios, y vos los tenés cerca
+    const adj = new Map(); relations.forEach((r) => { const a = +r.a, b = +r.b; if (!byId.has(a) || !byId.has(b)) return; (adj.get(a) || adj.set(a, new Set()).get(a)).add(b); (adj.get(b) || adj.set(b, new Set()).get(b)).add(a); });
+    const close = (id) => (byId.get(id).closeness || 2);
+    [...res.hace, ...res.afines].forEach((x) => {
+      x.knows = [...(adj.get(x.id) || [])].filter((n) => mids.has(n));
+      if (close(x.id) < 3) { let via = null; (adj.get(x.id) || new Set()).forEach((n) => { if (close(n) >= 3 && (!via || close(n) > close(via))) via = n; }); x.via = via; }
+    });
+    const cn = new Map(); list.forEach((x) => (adj.get(x.id) || new Set()).forEach((n) => { if (mids.has(n)) return; if (!cn.has(n)) cn.set(n, []); cn.get(n).push(x.id); }));
+    res.connectors = [...cn.entries()].map(([id, ids]) => ({ id, ids, score: ids.length + close(id) / 10 })).filter((x) => close(x.id) >= 2).sort((a, b) => b.score - a.score).slice(0, 5);
+    return res;
+  }
+
+  return { whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

@@ -39,6 +39,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Pasar el contacto:** desde la intro, mandale a uno la tarjeta (vCard) del otro, sin tus notas.
 - **Doble opt-in por WhatsApp:** Claude redacta los mensajes.
 - **Mesa óptima:** arma una cena o evento que maximiza las conexiones nuevas. Claude te dice cómo sentarlos y de qué pueden hablar.
+- **¿Quién hace…?:** preguntás en lenguaje natural ("¿qué contactos tengo que sean abogados o algo afín?", "alguien de UX en Madrid") y te muestra quién **lo hace** (por rubro, rol o lo que ofrece) y quién hace **algo afín** (le interesa, lo menciona en las notas o es del mismo rubro), entendiendo sinónimos (abogado ↔ legal ↔ jurídico, contador ↔ impuestos…) y siglas (UX, SEO, CFO). De cada uno, la data relacionada: qué hace, dónde vive, cercanía, cuándo hablaron, quién te lo presentó, favores, qué busca y a quién más de la lista conoce. Además: quién **lo busca** (con el botón para presentarlos), pedidos abiertos de eso, quién **te los puede presentar** y, si lo conocés poco, por quién pedir la intro. **Con IA**, Claude entiende mejor qué buscás, explica por qué encaja cada uno, suma a quienes seguramente conocen a alguien y propone búsquedas afines. Se abre desde Conectar o desde Buscar.
 - **Llegar a alguien:** la cadena de presentaciones más cálida hasta un contacto, o hasta una descripción (por ejemplo, "alguien de iGaming en Malta").
 
 **Ideas**
