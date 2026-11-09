@@ -17,6 +17,7 @@ const PORT = process.env.PORT || 3000;
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || '';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
+const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT ?? 'medium'; // low | medium | high | xhigh | max; vacío = no mandarlo
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
 const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task'];
@@ -593,21 +594,36 @@ app.get('/api/export', async (req, res, next) => {
 });
 
 // ---------- Claude ----------
+// Los modelos actuales piensan antes de responder y ese razonamiento cuenta dentro de max_tokens:
+// con un tope chico se quedaban sin lugar y la respuesta llegaba cortada o vacía ("Claude no devolvió JSON").
+// Por eso el tope real tiene margen de sobra; la extensión de cada respuesta la marca el prompt.
+const MIN_MAX_TOKENS = 16000;
 async function claude(system, user, maxTokens = 1500) {
   if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
+  const body = { model: CLAUDE_MODEL, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system, messages: [{ role: 'user', content: user }] };
+  if (CLAUDE_EFFORT) body.output_config = { effort: CLAUDE_EFFORT };
   const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
+    body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
-  return (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+  if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
+  if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
+  if (!text.trim()) throw Object.assign(new Error(j.stop_reason === 'max_tokens' ? 'Claude se quedó sin espacio para responder. Probá de nuevo.' : 'Claude devolvió una respuesta vacía'), { status: 502 });
+  return text;
 }
 function extractJson(text) {
   const s = text.indexOf('{'), e = text.lastIndexOf('}');
-  if (s < 0 || e < 0) throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
-  return JSON.parse(text.slice(s, e + 1));
+  try {
+    if (s < 0 || e < s) throw new Error('sin objeto');
+    return JSON.parse(text.slice(s, e + 1));
+  } catch {
+    console.error('claude: respuesta sin JSON válido:', text.slice(0, 500));
+    throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
+  }
 }
 const claudeJson = async (system, user, max) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max));
 
