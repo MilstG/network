@@ -94,3 +94,12 @@ test('parseIcs marca los eventos de día completo', () => {
   const ev = lib.parseIcs('BEGIN:VEVENT\nUID:1\nDTSTART;VALUE=DATE:20261110\nSUMMARY:Feriado\nEND:VEVENT\nBEGIN:VEVENT\nUID:2\nDTSTART:20261110T150000Z\nSUMMARY:Café\nEND:VEVENT');
   assert.equal(ev[0].allDay, true); assert.equal(ev[1].allDay, false);
 });
+
+test('unir contactos conserva ciudad y país del que los tenga', () => {
+  const m = lib.mergeContactData({ id: 1, name: 'Ana', city: '', country: '' }, { id: 2, name: 'Ana', city: 'Lima', country: 'Perú' });
+  assert.equal(m.city, 'Lima'); assert.equal(m.country, 'Perú');
+  const k = lib.mergeContactData({ id: 1, name: 'Ana', city: 'Quito' }, { id: 2, name: 'Ana', city: 'Lima' });
+  assert.equal(k.city, 'Quito');
+  const q = lib.mergeContactData({ id: 1, name: 'Ana', city: 'Quito' }, { id: 2, name: 'Ana', city: 'Lima', country: 'Perú' });
+  assert.equal(q.city, 'Quito'); assert.equal(q.country, ''); // no mezcla Quito con Perú
+});

@@ -102,6 +102,32 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
     } else ok(false, 'había sugerencias para descartar');
 
+    console.log('Ciudad y país');
+    await p.goto(U + '#/editar/' + beto.id); await wait(300); await p.fill('#f-city', 'Montevideo'); await p.fill('#f-country', 'Uruguay'); await p.click('#fc button[type=submit]'); await wait(700);
+    ok((await p.locator('[data-act=placesearch]').first().innerText()).includes('Montevideo, Uruguay'), 'la ficha muestra ciudad y país');
+    await p.goto(U + '#/buscar'); await wait(300); await p.click('[data-act=selmode]'); await p.click(`[data-act=selt][data-id="${caro.id}"]`); await p.click(`[data-act=selt][data-id="${ana.id}"]`);
+    await p.click('[data-act=bulk][data-v=place]'); await p.fill('#bp-city', 'Montevideo'); await p.dispatchEvent('#bp-city', 'change'); await wait(100);
+    ok(await p.inputValue('#bp-country') === 'Uruguay', 'al elegir una ciudad conocida completa el país');
+    await p.click('#fbulkplace button[type=submit]'); await wait(800);
+    d = await data(); ok(d.contacts.filter((c) => c.city === 'Montevideo' && c.country === 'Uruguay').length === 3, 'cambio de lugar en lote');
+    await p.click('[data-act=selmode]'); await wait(300); await p.click('[data-act=searchf][data-v="place:Montevideo"]'); await wait(200);
+    ok((await p.textContent('#rcount')).startsWith('3 '), 'filtro por ciudad en Buscar');
+    await p.goto(U + '#/dinamicas'); await wait(400); ok(await p.locator('.section:has-text("Dónde está tu red") + .card:has-text("Uruguay")').count() === 1, 'Dinámicas muestra dónde está tu red');
+    await p.goto(U + '#/red'); await wait(500); ok(await p.locator('#colorby option[value=pais]').count() === 1, 'el mapa se puede colorear por país');
+
+    console.log('Zoom en mapas');
+    await p.goto(U + '#/red'); await wait(600);
+    const svgSel = '#mapbox svg'; const vb = () => p.getAttribute(svgSel, 'viewBox'); const vb0 = await vb();
+    const box = await p.locator(svgSel).boundingBox(); const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    await p.mouse.move(cx, cy); await p.mouse.wheel(0, -400); await wait(200);
+    const vb1 = await vb(); ok(+vb1.split(' ')[2] < +vb0.split(' ')[2], 'la rueda acerca el mapa');
+    await p.mouse.wheel(0, 2000); await wait(200); ok(await vb() === vb0, 'la rueda aleja hasta ver todo');
+    const cdp = await ctx.newCDPSession(p); const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
+    await touch('touchStart', [[cx - 20, cy], [cx + 20, cy]]); for (let k = 1; k <= 5; k++) await touch('touchMove', [[cx - 20 - k * 12, cy], [cx + 20 + k * 12, cy]]); await touch('touchEnd', []); await wait(200);
+    const vb2 = await vb(); ok(+vb2.split(' ')[2] < +vb0.split(' ')[2] * 0.7, 'pellizcar con dos dedos acerca');
+    await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(80); await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(300);
+    ok(await vb() === vb0, 'doble toque vuelve a ver todo');
+
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
     d = await data(); ok(d.trash.some((c) => c.id === dani.id) && !d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'borrar manda a la papelera y oculta sus vínculos');

@@ -17,6 +17,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **El mundo de una persona:** sus vínculos, a qué grupos llega a un salto, qué intro conviene hacer y cuántos grupos une.
 - **Grafo:** fuerzas agrupadas por rubro, arrastre, zoom con dos dedos.
 - **Colorear por** rubro, temperatura o cercanía, y filtros: núcleo, puentes, se enfrían.
+- **Zoom:** rueda del mouse o pellizco en el celular en los mapas y gráficos; arrastrás para moverte y con doble toque volvés a ver todo.
 - **Evolución:** ▶ reproduce cómo creció la red mes a mes; los nuevos aparecen con un pulso. Pantalla completa para el mapa.
 - **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar. Quién cuenta como puente (gente de 2, 3 o 4+ grupos) se elige en Resumen → Mapa.
 - **Bandeja y resumen:** un aviso de encuentros pendientes de registrar y el resumen semanal.
@@ -46,6 +47,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **Ficha de contacto**
 - Rubros múltiples con su rol, cercanía, qué ofrece, qué busca ahora y qué le interesa.
 - **Medios de contacto:** varios teléfonos, WhatsApp, emails, Instagram, LinkedIn, Telegram, X, web u otros. Botones para escribir, llamar o copiar.
+- **Ciudad y país:** en el formulario (con sugerencias de lo que ya cargaste; al elegir una ciudad conocida se completa el país). Se ven en la ficha y en Buscar (filtro por lugar). Se pueden cambiar en lote, se importan de vCard y CSV, y Claude los toma de lo que contás. En Dinámicas, *Dónde está tu red*; el mapa se colorea por país; la mesa óptima filtra por ciudad. Para un pedido se prioriza a quien está en la misma ciudad.
 - **Cumpleaños** (con o sin año) y **listas** propias (por ejemplo, "cena" o "inversores") para filtrar en la búsqueda y en la mesa óptima.
 - **Excusa para escribir:** para los que se enfrían, un mensaje listo (cumpleaños, algo que busca y alguien de tu red que lo ayuda, o un pendiente). Con IA, lo redacta Claude.
 - Quién te lo presentó y a quién te presentó.

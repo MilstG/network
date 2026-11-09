@@ -225,3 +225,23 @@ test('buildVcard arma una tarjeta sin notas y escapa caracteres especiales', () 
 test('matchTokens junta las palabras que hicieron coincidir a dos personas', () => {
   assert.deepEqual(K.matchTokens({ ab: ['a'], ba: [], ai: ['b', 'a'], bi: [], shared: ['c'] }), ['a', 'b', 'c']);
 });
+
+test('placeOf y samePlace: ciudad y país sin acentos ni mayúsculas', () => {
+  assert.equal(K.placeOf({ city: ' Madrid ', country: 'España' }), 'Madrid, España');
+  assert.equal(K.placeOf({ country: 'Uruguay' }), 'Uruguay'); assert.equal(K.placeOf({}), '');
+  assert.equal(K.samePlace({ city: 'Bogotá', country: 'Colombia' }, { city: 'bogota', country: 'colombia' }), 'city');
+  assert.equal(K.samePlace({ city: 'Córdoba', country: 'Argentina' }, { city: 'Córdoba', country: 'España' }), ''); // misma ciudad, distinto país: no cuenta
+  assert.equal(K.samePlace({ city: 'Rosario', country: 'Argentina' }, { city: 'Mendoza', country: 'argentina' }), 'country');
+  assert.equal(K.samePlace({ city: 'Lima' }, { city: 'lima', country: 'Perú' }), 'city');
+  assert.equal(K.samePlace({}, {}), '');
+});
+
+test('importar: ciudad y país desde vCard (ADR) y CSV de Google u Outlook', () => {
+  const v = K.parseVcf('BEGIN:VCARD\nFN:Ana\nADR;TYPE=HOME:;;Calle 1;Montevideo;;11000;Uruguay\nEND:VCARD');
+  assert.equal(v[0].city, 'Montevideo'); assert.equal(v[0].country, 'Uruguay');
+  const g = K.parseCsv('Name,Address 1 - City,Address 1 - Country\nBeto,Lima,Perú');
+  assert.equal(g[0].city, 'Lima'); assert.equal(g[0].country, 'Perú');
+  const o = K.parseCsv('First Name,Home City,Home Country/Region\nCaro,Madrid,España');
+  assert.equal(o[0].city, 'Madrid'); assert.equal(o[0].country, 'España');
+  assert.match(K.buildVcard({ name: 'Ana', city: 'Montevideo', country: 'Uruguay' }), /ADR:;;;Montevideo;;;Uruguay/);
+});

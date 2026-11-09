@@ -495,6 +495,7 @@ const cleanContact = (c) => {
   return {
     name: String(c.name || '').trim().slice(0, 200), rubros: (c.rubros || []).filter((r) => r && r.name).slice(0, 8).map((r) => ({ name: String(r.name).slice(0, 80), role: String(r.role || '').slice(0, 80) })),
     methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
+    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80),
     notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
   };
 };
@@ -559,6 +560,8 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
       if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
       if (b.private != null) d.private = !!b.private;
+      if (b.city != null) d.city = String(b.city).trim().slice(0, 80);
+      if (b.country != null) d.country = String(b.country).trim().slice(0, 80);
       return [r.id, d];
     });
     const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(x[1]))]) : { rows: [] };
@@ -618,6 +621,7 @@ function profile(c, names) {
   const parts = [`#${c.id} ${c.name}`];
   const rub = (c.rubros || []).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
   if (rub) parts.push('rubros: ' + rub);
+  const place = core.placeOf(c); if (place) parts.push('vive en ' + place);
   parts.push('cercanía ' + (c.closeness || 2) + '/5');
   const offers = [c.canHelp, (ai.offers || []).join(', ')].filter(Boolean).join(' | ');
   const seeks = [c.seeks, (ai.seeks || []).join(', ')].filter(Boolean).join(' | ');
@@ -730,9 +734,9 @@ Devolvé:
   "summary": "resumen breve",
   "pending": "qué quedó pendiente, o vacío",
   "existingIds": [ids de contactos existentes con los que estuvo o habló],
-  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null,"phone":"","email":"","web":""}],
+  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"city":"ciudad donde vive si se dice, si no vacío","country":"país, si se dice o se deduce de la ciudad, si no vacío","canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null,"phone":"","email":"","web":""}],
   "togetherKnow": true si las personas mencionadas estaban juntas o se conocen entre sí,
-  "updates": [{"id": id existente, "canHelp":"lo nuevo que se supo","seeks":"...","interests":"..."}],
+  "updates": [{"id": id existente, "canHelp":"lo nuevo que se supo","seeks":"...","interests":"...","city":"si se supo dónde vive ahora","country":"..."}],
   "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName":"nombre si es nuevo", "need":"qué necesita"}],
   "favors": [{"contactId": id existente, "dir":"di|recibi", "desc":"..."}],
   "ideas": [{"title":"...","needs":["qué hace falta"]}],
@@ -825,8 +829,8 @@ app.post('/api/ai/profile', async (req, res, next) => {
       `Contacto: ${c.name}${(c.rubros || []).length ? ' (' + c.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', ') + ')' : ''}
 Lo que cuenta el usuario: «${text}»
 
-Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600);
-    res.json({ rubro: String(out.rubro || ''), role: String(out.role || ''), canHelp: String(out.canHelp || ''), seeks: String(out.seeks || ''), interests: String(out.interests || '') });
+Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","city":"ciudad donde vive si se dice","country":"país si se dice o se deduce de la ciudad","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600);
+    res.json({ rubro: String(out.rubro || ''), role: String(out.role || ''), city: String(out.city || ''), country: String(out.country || ''), canHelp: String(out.canHelp || ''), seeks: String(out.seeks || ''), interests: String(out.interests || '') });
   } catch (e) { next(e); }
 });
 

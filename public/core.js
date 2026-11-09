@@ -146,6 +146,7 @@
       else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) cur.rubros.push({ name: o, role: '' }); }
       else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
       else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
+      else if (key === 'ADR' && !cur.city && !cur.country) { const a = val.split(';').map(vUnesc); cur.city = (a[3] || '').trim(); cur.country = (a[6] || '').trim(); }
       else if (key === 'NOTE') cur.notes = vUnesc(val);
     });
     return out.map((c) => ({ ...c, rubros: c.rubros.filter((r) => r.name) }));
@@ -173,7 +174,8 @@
     const col = { first: find(/^(first name|given name|nombre)$/), middle: find(/^(middle name|additional name)$/), last: find(/^(last name|family name|apellido)$/), full: find(/^(name|full name|display name|nombre completo|contacto)$/),
       email: find(/(e-?mail|correo)/), phone: find(/(phone|tel|celular|movil|mobile|whatsapp)/).filter((i) => !/fax|pager/.test(H[i])),
       org: find(/^(organization( 1)? ?-? ?name|organization name|company|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title)$/),
-      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/) };
+      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/),
+      city: find(/^((address \d+|home|business|other) ?-? ?)?(city|ciudad|localidad)$/), country: find(/^((address \d+|home|business|other) ?-? ?)?(country|country\/region|pais)$/) };
     const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
     return rows.slice(1).map((r) => {
       const name = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
@@ -182,7 +184,7 @@
       get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
       get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '' };
+      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
     }).filter((c) => c.name);
   }
 
@@ -350,8 +352,17 @@
       else if (m.type === 'email') L.push('EMAIL;TYPE=INTERNET:' + e(m.value));
       else { const h = methodHref(m); if (h) L.push('URL:' + e(h)); }
     });
+    if (c.city || c.country) L.push(`ADR:;;;${e(c.city)};;;${e(c.country)}`);
     L.push('END:VCARD');
     return L.join('\r\n') + '\r\n';
   }
-  return { matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // Dónde vive un contacto: "Madrid, España"; y si dos comparten ciudad o solo país
+  const placeOf = (c) => [c && c.city, c && c.country].map((x) => String(x || '').trim()).filter(Boolean).join(', ');
+  function samePlace(a, b) {
+    const n = (x) => norm(String(x || '')).trim();
+    if (n(a.city) && n(a.city) === n(b.city) && (!n(a.country) || !n(b.country) || n(a.country) === n(b.country))) return 'city';
+    if (n(a.country) && n(a.country) === n(b.country)) return 'country';
+    return '';
+  }
+  return { placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });
