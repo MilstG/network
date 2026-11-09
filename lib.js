@@ -1,0 +1,95 @@
+// Red — utilidades puras del servidor (zona horaria, calendario, unir contactos). Testeables con `npm test`.
+const core = require('./public/core.js');
+
+const APP_TZ = process.env.APP_TZ || 'America/Argentina/Buenos_Aires';
+
+// Partes de una fecha en una zona IANA
+function tzParts(d = new Date(), zone = APP_TZ) {
+  const p = {};
+  new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short' })
+    .formatToParts(d).forEach((x) => { p[x.type] = x.value; });
+  return p;
+}
+// Diferencia (ms) entre la hora local de la zona y UTC en ese instante
+function tzOffsetMs(d, zone = APP_TZ) {
+  const p = tzParts(d, zone);
+  return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(d.getTime() / 1000) * 1000;
+}
+const localDate = (d = new Date(), zone = APP_TZ) => { const p = tzParts(d, zone); return `${p.year}-${p.month}-${p.day}`; };
+const localClock = (d = new Date(), zone = APP_TZ) => { const p = tzParts(d, zone); return { hour: +p.hour, weekday: p.weekday, date: `${p.year}-${p.month}-${p.day}` }; };
+const validZone = (z) => { try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return true; } catch (_) { return false; } };
+
+// Fechas ICS: UTC ("Z"), con TZID, o flotantes (se toman en APP_TZ). Las fechas sin hora quedan al mediodía.
+function parseIcsDate(v, params = []) {
+  if (!v) return null;
+  const m = v.match(/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})(Z)?)?$/); if (!m) return null;
+  const [, y, mo, d, h = '12', mi = '00', s = '00', z] = m;
+  const utc = Date.UTC(+y, +mo - 1, +d, +h, +mi, +s);
+  if (z) return new Date(utc);
+  const tzid = (params.find((p) => /^TZID=/i.test(p)) || '').slice(5).replace(/"/g, '');
+  const zone = tzid && validZone(tzid) ? tzid : APP_TZ;
+  // dos pasadas para acertar el offset cerca de cambios de horario
+  let t = utc - tzOffsetMs(new Date(utc), zone);
+  t = utc - tzOffsetMs(new Date(t), zone);
+  return new Date(t);
+}
+function parseIcs(text) {
+  const lines = String(text || '').replace(/\r\n[ \t]/g, '').replace(/\n[ \t]/g, '').split(/\r?\n/);
+  const evs = []; let ev = null;
+  for (const line of lines) {
+    if (line === 'BEGIN:VEVENT') { ev = { attendees: [] }; continue; }
+    if (line === 'END:VEVENT') { if (ev) evs.push(ev); ev = null; continue; }
+    if (!ev) continue;
+    const i = line.indexOf(':'); if (i < 0) continue;
+    const [name, ...params] = line.slice(0, i).split(';'); const val = line.slice(i + 1);
+    if (name === 'SUMMARY') ev.title = val.replace(/\\,/g, ',').replace(/\\;/g, ';').replace(/\\n/gi, ' ');
+    else if (name === 'UID') ev.uid = val;
+    else if (name === 'DTSTART') ev.start = parseIcsDate(val, params);
+    else if (name === 'DTEND') ev.end = parseIcsDate(val, params);
+    else if (name === 'ATTENDEE') {
+      const cn = (params.find((p) => p.startsWith('CN=')) || '').slice(3).replace(/"/g, '');
+      ev.attendees.push({ name: cn, email: val.replace(/^mailto:/i, '').toLowerCase() });
+    }
+  }
+  return evs;
+}
+
+// Une dos contactos: `keep` gana en lo simple, se suman listas y textos distintos.
+function mergeContactData(keep, drop) {
+  const txt = (a, b) => { a = String(a || '').trim(); b = String(b || '').trim(); if (!b || core.norm(a).includes(core.norm(b))) return a; if (!a) return b; return a + ', ' + b; };
+  const rubros = [...(keep.rubros || [])];
+  (drop.rubros || []).forEach((r) => { if (r && r.name && !rubros.some((x) => core.norm(x.name) === core.norm(r.name))) rubros.push(r); });
+  const methods = core.mergeMethods(core.methodsOf(keep), core.methodsOf(drop));
+  const tags = [...new Set([...(keep.tags || []), ...(drop.tags || [])])];
+  const metAt = [keep.metAt, drop.metAt].filter(Boolean).sort()[0] || '';
+  const notes = [keep.notes, drop.notes].map((x) => String(x || '').trim()).filter(Boolean);
+  const out = {
+    ...drop, ...keep,
+    rubros, methods, ...core.legacyFields(methods), tags, metAt,
+    closeness: Math.max(+keep.closeness || 0, +drop.closeness || 0) || 2,
+    canHelp: txt(keep.canHelp, drop.canHelp), seeks: txt(keep.seeks, drop.seeks), interests: txt(keep.interests, drop.interests),
+    notes: [...new Set(notes)].join('\n'),
+    birthday: keep.birthday || drop.birthday || '',
+    cadence: keep.cadence || drop.cadence || null,
+    introducedBy: keep.introducedBy || drop.introducedBy || null,
+  };
+  delete out.id; delete out.createdAt; delete out.updatedAt; delete out.ai;
+  if (out.introducedBy === keep.id || out.introducedBy === drop.id) out.introducedBy = null;
+  return out;
+}
+
+// Reescribe referencias de `from` a `to` en un item (devuelve el data nuevo o null si no cambia).
+function remapRefs(kind, data, from, to) {
+  const d = JSON.parse(JSON.stringify(data)); let ch = false;
+  const fix = (o, k) => { if (o && +o[k] === from) { o[k] = to; ch = true; } };
+  const fixArr = (o, k) => { if (o && Array.isArray(o[k]) && o[k].some((x) => +x === from)) { o[k] = [...new Set(o[k].map((x) => (+x === from ? to : +x)))]; ch = true; } };
+  if (kind === 'relation' || kind === 'intro') { fix(d, 'a'); fix(d, 'b'); }
+  if (kind === 'favor') fix(d, 'contactId');
+  if (kind === 'interaction' || kind === 'inbox') fixArr(d, 'contactIds');
+  if (kind === 'request') { fix(d, 'fromId'); fix(d, 'resolvedBy'); }
+  if (kind === 'idea') { fix(d, 'fromId'); (d.needs || []).forEach((n) => fix(n, 'contactId')); }
+  if (kind === 'contact') fix(d, 'introducedBy');
+  return ch ? d : null;
+}
+
+module.exports = { APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

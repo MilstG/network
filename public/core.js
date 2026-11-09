@@ -1,0 +1,219 @@
+/* Red — lógica pura compartida (navegador: window.RedCore; Node: require('./public/core.js')). */
+(function (root, factory) {
+  const m = factory();
+  if (typeof module === 'object' && module.exports) module.exports = m;
+  else root.RedCore = m;
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  // ---------- texto ----------
+  const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const STOP = new Set('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos poco otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere busca buscan necesita necesitan anda andan algun alguna algunos algunas nuevo nueva gente persona personas sabe saber cerca'.split(' '));
+  function tokens(s) {
+    const out = new Set();
+    norm(s).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; out.add(w.length > 5 ? w.slice(0, 5) : w.replace(/s$/, '')); });
+    return out;
+  }
+  const overlap = (A, B) => { const r = []; A.forEach((t) => B.has(t) && r.push(t)); return r; };
+
+  // ---------- medios de contacto ----------
+  const digits = (s) => String(s || '').replace(/\D/g, '');
+  const handle = (s) => String(s || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/\/+$/, '');
+  const url = (s) => { const v = String(s || '').trim(); return /^https?:\/\//i.test(v) ? v : 'https://' + v; };
+  const METHODS = {
+    phone: { label: 'Teléfono', input: 'tel', ph: '+54 9 11 5555 5555', href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
+    whatsapp: { label: 'WhatsApp', input: 'tel', ph: '+54 9 11 5555 5555', href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
+    email: { label: 'Email', input: 'email', ph: 'nombre@mail.com', href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
+    instagram: { label: 'Instagram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://instagram.com/' + handle(v) : null) },
+    linkedin: { label: 'LinkedIn', input: 'url', ph: 'linkedin.com/in/usuario', href: (v) => (/linkedin\./i.test(v) ? url(v) : handle(v) ? 'https://www.linkedin.com/in/' + handle(v) : null) },
+    telegram: { label: 'Telegram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://t.me/' + handle(v) : null) },
+    x: { label: 'X / Twitter', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://x.com/' + handle(v) : null) },
+    web: { label: 'Web', input: 'url', ph: 'sitio.com', href: (v) => (String(v || '').trim() ? url(v) : null) },
+    other: { label: 'Otro', input: 'text', ph: 'Dirección, Signal, etc.', href: () => null },
+  };
+  // Lista de medios de un contacto. Los contactos viejos solo tienen phone/email.
+  function methodsOf(c) {
+    if (!c) return [];
+    if (Array.isArray(c.methods)) return c.methods.filter((m) => m && String(m.value || '').trim() && METHODS[m.type]);
+    const out = [];
+    if (c.phone) out.push({ type: 'phone', value: c.phone });
+    if (c.email) out.push({ type: 'email', value: c.email });
+    return out;
+  }
+  const methodHref = (m) => (METHODS[m.type] ? METHODS[m.type].href(m.value) : null);
+  const firstOf = (c, types) => (methodsOf(c).find((m) => types.includes(m.type)) || {}).value || '';
+  const emailsOf = (c) => methodsOf(c).filter((m) => m.type === 'email').map((m) => String(m.value).trim().toLowerCase());
+  const phonesOf = (c) => methodsOf(c).filter((m) => m.type === 'phone' || m.type === 'whatsapp').map((m) => digits(m.value)).filter(Boolean);
+  // Campos phone/email "principales" que siguen usando el servidor y los mensajes de intro
+  const legacyFields = (methods) => ({ phone: firstOf({ methods }, ['whatsapp', 'phone']), email: firstOf({ methods }, ['email']) });
+  function mergeMethods(a, b) {
+    const seen = new Set(); const out = [];
+    [...a, ...b].forEach((m) => { const k = m.type + '|' + (m.type === 'phone' || m.type === 'whatsapp' ? digits(m.value).slice(-8) : norm(m.value).trim()); if (seen.has(k)) return; seen.add(k); out.push(m); });
+    return out;
+  }
+
+  // ---------- cumpleaños ----------
+  // Guardamos "YYYY-MM-DD" o "--MM-DD" (sin año). Acepta dd/mm, dd/mm/aaaa, aaaa-mm-dd, --mmdd.
+  // monthFirst: fechas M/D/AAAA (Outlook). Años de 2 dígitos: los que todavía no pasaron son del siglo anterior.
+  function parseBirthday(s, monthFirst = false) {
+    const v = String(s || '').trim(); if (!v) return '';
+    let m = v.match(/^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?$/);
+    let y, mo, d;
+    if (m) {
+      [d, mo] = monthFirst ? [+m[2], +m[1]] : [+m[1], +m[2]]; y = m[3] ? +m[3] : null;
+      if (y === 0 && d === 0) return ''; // Outlook usa 0/0/00 para "sin fecha"
+      if (y != null && y < 100) y += y > new Date().getFullYear() % 100 ? 1900 : 2000;
+    }
+    else if ((m = v.match(/^(\d{4})(?:-(\d{1,2})-(\d{1,2})|(\d{2})(\d{2}))/))) { y = +m[1]; mo = +(m[2] || m[4]); d = +(m[3] || m[5]); }
+    else if ((m = v.match(/^--(\d{2})-?(\d{2})$/))) { mo = +m[1]; d = +m[2]; y = null; }
+    else return null;
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    const mm = String(mo).padStart(2, '0'), dd = String(d).padStart(2, '0');
+    return y ? `${y}-${mm}-${dd}` : `--${mm}-${dd}`;
+  }
+  const fmtBirthday = (b) => { if (!b) return ''; const [, y, m, d] = b.match(/^(\d{4}|-)-?(\d{2})-(\d{2})$/) || []; return m ? `${+d}/${+m}${y && y !== '-' ? '/' + y : ''}` : ''; };
+  // Próximos cumpleaños en `days` días (incluye hoy). todayStr: YYYY-MM-DD
+  function upcomingBirthdays(contacts, todayStr, days = 14) {
+    const [ty, tm, td] = todayStr.split('-').map(Number); const t0 = Date.UTC(ty, tm - 1, td);
+    const out = [];
+    contacts.forEach((c) => {
+      const m = String(c.birthday || '').match(/^(\d{4}|-)-?(\d{2})-(\d{2})$/); if (!m) return;
+      const mo = +m[2], d = +m[3];
+      let when = Date.UTC(ty, mo - 1, d); if (when < t0) when = Date.UTC(ty + 1, mo - 1, d);
+      const inDays = Math.round((when - t0) / 864e5);
+      if (inDays <= days) out.push({ c, inDays, age: m[1] !== '-' ? new Date(when).getUTCFullYear() - +m[1] : null });
+    });
+    return out.sort((a, b) => a.inDays - b.inDays);
+  }
+
+  // ---------- importar ----------
+  function unfoldVcf(text) {
+    const lines = String(text || '').replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n'); const out = [];
+    // vCard 2.1 (Android): los valores QUOTED-PRINTABLE siguen en la línea siguiente si terminan en "="
+    for (let i = 0; i < lines.length; i++) {
+      let l = lines[i];
+      if (/;ENCODING=QUOTED-PRINTABLE[;:]/i.test(l.slice(0, l.indexOf(':') + 1))) while (l.endsWith('=') && i + 1 < lines.length) l = l.slice(0, -1) + lines[++i];
+      out.push(l);
+    }
+    return out;
+  }
+  function decodeQP(v, charset) {
+    const bytes = []; for (let i = 0; i < v.length; i++) { if (v[i] === '=' && /^[0-9A-F]{2}$/i.test(v.substr(i + 1, 2))) { bytes.push(parseInt(v.substr(i + 1, 2), 16)); i += 2; } else bytes.push(v.charCodeAt(i) & 255); }
+    try { return new TextDecoder(charset || 'utf-8').decode(new Uint8Array(bytes)); } catch (_) { return new TextDecoder('utf-8').decode(new Uint8Array(bytes)); }
+  }
+  const vUnesc = (s) => String(s || '').replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim();
+  function parseVcf(text) {
+    const out = []; let cur = null;
+    unfoldVcf(text).forEach((line) => {
+      const L = line.trim(); if (!L) return;
+      if (/^BEGIN:VCARD$/i.test(L)) { cur = { name: '', methods: [], rubros: [], notes: '', birthday: '' }; return; }
+      if (/^END:VCARD$/i.test(L)) { if (cur && (cur.name || cur.methods.length)) { if (!cur.name) cur.name = cur.methods[0].value; out.push(cur); } cur = null; return; }
+      if (!cur) return;
+      const i = L.indexOf(':'); if (i < 0) return;
+      const head = L.slice(0, i); let val = L.slice(i + 1);
+      if (/ENCODING=QUOTED-PRINTABLE/i.test(head)) val = decodeQP(val, (head.match(/CHARSET=([^;:]+)/i) || [])[1]);
+      const key = head.split(';')[0].replace(/^item\d+\./i, '').toUpperCase(); const params = head.toUpperCase();
+      if (key === 'FN') cur.name = vUnesc(val);
+      else if (key === 'N' && !cur.name) { const [last, first, middle] = val.split(';').map(vUnesc); cur.name = [first, middle, last].filter(Boolean).join(' '); }
+      else if (key === 'TEL') cur.methods.push({ type: 'phone', value: vUnesc(val).replace(/^tel:/i, ''), label: /WORK/.test(params) ? 'trabajo' : /HOME/.test(params) ? 'casa' : '' });
+      else if (key === 'EMAIL') cur.methods.push({ type: 'email', value: vUnesc(val).replace(/^mailto:/i, '') });
+      else if (key === 'URL' || key === 'X-SOCIALPROFILE') {
+        const v = vUnesc(val); const t = /linkedin/i.test(v + params) ? 'linkedin' : /instagram/i.test(v + params) ? 'instagram' : /t\.me|telegram/i.test(v + params) ? 'telegram' : /twitter|x\.com/i.test(v + params) ? 'x' : 'web';
+        cur.methods.push({ type: t, value: v });
+      }
+      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) cur.rubros.push({ name: o, role: '' }); }
+      else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
+      else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
+      else if (key === 'NOTE') cur.notes = vUnesc(val);
+    });
+    return out.map((c) => ({ ...c, rubros: c.rubros.filter((r) => r.name) }));
+  }
+  function csvRows(text) {
+    const rows = []; let row = [], f = '', q = false; const s = String(text || '').replace(/^\uFEFF/, '');
+    const first = s.split(/\r?\n/, 1)[0] || ''; const sep = !first.includes(',') && first.includes(';') ? ';' : ',';
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (q) { if (ch === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
+      else if (ch === '"') q = true;
+      else if (ch === sep) { row.push(f); f = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && s[i + 1] === '\n') i++; row.push(f); rows.push(row); row = []; f = ''; }
+      else f += ch;
+    }
+    if (f || row.length) { row.push(f); rows.push(row); }
+    return rows.filter((r) => r.some((x) => String(x).trim()));
+  }
+  // CSV de Google Contacts, Outlook o genérico (nombre, email, teléfono, empresa, cargo, cumpleaños, notas)
+  function parseCsv(text) {
+    const rows = csvRows(text); if (rows.length < 2) return [];
+    const H = rows[0].map((h) => norm(h).trim());
+    const find = (re) => H.map((h, i) => (re.test(h) && !/(label|type|tipo|display|phonetic|fonetic|yomi)/.test(h) ? i : -1)).filter((i) => i >= 0);
+    const outlook = H.includes('e-mail address');
+    const col = { first: find(/^(first name|given name|nombre)$/), middle: find(/^(middle name|additional name)$/), last: find(/^(last name|family name|apellido)$/), full: find(/^(name|full name|display name|nombre completo|contacto)$/),
+      email: find(/(e-?mail|correo)/), phone: find(/(phone|tel|celular|movil|mobile|whatsapp)/).filter((i) => !/fax|pager/.test(H[i])),
+      org: find(/^(organization( 1)? ?-? ?name|organization name|company|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title)$/),
+      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/) };
+    const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
+    return rows.slice(1).map((r) => {
+      const name = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
+      const methods = [];
+      get(r, col.phone).forEach((v) => v.split(/\s*:::\s*/).forEach((p) => p && methods.push({ type: 'phone', value: p })));
+      get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
+      get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
+      const org = get(r, col.org)[0], title = get(r, col.title)[0];
+      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '' };
+    }).filter((c) => c.name);
+  }
+
+  // ---------- duplicados ----------
+  // Devuelve pares [a, b, motivo] de posibles duplicados (mismo nombre, teléfono o email).
+  function findDuplicates(contacts, candidates) {
+    const pool = candidates || contacts; const out = []; const seen = new Set();
+    const keyName = (c) => norm(c.name).replace(/[^a-z0-9ñ ]/g, '').replace(/\s+/g, ' ').trim();
+    const idx = { name: new Map(), phone: new Map(), email: new Map() };
+    contacts.forEach((c) => {
+      const n = keyName(c); if (n.length > 2) (idx.name.get(n) || idx.name.set(n, []).get(n)).push(c);
+      phonesOf(c).forEach((p) => { if (p.length >= 8) { const k = p.slice(-8); (idx.phone.get(k) || idx.phone.set(k, []).get(k)).push(c); } });
+      emailsOf(c).forEach((e) => (idx.email.get(e) || idx.email.set(e, []).get(e)).push(c));
+    });
+    pool.forEach((c) => {
+      const hits = [];
+      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, 'mismo nombre']));
+      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, 'mismo teléfono'])));
+      emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, 'mismo email'])));
+      hits.forEach(([x, why]) => {
+        if (x === c || (x.id != null && x.id === c.id)) return;
+        const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
+        if (seen.has(k)) return; seen.add(k); out.push([c, x, why]);
+      });
+    });
+    return out;
+  }
+
+  // ---------- grafo ----------
+  function betweenness(adj) {
+    const V = [...adj.keys()]; const CB = new Map(V.map((v) => [v, 0]));
+    V.forEach((s) => {
+      const St = [], P = new Map(V.map((v) => [v, []])), sig = new Map(V.map((v) => [v, 0])), d = new Map(V.map((v) => [v, -1]));
+      sig.set(s, 1); d.set(s, 0); const Q = [s]; let h = 0;
+      while (h < Q.length) { const v = Q[h++]; St.push(v); adj.get(v).forEach((w) => { if (d.get(w) < 0) { Q.push(w); d.set(w, d.get(v) + 1); } if (d.get(w) === d.get(v) + 1) { sig.set(w, sig.get(w) + sig.get(v)); P.get(w).push(v); } }); }
+      const dl = new Map(V.map((v) => [v, 0]));
+      while (St.length) { const w = St.pop(); P.get(w).forEach((v) => dl.set(v, dl.get(v) + (sig.get(v) / sig.get(w)) * (1 + dl.get(w)))); if (w !== s) CB.set(w, CB.get(w) + dl.get(w)); }
+    });
+    return CB;
+  }
+  // Camino más cálido desde vos (id 0). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
+  function warmPath(contacts, adj, targetId) {
+    const dist = new Map([[0, 0]]), prev = new Map(), done = new Set();
+    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, 2]));
+    for (;;) {
+      let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
+      if (u === null || u === +targetId) break; done.add(u);
+      neighbors(u).forEach(([w, cost]) => { const nd = best + cost; if (nd < (dist.get(w) ?? Infinity)) { dist.set(w, nd); prev.set(w, u); } });
+    }
+    if (!dist.has(+targetId)) return null;
+    const path = [+targetId]; while (path[0] !== 0) path.unshift(prev.get(path[0]));
+    return { path, cost: dist.get(+targetId) };
+  }
+
+  return { norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+});

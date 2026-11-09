@@ -1,9 +1,55 @@
-const CACHE='red-v3';const SHELL=['/','/app.js','/styles.css','/manifest.json','/icon.svg'];
-self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)));self.skipWaiting();});
-self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim();});
-self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.pathname.startsWith('/api/')||u.origin!==location.origin)return;
-e.respondWith(fetch(e.request).then(r=>{const cp=r.clone();caches.open(CACHE).then(c=>c.put(e.request,cp));return r;}).catch(()=>caches.match(e.request).then(r=>r||caches.match('/'))));});
-self.addEventListener('push',e=>{let d={};try{d=e.data.json();}catch(_){d={title:'Red',body:e.data&&e.data.text()};}
-e.waitUntil(self.registration.showNotification(d.title||'Red',{body:d.body||'',icon:'/icon-192.png',badge:'/icon-192.png',data:{url:d.url||'/'}}));});
-self.addEventListener('notificationclick',e=>{e.notification.close();const url=(e.notification.data&&e.notification.data.url)||'/';
-e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(ws=>{for(const w of ws){if('focus' in w){w.navigate(url);return w.focus();}}return clients.openWindow(url);}));});
+/* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
+const VERSION = 'red-v5';
+const SHELL = ['/', '/app.js', '/core.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
+const FONTS = 'red-fonts';
+const SHARE = 'red-share';
+
+self.addEventListener('install', (e) => {
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', (e) => {
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== VERSION && k !== FONTS && k !== SHARE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+});
+
+// Compartir desde WhatsApp sin conexión: guardar el texto y abrir la app para procesarlo después
+async function shareTarget(req) {
+  const copy = req.clone();
+  try { return await fetch(req); } catch (_) {
+    const fd = await copy.formData();
+    let text = ['title', 'text', 'url'].map((k) => fd.get(k)).filter(Boolean).join('\n');
+    for (const f of fd.getAll('files')) if (f && typeof f.text === 'function') text += '\n' + (await f.text());
+    text = text.trim(); if (text.length > 15000) text = '…' + text.slice(-15000);
+    if (text) await (await caches.open(SHARE)).put('/__share', new Response(JSON.stringify({ text, at: Date.now() }), { headers: { 'content-type': 'application/json' } }));
+    return Response.redirect('/#/compartido', 303);
+  }
+}
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request; const u = new URL(req.url);
+  if (req.method === 'POST' && u.origin === location.origin && u.pathname === '/share-target') { e.respondWith(shareTarget(req)); return; }
+  if (req.method !== 'GET') return;
+  // Google Fonts: rápido desde caché y se actualiza de fondo
+  if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') {
+    e.respondWith(caches.open(FONTS).then(async (c) => {
+      const hit = await c.match(req);
+      const net = fetch(req).then((r) => { if (r.ok || r.type === 'opaque') c.put(req, r.clone()); return r; }).catch(() => hit);
+      return hit || net;
+    }));
+    return;
+  }
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname === '/__share') return;
+  // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
+  e.respondWith(fetch(req).then((r) => {
+    if (r.ok && r.type === 'basic') { const cp = r.clone(); caches.open(VERSION).then((c) => c.put(req.mode === 'navigate' ? '/' : req, cp)); }
+    return r;
+  }).catch(async () => (await caches.match(req, { ignoreSearch: req.mode === 'navigate' })) || (req.mode === 'navigate' ? caches.match('/') : Response.error())));
+});
+
+self.addEventListener('push', (e) => {
+  let d = {}; try { d = e.data.json(); } catch (_) { d = { title: 'Red', body: e.data && e.data.text() }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, data: { url: d.url || '/' } }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close(); const url = (e.notification.data && e.notification.data.url) || '/';
+  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); }));
+});
