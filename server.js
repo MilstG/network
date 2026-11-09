@@ -278,6 +278,31 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
 
 app.use('/api', (req, res, next) => authed(req).then((ok) => (ok ? next() : res.status(401).json({ error: 'No autorizado' })), next));
 
+// ---------- pedidos a Claude en segundo plano ----------
+// Con el header "x-job: 1", un pedido a Claude contesta al toque con un id y sigue corriendo acá; el cliente
+// consulta /api/jobs/:id. Así podés cambiar de pantalla, o el teléfono puede dormir la app, sin perder la respuesta.
+// La ruta corre igual que siempre: solo se captura lo que manda con res.status/res.json en vez de enviarlo.
+const jobs = new Map(); const JOB_TTL = 60 * 60e3;
+const JOB_RE = /^\/api\/(ai\/[a-z-]+|digest)$/;
+app.use((req, res, next) => {
+  if (req.method !== 'POST' || req.get('x-job') !== '1' || !JOB_RE.test(req.path)) return next();
+  const now = Date.now(); for (const [k, j] of jobs) if (now - j.at > JOB_TTL) jobs.delete(k);
+  const id = crypto.randomUUID(); const job = { status: 'running', at: now }; jobs.set(id, job);
+  res.status(202).json({ jobId: id });
+  let code = 200;
+  res.status = (c) => { code = c; return res; };
+  res.json = res.send = (body) => {
+    if (job.status === 'running') Object.assign(job, code < 400 ? { status: 'done', result: body } : { status: 'error', error: body?.error || 'Error de Claude' }, { at: Date.now() });
+    return res;
+  };
+  next();
+});
+app.get('/api/jobs/:id', (req, res) => {
+  const j = jobs.get(req.params.id);
+  if (!j) return res.status(404).json({ error: 'Se perdió el pedido a Claude (se reinició el servidor). Probá de nuevo.' });
+  res.json(j.status === 'done' ? { status: 'done', result: j.result } : j.status === 'error' ? { status: 'error', error: j.error } : { status: 'running' });
+});
+
 // ---------- con sesión: tokens, passkeys, backups (antes del CRUD genérico, que responde 404 a tipos que no conoce) ----------
 app.get('/api/tokens', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' ORDER BY id`); res.json(rows.map((r) => ({ id: r.id, name: r.data.name, hint: r.data.hint, lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
 app.post('/api/tokens', async (req, res, next) => {
@@ -733,7 +758,7 @@ Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":".
   await setSetting('aiMatch', res);
   return res;
 }
-app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMatch()); } catch (e) { next(e); } });
+app.post('/api/ai/match', async (req, res, next) => { try { if (req.body?.force) await tagContacts(true); res.json(await runMatch()); } catch (e) { next(e); } });
 
 // --- procesar texto dictado / compartido / foto ---
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
