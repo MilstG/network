@@ -8,11 +8,33 @@
 
   // ---------- texto ----------
   const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const STOP = new Set('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos poco otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere busca buscan necesita necesitan anda andan algun alguna algunos algunas nuevo nueva gente persona personas sabe saber cerca'.split(' '));
+  // Palabras que no sirven para cruzar gente (demasiado generales)
+  const STOP = new Set(('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos mucha muchas poco poca otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere quieren busca buscan buscando necesita necesitan anda andan algun alguna algunos algunas nuevo nueva nuevos nuevas gente persona personas sabe saber cerca ' +
+    'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho').split(' '));
+  // Raíz liviana en castellano: saca plurales y la vocal final (abogado/abogada/abogados → abogad) y se queda con 6 letras.
+  // Antes se cortaba a 5 letras y se mezclaban palabras distintas ("comercial" con "comer", "construcción" con "constante").
+  function stem(w) {
+    let s = w;
+    if (s.length > 6 && /(ciones|siones)$/.test(s)) s = s.slice(0, -2);
+    else if (s.length > 4 && /[^aeiou]es$/.test(s)) s = s.slice(0, -2);
+    else if (s.length > 4 && /s$/.test(s)) s = s.slice(0, -1);
+    if (s.length > 4 && /[aeo]$/.test(s)) s = s.slice(0, -1);
+    return s.length > 6 ? s.slice(0, 6) : s;
+  }
   function tokens(s) {
     const out = new Set();
-    norm(s).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; out.add(w.length > 5 ? w.slice(0, 5) : w.replace(/s$/, '')); });
+    norm(s).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length >= 4 && !STOP.has(t)) out.add(t); });
     return out;
+  }
+  // Palabras por frase, separando la principal (la primera: "LOCAL comercial", "SOCIO comercial") de las que la acompañan.
+  // Así "socio comercial" y "arquitectura comercial" no coinciden por el adjetivo.
+  function phraseTokens(text) {
+    const all = new Set(), head = new Set();
+    String(text || '').split(/[,;\n|/]+|\s+y\s+|\s+o\s+/i).forEach((ph) => {
+      let first = true;
+      norm(ph).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
+    });
+    return { all, head };
   }
   const overlap = (A, B) => { const r = []; A.forEach((t) => B.has(t) && r.push(t)); return r; };
 
@@ -272,5 +294,33 @@
     return out;
   }
 
-  return { candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // ---------- qué tan buena es una intro ----------
+  // Exigencia de las sugerencias: cuánto tiene que coincidir para proponer una intro.
+  const SUG_LEVELS = {
+    // biz: puntaje mínimo de "ofrece ↔ busca"; soft: de intereses/"le interesa", con al menos `minSoft` coincidencias distintas
+    estricta: { biz: 4.5, soft: 4.5, minSoft: 2, need: 1.6, ai: 7 },
+    normal: { biz: 2.4, soft: 3, minSoft: 2, need: 1.1, ai: 6 },
+    amplia: { biz: 1.2, soft: 0.8, minSoft: 1, need: 0.5, ai: 4 },
+  };
+  // Peso de una palabra según cuánta gente la tiene: rara = específica = vale más; la tiene media red = vale poco.
+  function tokenWeights(items) {
+    const df = new Map(); items.forEach((x) => new Set([...x.o, ...x.s, ...x.i]).forEach((t) => df.set(t, (df.get(t) || 0) + 1)));
+    const N = items.length;
+    return (t) => Math.min(2.5, Math.max(0.4, Math.log((N + 1) / ((df.get(t) || 0) + 0.5))));
+  }
+  // Coincidencias entre dos personas (ta, tb: {o, s, i} = ofrece, busca, le interesa) y si alcanzan para sugerir la intro.
+  // Lo que uno ofrece y el otro busca es lo que más pesa; "le interesa" o intereses en común piden al menos 2 coincidencias.
+  function matchPair(ta, tb, w, level = 'normal') {
+    const L = SUG_LEVELS[level] || SUG_LEVELS.normal;
+    // palabra principal en las dos frases: vale entero; en una sola: 0,6; solo como acompañante en ambas: 0,35
+    const isHead = (H, t) => (H ? H.has(t) : true);
+    const sum = (arr, H1, H2) => arr.reduce((acc, t) => acc + w(t) * (isHead(H1, t) && isHead(H2, t) ? 1 : isHead(H1, t) || isHead(H2, t) ? 0.6 : 0.35), 0);
+    const ab = overlap(ta.o, tb.s), ba = overlap(tb.o, ta.s), ai = overlap(ta.o, tb.i), bi = overlap(tb.o, ta.i), shared = overlap(ta.i, tb.i);
+    const biz = 3 * (sum(ab, ta.oh, tb.sh) + sum(ba, tb.oh, ta.sh)), help = sum(ai, ta.oh, tb.ih) + sum(bi, tb.oh, ta.ih), aff = 0.8 * sum(shared, ta.ih, tb.ih);
+    const distinct = new Set([...ab, ...ba, ...ai, ...bi, ...shared]).size;
+    const ok = biz >= L.biz || (help + aff >= L.soft && distinct >= L.minSoft);
+    return { ab, ba, ai, bi, shared, score: biz + help + aff, ok };
+  }
+
+  return { phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

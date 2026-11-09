@@ -333,7 +333,7 @@ app.get('/api/all', async (req, res, next) => {
     const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink() };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink() };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -388,6 +388,7 @@ app.put('/api/settings', async (req, res, next) => {
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
+    if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -572,7 +573,8 @@ async function runMatch() {
     `${ctx}
 
 Pensá como el mejor conector de Buenos Aires. Proponé:
-1) "intros": hasta 15 pares de contactos que NO se conocen y NO fueron presentados, que ganarían conociéndose. Tipos: "puntual" (uno resuelve un pedido o necesidad concreta del otro), "negocio" (oferta↔búsqueda, socios, clientes, proveedores, inversión), "afinidad" (se van a llevar bien: intereses, momento de vida, barrio, hobbies). Priorizá cruces entre grupos distintos y lazos débiles. Razón concreta, máx. 25 palabras.
+1) "intros": pares de contactos que NO se conocen y NO fueron presentados y que ganarían DE VERDAD conociéndose. Calidad antes que cantidad: si hay 3 buenas, devolvé 3; máximo 12. Cada una necesita una razón concreta y específica (qué ofrece uno que el otro busca, un pedido que resuelve, un proyecto en común). NO propongas por coincidencias genéricas: mismo rubro amplio, "tecnología", "negocios", "emprendedores", "les gusta viajar", o porque ambos invierten o ambos son de la misma ciudad. Tipos: "puntual" (uno resuelve un pedido o necesidad concreta del otro), "negocio" (oferta↔búsqueda, socios, clientes, proveedores, inversión), "afinidad" (intereses o momento de vida muy específicos en común, no genéricos). Priorizá cruces entre grupos distintos y lazos débiles. Razón concreta, máx. 25 palabras.
+   "score" honesto de 1 a 10: 9-10 = uno tiene exactamente lo que el otro busca hoy; 7-8 = complementariedad clara y concreta; 5-6 = podría servir; 4 o menos = no la incluyas.
 2) "ideas": hasta 5 ideas o proyectos que podrían nacer juntando a 2-4 personas de la red (y al usuario si encaja). Cada una con quiénes y qué rol cumple cada uno.
 3) "gaps": hasta 3 tipos de persona que le faltan a la red para lo que el usuario y sus contactos buscan.
 

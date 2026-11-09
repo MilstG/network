@@ -4,8 +4,10 @@ const K = require('../public/core.js');
 
 test('tokens: normaliza acentos, descarta palabras cortas y comunes', () => {
   const t = K.tokens('Busca un pediatra en Núñez para su hija');
-  assert.ok(t.has('pedia')); assert.ok(t.has('nunez')); assert.ok(!t.has('busca')); assert.ok(!t.has('para'));
-  assert.deepEqual(K.overlap(K.tokens('inversión inmobiliaria'), K.tokens('inversiones')), ['inver']);
+  assert.ok(t.has('pediat')); assert.ok(t.has('nunez')); assert.ok(!t.has('busca')); assert.ok(!t.has('para'));
+  assert.deepEqual(K.overlap(K.tokens('inversión inmobiliaria'), K.tokens('inversiones')), ['invers']);
+  assert.deepEqual(K.overlap(K.tokens('inversor'), K.tokens('inversiones')), ['invers']);
+  assert.deepEqual(K.overlap(K.tokens('abogada'), K.tokens('abogados')), ['abogad']);
 });
 
 test('methodsOf: compatible con contactos viejos (phone/email)', () => {
@@ -164,4 +166,38 @@ test('candidatePairs escala: 2.000 contactos sin comparar todos contra todos', (
   const t0 = Date.now(); const pairs = K.candidatePairs(items);
   assert.ok(pairs.length < 2000 * 1999 / 2 / 10);
   assert.ok(Date.now() - t0 < 2000);
+});
+
+test('tokens no mezcla palabras distintas que empiezan igual', () => {
+  const none = (a, b) => assert.deepEqual(K.overlap(K.tokens(a), K.tokens(b)), [], `${a} vs ${b}`);
+  none('local comercial', 'le gusta comer bien');
+  none('construcción', 'constante');
+  none('marketing digital', 'mercado');
+  none('busca socio para un proyecto de negocios', 'proyectos y negocios'); // palabras generales no cuentan
+});
+
+test('matchPair: lo que uno ofrece y el otro busca alcanza; una coincidencia floja sola no', () => {
+  const tk = (o = '', s = '', i = '') => ({ o: K.tokens(o), s: K.tokens(s), i: K.tokens(i) });
+  const people = [tk('local comercial en Núñez', 'socio gastronómico', 'vinos'), tk('cocina japonesa', 'local para restaurante', 'pádel'), tk('pediatría', '', 'pádel'), tk('', '', 'pádel vinos naturales'), tk('software', 'clientes', 'pádel'), tk('marketing', '', 'viajes')];
+  const w = K.tokenWeights(people);
+  assert.equal(K.matchPair(people[0], people[1], w).ok, true); // ofrece local ↔ busca local
+  assert.equal(K.matchPair(people[2], people[4], w).ok, false); // solo comparten pádel (lo tiene media red)
+  assert.equal(K.matchPair(people[0], people[3], w, 'normal').ok, false); // un solo interés en común
+  assert.equal(K.matchPair(people[0], people[3], w, 'amplia').ok, true); // en "amplia" sí
+  assert.equal(K.matchPair(people[5], people[1], w).ok, false); // nada que ver
+});
+
+test('tokenWeights: lo que tiene casi todos pesa poco, lo raro pesa más', () => {
+  const tk = (i) => ({ o: new Set(), s: new Set(), i: K.tokens(i) });
+  const w = K.tokenWeights([tk('pádel'), tk('pádel'), tk('pádel'), tk('pádel ajedrez'), tk('pádel')]);
+  assert.ok(w('ajedr') > w('padel'));
+});
+
+test('matchPair: coincidir en un adjetivo ("comercial") no alcanza; en la palabra principal sí', () => {
+  const tk = (o = '', s = '', i = '') => { const O = K.phraseTokens(o), S2 = K.phraseTokens(s), I = K.phraseTokens(i); return { o: O.all, oh: O.head, s: S2.all, sh: S2.head, i: I.all, ih: I.head }; };
+  const red = [tk('arquitectura comercial'), tk('desarrollo de software', 'socio comercial'), tk('locales comerciales'), tk('cocina', 'local comercial'), tk('seguros'), tk('marketing')];
+  const w = K.tokenWeights(red);
+  assert.equal(K.matchPair(red[0], red[1], w).ok, false); // socio comercial ↔ arquitectura comercial
+  assert.equal(K.matchPair(red[2], red[3], w).ok, true); // locales comerciales ↔ busca local comercial
+  assert.deepEqual([...K.phraseTokens('pastelería y eventos, local comercial').head], ['pastel', 'event', 'local']);
 });
