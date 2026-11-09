@@ -11,7 +11,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Grafo:** fuerzas agrupadas por rubro, arrastre, zoom con dos dedos.
 - **Colorear por** rubro, temperatura o cercanía, y filtros: núcleo, puentes, se enfrían.
 - **Evolución:** ▶ reproduce cómo creció la red mes a mes; los nuevos aparecen con un pulso. Pantalla completa para el mapa.
-- **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar.
+- **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar. Quién cuenta como puente (gente de 2, 3 o 4+ grupos) se elige en Resumen → Mapa.
 - **Bandeja y resumen:** un aviso de encuentros pendientes de registrar y el resumen semanal.
 
 **Dinámicas**
