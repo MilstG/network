@@ -163,7 +163,7 @@ function adjacency() {
   S.data.relations.forEach((r) => { if (adj.has(r.a) && adj.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
   return (_adj = adj);
 }
-function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; }
+function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 const introExists = (a, b) => S.data.intros.some((i) => pairKey(i.a, i.b) === pairKey(a, b));
 
@@ -341,11 +341,20 @@ function gaps() {
   L.forEach(([a, ma], i) => L.slice(i + 1).forEach(([b, mb]) => { if (!cl.get([a, b].sort().join('|'))) out.push({ a, b, n: ma.length + mb.length }); }));
   return out.sort((x, y) => y.n - x.n);
 }
+// Puente: conoce gente de al menos N grupos distintos (N se elige en Resumen → Mapa; por defecto 2)
+const bridgeMin = () => Math.min(5, Math.max(2, +S.data.settings?.bridgeMin || 2));
+let _gt = null;
+function groupsTouched(id) {
+  if (!_gt) _gt = new Map();
+  if (!_gt.has(id)) { const g = new Set(); (adjacency().get(id) || new Set()).forEach((n) => { const x = C(n); if (x) g.add(groupOf(x)); }); _gt.set(id, g.size); }
+  return _gt.get(id);
+}
+const isBridge = (c, min = bridgeMin()) => groupsTouched(c.id) >= min;
 // Lente: qué contactos se muestran en anillos y grafo
 function lensContacts(cs) {
   const l = S.lens || 'todo';
   if (l === 'nucleo') return cs.filter((c) => (c.closeness || 2) >= 3);
-  if (l === 'puentes') return cs.filter((c) => bridgeScore(c.id) > 0).sort((a, b) => bridgeScore(b.id) - bridgeScore(a.id)).slice(0, 15);
+  if (l === 'puentes') return cs.filter((c) => isBridge(c)).sort((a, b) => groupsTouched(b.id) - groupsTouched(a.id) || bridgeScore(b.id) - bridgeScore(a.id)).slice(0, 40);
   if (l === 'frios') return cs.filter((c) => (temperature(c) ?? 0) >= 0.8 && (c.closeness || 2) >= 2);
   return cs;
 }
@@ -361,10 +370,10 @@ function statsRow() {
   const cs = S.data.contacts; const nw = cs.filter(isNew).length;
   const withT = cs.filter((c) => temperature(c) != null); const warm = withT.filter((c) => ['warm', 'ok'].includes(tempClass(c))).length;
   const cooling = cs.filter((c) => (temperature(c) ?? 0) >= 1 && (c.closeness || 0) >= 2).length;
-  const bridges = cs.filter((c) => { const g = new Set(); (adjacency().get(c.id) || new Set()).forEach((n) => { const x = C(n); if (x) g.add(groupOf(x)); }); return g.size >= 2; }).length;
+  const bridges = cs.filter((c) => isBridge(c)).length;
   const todo = suggestions().length + S.data.requests.filter((r) => r.status !== 'resuelto').length;
   const st = (act, big, label, sub, col = '') => `<button class="card stat clickable" ${act}><div class="big"${col ? ` style="color:${col}"` : ''}>${big}</div><div class="tiny muted">${label}</div>${sub ? `<div class="tiny" style="color:var(--tx2)">${sub}</div>` : ''}</button>`;
-  return `<div class="statrow">${st('data-go="buscar"', cs.length, 'Contactos', nw ? `+${nw} en 30 días` : '')}${st('data-act="colorby" data-v="temp"', withT.length ? Math.round((100 * warm) / withT.length) + '%' : '—', 'Relaciones al día', cooling ? `${cooling} se enfrían` : '', 'var(--green)')}${st('data-act="lens" data-v="puentes"', bridges, 'Puentes', 'unen grupos', 'var(--violet)')}${st('data-go="conectar"', todo, 'Para conectar', '', 'var(--amber)')}</div>`;
+  return `<div class="statrow">${st('data-go="buscar"', cs.length, 'Contactos', nw ? `+${nw} en 30 días` : '')}${st('data-act="colorby" data-v="temp"', withT.length ? Math.round((100 * warm) / withT.length) + '%' : '—', 'Relaciones al día', cooling ? `${cooling} se enfrían` : '', 'var(--green)')}${st('data-act="lens" data-v="puentes"', bridges, 'Puentes', `unen ${bridgeMin()}+ grupos`, 'var(--violet)')}${st('data-go="conectar"', todo, 'Para conectar', '', 'var(--amber)')}</div>`;
 }
 
 function vRed() {
@@ -469,7 +478,7 @@ function nodeSvg(c, x, y, op = 1, opts = {}) {
   let s = `<g class="clickable" data-nid="${c.id}" opacity="${op}"${opts.go ? ` data-go="${opts.go}"` : ''}><title>${esc(c.name)} · ${TEMP[t]}</title><g${pop}>`;
   if (cold && by !== 'cercania') s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${by === 'temp' ? TC.frost : fill}" fill-opacity=".22" stroke="${TC.frost}" stroke-width="1.5" stroke-dasharray="2 2"/>`;
   else { s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`; if (by === 'rubro' && rb[1]) s += `<path d="M${x} ${y - r} A${r} ${r} 0 0 1 ${x} ${y + r} Z" fill="${rubroColor(rb[1].name)}"/>`; }
-  if (bridgeScore(c.id) >= 0.35) s += `<circle cx="${x}" cy="${y}" r="${r + 3.5}" fill="none" stroke="${TC.tx}" stroke-opacity=".35"/>`;
+  if (isBridge(c)) s += `<circle cx="${x}" cy="${y}" r="${r + 3.5}" fill="none" stroke="${TC.tx}" stroke-opacity=".35"/>`;
   if (opts.tag) s += `<circle cx="${x}" cy="${y}" r="${r + 4}" fill="none" stroke="${TC.amber}" stroke-width="2"/>`;
   if (r >= 9) s += `<text x="${x}" y="${y + 3.2}" font-size="${r >= 12 ? 8.5 : 7.5}" font-weight="600" text-anchor="middle" fill="${cold && by !== 'cercania' ? TC.frost : '#0F1115'}" pointer-events="none">${esc(initials(c.name))}</text>`;
   s += '</g>';
@@ -1180,6 +1189,8 @@ function vResumen() {
   if (S.ai) b += `<div class="section">Inteligencia</div><div class="card col"><label for="s-about" style="margin-top:0">Sobre vos (Claude lo usa para pensar conexiones e ideas)</label><textarea id="s-about" placeholder="A qué te dedicás, qué proyectos tenés, qué tipo de gente querés conocer…">${esc(st.about || '')}</textarea><button class="btn" data-act="saveabout">Guardar</button><button class="btn primary" data-act="aianalyze">${I.spark} Analizar toda la red</button><div class="tiny muted">Normaliza qué ofrece, qué busca y qué le interesa a cada uno, y propone intros, ideas y huecos. Se actualiza solo cada semana.</div></div>`;
   const dupes = dupPairs().length;
   b += `<div class="section">Tus datos</div><div class="card col"><button class="btn" data-go="importar">Importar contactos (vCard, CSV${'contacts' in navigator ? ', agenda' : ''})</button><button class="btn" data-go="duplicados">Revisar duplicados${dupes ? ` · ${dupes}` : ''}</button><a class="btn" href="/api/export" download>Descargar backup (JSON)</a><div class="tiny muted">El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.</div></div>`;
+  { const opts = [2, 3, 4].map((n) => [n, S.data.contacts.filter((c) => isBridge(c, n)).length]);
+    b += `<div class="section">Mapa</div><div class="card col"><div class="small">Quién cuenta como <b>puente</b>: alguien que conoce gente de…</div><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="Mínimo de grupos para ser puente">${opts.map(([n, k]) => `<button style="height:auto;padding:7px 4px;line-height:1.3" class="${bridgeMin() === n ? 'on' : ''}" data-act="bridgemin" data-v="${n}" aria-pressed="${bridgeMin() === n}">${n}+ grupos<br><span style="font-weight:400">${k} persona${k === 1 ? '' : 's'}</span></button>`).join('')}</div><div class="tiny muted">Cambia el número de "Puentes", el filtro Puentes y el anillo que marca a los puentes en el mapa.</div></div>`; }
   b += `<div class="section">Apariencia</div><div class="segtoggle" style="grid-template-columns:1fr 1fr 1fr">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button class="${theme() === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>`;
   b += installCard();
   b += `<div class="section">Cuenta</div><button class="btn full" data-act="logout">Cerrar sesión</button>`;
@@ -1454,6 +1465,7 @@ document.addEventListener('click', async (e) => {
         if (!confirm(`¿Unir ${x.name} dentro de ${k.name}? ${x.name} se borra y todo su historial pasa a ${k.name}.`)) return;
         await api('POST', '/api/contacts/merge', { keep: +d.keep, drop: +d.drop }); await reload(); toast('Contactos unidos'); render(); break;
       }
+      case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
     }

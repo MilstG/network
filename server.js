@@ -149,7 +149,7 @@ app.get('/api/all', async (req, res, next) => {
     const out = {}; KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [] };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2 };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -201,6 +201,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
+    if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
