@@ -70,6 +70,7 @@ function mergeContactData(keep, drop) {
     canHelp: txt(keep.canHelp, drop.canHelp), seeks: txt(keep.seeks, drop.seeks), interests: txt(keep.interests, drop.interests),
     notes: [...new Set(notes)].join('\n'),
     birthday: keep.birthday || drop.birthday || '',
+    ...(keep.city || keep.country ? { city: keep.city || '', country: keep.country || '' } : { city: drop.city || '', country: drop.country || '' }), // el lugar va junto: ciudad y país del mismo
     cadence: keep.cadence || drop.cadence || null,
     introducedBy: keep.introducedBy || drop.introducedBy || null,
   };
