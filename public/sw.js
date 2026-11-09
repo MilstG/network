@@ -1,4 +1,4 @@
-const CACHE='red-v3';const SHELL=['/','/app.js','/styles.css','/manifest.json','/icon.svg'];
+const CACHE='red-v4';const SHELL=['/','/app.js','/styles.css','/manifest.json','/icon.svg'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL)));self.skipWaiting();});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))));self.clients.claim();});
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.pathname.startsWith('/api/')||u.origin!==location.origin)return;
