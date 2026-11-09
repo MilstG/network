@@ -6,7 +6,7 @@
 const S = {
   data: { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], aiMatch: null, digest: null, settings: {} },
   ai: false,
-  mapFilter: null, mapMode: 'anillos', timeIdx: null,
+  mapFilter: null, mapMode: null, timeIdx: null,
   connFilter: 'todas',
   askAnswer: null, parsed: null, voiceText: '', prefill: null,
   solve: {}, table: null, tableAi: null, reach: null,
@@ -163,7 +163,7 @@ function adjacency() {
   S.data.relations.forEach((r) => { if (adj.has(r.a) && adj.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
   return (_adj = adj);
 }
-function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; }
+function invalidate() { _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 const introExists = (a, b) => S.data.intros.some((i) => pairKey(i.a, i.b) === pairKey(a, b));
 
@@ -247,6 +247,9 @@ const I = {
   x: sv('<path d="M6 6l12 12M18 6L6 18"/>', 16),
   search: sv('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', 20),
   bell: sv('<path d="M6 8a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 004 0"/>', 20),
+  expand: sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 18),
+  play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>',
+  pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
   copy: sv('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 012-2h10"/>', 16),
   spark: sv('<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/>', 16),
 };
@@ -270,13 +273,13 @@ const header = (title, right = '') => `<div class="row" style="justify-content:s
 function render() {
   const [p, id] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
-  const views = { red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes };
+  const views = { red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id) };
   // re-render de la misma pantalla (ej: cambiar cercanía, marcar intro): no saltar arriba
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
   S.dirty = false; refreshTC();
   $app.innerHTML = (views[p] || vRed)();
   window.scrollTo(0, same ? y : 0);
-  if (p === 'red' || !views[p]) afterRed();
+  if (p === 'red' || !views[p]) afterRed(); else stopPlay();
 }
 
 // ---------------- RED ----------------
@@ -294,9 +297,78 @@ function visibleRelations(vis) {
   return S.data.relations.filter((r) => ids.has(r.a) && ids.has(r.b));
 }
 
-function vRed() {
-  const cs = S.data.contacts; const rs = rubroStats(); const sugs = suggestions();
+// Colores del tema para los SVG (los atributos SVG no leen variables CSS)
+const TC = {};
+function refreshTC() { const cs = getComputedStyle(document.documentElement); ['bg', 'tx', 'tx2', 'mut', 'dim', 'line', 'card', 'line2', 'amber', 'green', 'frost', 't-ok', 't-look', 'map-edge', 'map-edge-me', 'map-edge-lit', 'on-tx'].forEach((k) => (TC[k] = cs.getPropertyValue('--' + k).trim())); }
+const inFilter = (c) => !S.mapFilter || rubrosOf(c).some((r) => r.name.trim() === S.mapFilter);
+// ---------------- mapa: modos, grupos y estadísticas ----------------
+// Hasta BIG contactos se ven todos en anillos; más que eso, el mapa arranca por grupos (no se dibuja a cada persona).
+const BIG = 40;
+const mapMode = () => S.mapMode || (S.data.contacts.length > BIG ? 'grupos' : 'anillos');
+const colorBy = () => S.colorBy || 'rubro';
+const LENSES = [['todo', 'Todos'], ['nucleo', 'Núcleo'], ['puentes', 'Puentes'], ['frios', 'Se enfrían']];
+// Temperatura en 4 niveles (y "sin registro")
+const tempClass = (c) => { const t = temperature(c); return t == null ? 'none' : t < 0.5 ? 'warm' : t < 0.8 ? 'ok' : t < 1.5 ? 'look' : 'cold'; };
+const TEMP = { warm: 'Cálida', ok: 'Bien', look: 'Mirar', cold: 'Fría', none: 'Sin registro' };
+const CLOSE_RAMP = ['#5B6B7A', '#4A8C96', '#4FB3BF', '#F2C27A', '#F2A541'];
+const isNew = (c) => daysSince(metAt(c)) <= 30;
+// Puentes: cuánto conecta cada persona (betweenness normalizado 0..1)
+function bridgeScore(id) { const bc = betweenness(); let max = 0; bc.forEach((v) => { if (v > max) max = v; }); return max ? (bc.get(+id) || 0) / max : 0; }
+const nodeR = (c) => 5.5 + 7.5 * Math.sqrt(bridgeScore(c.id)) + Math.max(0, (c.closeness || 2) - 3) * 0.6;
+// Grupos: rubro principal; los 11 más grandes tienen grupo propio y el resto va a "Otros"
+let _grp = null;
+function groups() {
+  if (_grp) return _grp;
+  const by = new Map(); S.data.contacts.forEach((c) => { const k = rubrosOf(c)[0]?.name?.trim() || 'Sin rubro'; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+  let list = [...by.entries()].sort((a, b) => b[1].length - a[1].length);
+  if (list.length > 12) { const rest = list.slice(11).flatMap(([, m]) => m); list = [...list.slice(0, 11), ['Otros', rest]]; }
+  const of = new Map(); list.forEach(([k, m]) => m.forEach((c) => of.set(c.id, k)));
+  return (_grp = { list, of, members: new Map(list) });
+}
+const groupOf = (c) => groups().of.get(c.id);
+// Texto en color de rubro: en tema claro los pasteles no se leen, va gris oscuro
+const labelCol = (col) => (/^#[ef]/i.test(TC.bg) ? TC.tx2 : col);
+const groupColor = (k) => (k === 'Otros' ? TC.mut : k === 'Sin rubro' ? TC['map-edge'] : rubroColor(k));
+// Vínculos que cruzan entre grupos: Map 'a|b' → cantidad
+function crossLinks() {
+  const m = new Map();
+  S.data.relations.forEach((r) => { const a = C(r.a), b = C(r.b); if (!a || !b) return; const ga = groupOf(a), gb = groupOf(b); if (!ga || !gb || ga === gb) return; const k = [ga, gb].sort().join('|'); m.set(k, (m.get(k) || 0) + 1); });
+  return m;
+}
+// Grupos grandes que no se tocan: oportunidad de intros
+function gaps() {
+  const cl = crossLinks(); const L = groups().list.filter(([k, m]) => m.length >= 3 && k !== 'Otros' && k !== 'Sin rubro'); const out = [];
+  L.forEach(([a, ma], i) => L.slice(i + 1).forEach(([b, mb]) => { if (!cl.get([a, b].sort().join('|'))) out.push({ a, b, n: ma.length + mb.length }); }));
+  return out.sort((x, y) => y.n - x.n);
+}
+// Lente: qué contactos se muestran en anillos y grafo
+function lensContacts(cs) {
+  const l = S.lens || 'todo';
+  if (l === 'nucleo') return cs.filter((c) => (c.closeness || 2) >= 3);
+  if (l === 'puentes') return cs.filter((c) => bridgeScore(c.id) > 0).sort((a, b) => bridgeScore(b.id) - bridgeScore(a.id)).slice(0, 15);
+  if (l === 'frios') return cs.filter((c) => (temperature(c) ?? 0) >= 0.8 && (c.closeness || 2) >= 2);
+  return cs;
+}
+// Color de cada nodo según "Colorear por"
+function nodeFill(c) {
+  const by = colorBy();
+  if (by === 'temp') { const t = tempClass(c); return t === 'warm' ? TC.amber : t === 'ok' ? TC['t-ok'] : t === 'look' ? TC['t-look'] : t === 'cold' ? TC.frost : TC['map-edge']; }
+  if (by === 'cercania') return CLOSE_RAMP[(c.closeness || 2) - 1];
+  return colorOf(c);
+}
+
+function statsRow() {
+  const cs = S.data.contacts; const nw = cs.filter(isNew).length;
+  const withT = cs.filter((c) => temperature(c) != null); const warm = withT.filter((c) => ['warm', 'ok'].includes(tempClass(c))).length;
   const cooling = cs.filter((c) => (temperature(c) ?? 0) >= 1 && (c.closeness || 0) >= 2).length;
+  const bridges = cs.filter((c) => { const g = new Set(); (adjacency().get(c.id) || new Set()).forEach((n) => { const x = C(n); if (x) g.add(groupOf(x)); }); return g.size >= 2; }).length;
+  const todo = suggestions().length + S.data.requests.filter((r) => r.status !== 'resuelto').length;
+  const st = (act, big, label, sub, col = '') => `<button class="card stat clickable" ${act}><div class="big"${col ? ` style="color:${col}"` : ''}>${big}</div><div class="tiny muted">${label}</div>${sub ? `<div class="tiny" style="color:var(--tx2)">${sub}</div>` : ''}</button>`;
+  return `<div class="statrow">${st('data-go="buscar"', cs.length, 'Contactos', nw ? `+${nw} en 30 días` : '')}${st('data-act="colorby" data-v="temp"', withT.length ? Math.round((100 * warm) / withT.length) + '%' : '—', 'Relaciones al día', cooling ? `${cooling} se enfrían` : '', 'var(--green)')}${st('data-act="lens" data-v="puentes"', bridges, 'Puentes', 'unen grupos', 'var(--violet)')}${st('data-go="conectar"', todo, 'Para conectar', '', 'var(--amber)')}</div>`;
+}
+
+function vRed() {
+  const cs = S.data.contacts;
   const inbox = S.data.inboxs.length;
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end">
       <div><div class="eyebrow">Tu red</div><h1>${cs.length} contacto${cs.length === 1 ? '' : 's'}</h1></div>
@@ -312,17 +384,39 @@ function vRed() {
     <button class="card step clickable" data-act="s-encuentro"><span class="n">2</span><span><span class="b">Contá tu último encuentro</span><br><span class="small muted">${S.ai ? 'Dictalo o pegá un chat: Claude saca contactos, pedidos y favores.' : 'Con quién estuviste y de qué hablaron.'}</span></span></button>
     <button class="card step clickable" data-go="resumen"><span class="n">3</span><span><span class="b">Conectá el calendario y las notificaciones</span><br><span class="small muted">Después de cada reunión te pregunto cómo fue.</span></span></button></div>`, 'red');
   if (S.ideaFocus) b += focusCard();
-  b += `<div class="row" style="justify-content:space-between;margin-top:8px"><div class="segtoggle"><button class="${S.mapMode === 'anillos' ? 'on' : ''}" data-act="mapmode" data-v="anillos">Anillos</button><button class="${S.mapMode === 'grafo' ? 'on' : ''}" data-act="mapmode" data-v="grafo">Grafo</button></div></div>`;
-  b += `<div class="chips"><button class="chip ${!S.mapFilter ? 'on' : ''}" data-act="mapf" data-v="">Todos</button>${rs.map(([n]) => `<button class="chip ${S.mapFilter === n ? 'on' : ''}" data-act="mapf" data-v="${esc(n)}"><span class="dot" style="background:${rubroColor(n)}"></span>${esc(n)}</button>`).join('')}</div>`;
-  b += `<div id="mapbox">${mapInner()}</div>`;
+  const mode = mapMode(); const lens = S.lens || 'todo';
+  b += `<div class="row" style="justify-content:space-between;margin-top:8px;gap:8px;flex-wrap:wrap"><div class="segtoggle" style="grid-template-columns:repeat(3,1fr)">${[['anillos', 'Anillos'], ['grupos', 'Grupos'], ['grafo', 'Grafo']].map(([k, l]) => `<button class="${mode === k ? 'on' : ''}" data-act="mapmode" data-v="${k}"${mode === k ? ' aria-pressed="true"' : ''}>${l}</button>`).join('')}</div>
+    <label class="row tiny muted" style="margin:0;gap:6px">Colorear por<select id="colorby" style="width:auto;padding:5px 8px;font-size:13px">${[['rubro', 'Rubro'], ['temp', 'Temperatura'], ['cercania', 'Cercanía']].map(([k, l]) => `<option value="${k}" ${colorBy() === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
+  b += `<div class="chips">${LENSES.map(([k, l]) => `<button class="chip ${lens === k && !S.mapFilter ? 'on' : ''}" data-act="lens" data-v="${k}">${l}</button>`).join('')}${mode !== 'grupos' || lens !== 'todo' ? groups().list.filter(([k]) => k !== 'Otros' && k !== 'Sin rubro').map(([n]) => `<button class="chip ${S.mapFilter === n ? 'on' : ''}" data-act="mapf" data-v="${esc(n)}"><span class="dot" style="background:${rubroColor(n)}"></span>${esc(n)}</button>`).join('') : ''}</div>`;
+  b += `<div id="mapwrap" class="mapwrap"><button class="icon-btn mapfs-btn" data-act="mapfs" aria-label="Pantalla completa">${I.expand}</button><div id="mapbox">${mapInner()}</div></div>`;
+  b += mapLegend();
+  if (mode === 'grupos' && lens === 'todo' && !S.ideaFocus) b += groupInsights();
+  if (colorBy() === 'temp') { const cold = cs.filter((c) => (temperature(c) ?? 0) >= 1 && (c.closeness || 0) >= 3); if (cold.length) b += `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-act="gofrios"><span class="dot" style="background:var(--frost)"></span><span class="grow small"><b>${cold.length} persona${cold.length > 1 ? 's' : ''} importante${cold.length > 1 ? 's' : ''} se enfría${cold.length > 1 ? 'n' : ''}.</b> <span class="muted">${esc(cold.slice(0, 3).map((c) => firstName(c.name)).join(', '))}</span></span><span class="small" style="color:var(--frost)">Escribirles →</span></button>`; }
   const ms = months();
-  if (ms.length > 1) b += `<div class="card" style="padding:10px 12px"><div class="row" style="justify-content:space-between"><span class="tiny muted">Evolución</span><span class="tiny b" id="timelbl">${timeLabel()}</span></div><input type="range" id="timer" min="0" max="${ms.length - 1}" value="${S.timeIdx ?? ms.length - 1}" style="padding:0;border:none;background:none" aria-label="Ver la red en el tiempo"></div>`;
-  b += `<div class="legend"><span><span class="dot" style="background:var(--mut)"></span>Activo</span><span><span class="dot" style="border:2px dashed var(--mut);width:10px;height:10px;border-radius:5px"></span>Fría</span><span><span class="dot" style="background:linear-gradient(90deg,var(--teal) 50%,var(--amber) 50%)"></span>Multi-rubro</span><span><span style="width:16px;border-top:2px dashed var(--amber)"></span>Para conectar</span></div>`;
-  b += `<div class="grid3">
-    <div class="card"><div class="big">${S.data.relations.length}</div><div class="tiny muted">Vínculos mapeados</div></div>
-    <button class="card clickable" style="text-align:left;color:inherit" data-go="dinamicas"><div class="big" style="color:var(--red)">${cooling}</div><div class="tiny muted">Enfriándose</div></button>
-    <button class="card clickable" style="text-align:left;color:inherit" data-go="conectar"><div class="big" style="color:var(--amber)">${sugs.length + S.data.requests.filter((r) => r.status !== 'resuelto').length}</div><div class="tiny muted">Para conectar</div></button></div>`;
+  if (ms.length > 1) {
+    const cum = K.cumulative(cs.map(metAt), ms); const max = Math.max(1, ...cum); const W = 320, H = 36;
+    const pts = cum.map((v, i) => `${Math.round((W * i) / Math.max(1, cum.length - 1))} ${Math.round(H - 2 - ((H - 6) * v) / max)}`);
+    b += `<div class="card" style="padding:10px 12px"><div class="row" style="gap:10px"><button class="icon-btn" style="width:36px;height:36px;background:var(--tx);color:var(--on-tx);border:none" data-act="timeplay" aria-label="${S.playing ? 'Pausar' : 'Reproducir la evolución de tu red'}">${S.playing ? I.pause : I.play}</button><div class="grow"><div class="row" style="justify-content:space-between"><span class="tiny muted">Evolución · mes a mes</span><span class="tiny b" id="timelbl">${timeLabel()}</span></div>
+      <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none" aria-hidden="true" style="display:block;margin-top:4px"><path d="M${pts.join(' L')} L${W} ${H} L0 ${H} Z" fill="var(--teal)" fill-opacity=".15"/><path d="M${pts.join(' L')}" fill="none" stroke="var(--teal)" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>
+      <input type="range" id="timer" min="0" max="${ms.length - 1}" value="${S.timeIdx ?? ms.length - 1}" style="padding:0;border:none;background:none;margin-top:2px" aria-label="Ver la red en el tiempo"></div></div></div>`;
+  }
+  b += statsRow();
   return shell(b, 'red');
+}
+function mapLegend() {
+  const mode = mapMode(), by = colorBy(), cs = S.data.contacts;
+  if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return `<div class="legend"><span><span style="width:16px;border-top:2.5px solid var(--frost)"></span>se enfrían</span><span><span style="width:16px;border-top:2.5px solid var(--amber)"></span>relación cálida</span><span><span style="width:16px;border-top:4px solid var(--map-edge)"></span>grosor = vínculos entre grupos</span><span>tocá un grupo para abrirlo</span></div>`;
+  if (by === 'temp') { const n = (k) => cs.filter((c) => tempClass(c) === k).length; return `<div class="legend"><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>Cálida ${n('warm')}</span><span><span class="dot" style="background:var(--t-ok)"></span>Bien ${n('ok')}</span><span><span class="dot" style="background:var(--t-look)"></span>Mirar ${n('look')}</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>Fría ${n('cold')}</span><span><span class="dot" style="background:var(--map-edge)"></span>Sin registro ${n('none')}</span></div>`; }
+  if (by === 'cercania') return `<div class="legend">${CLOSE.map((l, i) => `<span><span class="dot" style="background:${CLOSE_RAMP[i]}"></span>${l}</span>`).join('')}</div>`;
+  return `<div class="legend"><span><span class="dot" style="background:var(--mut);width:12px;height:12px;border-radius:6px"></span>más grande = une más grupos</span><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>cálida</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>se enfría</span><span><span style="width:16px;border-top:2px dashed var(--amber)"></span>intro sugerida · tocá +</span></div>`;
+}
+function groupInsights() {
+  const L = groups().list; const tot = S.data.contacts.length; let h = '';
+  const g = gaps()[0];
+  if (g) h += `<div class="card row" style="align-items:flex-start"><span class="dot" style="background:var(--amber);margin-top:6px"></span><div class="grow"><div class="b small">${esc(g.a)} y ${esc(g.b)} no se tocan</div><div class="small" style="color:var(--tx2);line-height:1.4">${g.n} personas y ningún vínculo entre ellas: sos el único nexo. Ahí hay intros con valor.</div></div></div>`;
+  const big = L[0];
+  if (big && tot >= 10) { const pct = Math.round((100 * big[1].length) / tot); h += `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-go="grupo/${encodeURIComponent(big[0])}"><span class="dot" style="background:${groupColor(big[0])}"></span><span class="grow small"><b>${esc(big[0])}</b> es el ${pct}% de tu red${pct >= 35 ? ': está muy concentrada' : ''}. ${L.length} grupos en total.</span><span class="muted">→</span></button>`; }
+  return h;
 }
 function focusCard() {
   const f = S.ideaFocus;
@@ -335,45 +429,63 @@ function focusCard() {
   return `<div class="card col focus"><div class="row" style="justify-content:space-between;align-items:flex-start"><div><div class="tiny" style="color:var(--amber)">Idea en el mapa</div><div class="b">${esc(f.title)}</div></div><button class="icon-btn" style="width:36px;height:36px" data-act="ideaclose" aria-label="Cerrar idea">${I.x}</button></div>${rows}<div class="tiny muted">En el mapa: resaltados los que suman a la idea, con la cadena de intros más cálida desde vos.</div></div>`;
 }
 function timeLabel() { const cut = timeCut(); const n = visibleContacts().length; if (!cut) return `Hoy · ${n}`; const [y, m] = cut.split('-'); return `${MES[+m - 1]} ${y} · ${n} contactos`; }
-function mapInner() { return S.mapMode === 'grafo' ? `<div id="gwrap"><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo interactivo de tu red"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Arrastrá, hacé zoom con dos dedos y tocá un nodo.</div><div id="gcard"></div></div>` : ringSvg(); }
+function mapInner() {
+  const mode = mapMode();
+  if (mode === 'grafo') return `<div id="gwrap"><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo interactivo de tu red, agrupado por rubro"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Arrastrá, hacé zoom con dos dedos y tocá un nodo.</div><div id="gcard"></div></div>`;
+  if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return groupsSvg();
+  return ringSvg();
+}
+function refreshMap() { const box = document.getElementById('mapbox'); if (!box) return; box.innerHTML = mapInner(); if (mapMode() === 'grafo') initGraph(); const l = document.getElementById('timelbl'); if (l) l.textContent = timeLabel(); }
 function afterRed() {
-  if (S.mapMode === 'grafo' && document.getElementById('gsvg')) initGraph();
+  if (mapMode() === 'grafo' && document.getElementById('gsvg')) initGraph();
   const t = document.getElementById('timer');
-  if (t) t.addEventListener('input', () => { S.timeIdx = +t.value; _sugs = null; document.getElementById('timelbl').textContent = timeLabel(); document.getElementById('mapbox').innerHTML = mapInner(); if (S.mapMode === 'grafo') initGraph(); });
+  if (t) t.addEventListener('input', () => { stopPlay(); S.timeIdx = +t.value; _sugs = null; refreshMap(); });
+  const sel = document.getElementById('colorby');
+  if (sel) sel.addEventListener('change', () => { S.colorBy = sel.value; render(); });
+  S.mapAnimated = true;
+}
+// ▶ evolución: recorre los meses y los nuevos de cada mes aparecen con un pulso
+function stopPlay() { clearInterval(S.playTimer); S.playTimer = null; if (S.playing) { S.playing = false; const b = document.querySelector('[data-act=timeplay]'); if (b) { b.innerHTML = I.play; b.setAttribute('aria-label', 'Reproducir la evolución de tu red'); } } }
+function togglePlay() {
+  if (S.playing) { stopPlay(); return; }
+  const ms = months(); if (ms.length < 2) return;
+  S.playing = true; S.timeIdx = 0; S.mapAnimated = true;
+  const b = document.querySelector('[data-act=timeplay]'); if (b) { b.innerHTML = I.pause; b.setAttribute('aria-label', 'Pausar'); }
+  const step = () => {
+    const t = document.getElementById('timer'); if (!t) { stopPlay(); return; }
+    t.value = S.timeIdx; _sugs = null; refreshMap();
+    if (S.timeIdx >= ms.length - 1) { S.timeIdx = null; stopPlay(); refreshMap(); return; }
+    S.timeIdx++;
+  };
+  step(); S.playTimer = setInterval(step, Math.max(180, Math.min(600, 6000 / ms.length)));
 }
 
-function ringPositions(cs) {
-  const cx = 180, cy = 180, R = { 5: 42, 4: 78, 3: 112, 2: 142, 1: 168 };
-  const groups = new Map();
-  cs.forEach((c) => { const k = rubrosOf(c)[0]?.name?.trim() || 'Sin rubro'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
-  const keys = [...groups.keys()].sort((a, b) => groups.get(b).length - groups.get(a).length);
-  const pos = new Map(); let ang = -Math.PI / 2;
-  keys.forEach((k) => {
-    const g = groups.get(k).sort((a, b) => (b.closeness || 1) - (a.closeness || 1));
-    const span = (2 * Math.PI * g.length) / cs.length;
-    g.forEach((c, i) => { const a = ang + span * (i + 0.5) / g.length; const r = (R[c.closeness || 2] || 142) + (g.length > 3 ? (i % 2 ? 9 : -9) : 0); pos.set(c.id, [cx + r * Math.cos(a), cy + r * Math.sin(a)]); });
-    ang += span;
-  });
-  return pos;
-}
-// Colores del tema para los SVG (los atributos SVG no leen variables CSS)
-const TC = {};
-function refreshTC() { const cs = getComputedStyle(document.documentElement); ['bg', 'tx', 'mut', 'line', 'card', 'line2', 'amber', 'map-edge', 'map-edge-me', 'map-edge-lit', 'on-tx'].forEach((k) => (TC[k] = cs.getPropertyValue('--' + k).trim())); }
-const inFilter = (c) => !S.mapFilter || rubrosOf(c).some((r) => r.name.trim() === S.mapFilter);
-// Con muchos contactos, solo se rotulan los cercanos (o los resaltados) para que no se pisen los nombres
-const showLabel = (c, n, extra) => extra || n <= 24 || (c.closeness || 2) >= 3;
-function nodeSvg(c, x, y, op = 1, label = true, tag = '') {
-  const r = 6 + (c.closeness || 2) * 1.8; const rb = rubrosOf(c); const col = colorOf(c);
-  const t = temperature(c); const cold = t != null && t >= 1.5;
-  let s = `<g class="clickable" data-nid="${c.id}" opacity="${op}"><title>${esc(c.name)}</title>`;
-  if (cold) s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${TC.bg}" stroke="${col}" stroke-width="2" stroke-dasharray="3 2"/>`;
-  else { s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${col}"/>`; if (rb[1]) s += `<path d="M${x} ${y - r} A${r} ${r} 0 0 1 ${x} ${y + r} Z" fill="${rubroColor(rb[1].name)}"/>`; }
-  if (tag) s += `<circle cx="${x}" cy="${y}" r="${r + 4}" fill="none" stroke="${TC.amber}" stroke-width="2"/>`;
-  if (r >= 11) s += `<text x="${x}" y="${y + 3.5}" font-size="9" font-weight="600" text-anchor="middle" fill="${cold ? col : '#0F1115'}" pointer-events="none">${esc(initials(c.name))}</text>`;
-  if (label || tag) s += `<text x="${x}" y="${y + r + 10}" font-size="8.5" text-anchor="middle" fill="${TC.mut}" pointer-events="none">${esc(firstName(c.name))}</text>`;
-  if (tag) s += `<text x="${x}" y="${y + r + 20}" font-size="8" font-weight="600" text-anchor="middle" fill="${TC.amber}" pointer-events="none">${esc(tag.length > 22 ? tag.slice(0, 21) + '…' : tag)}</text>`;
+// ---- dibujo de nodos ----
+// Con muchos contactos las etiquetas se acomodan solas; la que no entra aparece al tocar o hacer zoom.
+function nodeSvg(c, x, y, op = 1, opts = {}) {
+  const r = opts.r || nodeR(c); const by = colorBy(); const t = tempClass(c);
+  const cold = t === 'cold'; const fill = nodeFill(c); const rb = rubrosOf(c);
+  const pop = !S.mapAnimated && !opts.noPop ? ` class="pop" style="animation-delay:${Math.round((opts.ring || 0) * 60)}ms"` : '';
+  let s = `<g class="clickable" data-nid="${c.id}" opacity="${op}"${opts.go ? ` data-go="${opts.go}"` : ''}><title>${esc(c.name)} · ${TEMP[t]}</title><g${pop}>`;
+  if (cold && by !== 'cercania') s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${by === 'temp' ? TC.frost : fill}" fill-opacity=".22" stroke="${TC.frost}" stroke-width="1.5" stroke-dasharray="2 2"/>`;
+  else { s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`; if (by === 'rubro' && rb[1]) s += `<path d="M${x} ${y - r} A${r} ${r} 0 0 1 ${x} ${y + r} Z" fill="${rubroColor(rb[1].name)}"/>`; }
+  if (bridgeScore(c.id) >= 0.35) s += `<circle cx="${x}" cy="${y}" r="${r + 3.5}" fill="none" stroke="${TC.tx}" stroke-opacity=".35"/>`;
+  if (opts.tag) s += `<circle cx="${x}" cy="${y}" r="${r + 4}" fill="none" stroke="${TC.amber}" stroke-width="2"/>`;
+  if (r >= 9) s += `<text x="${x}" y="${y + 3.2}" font-size="${r >= 12 ? 8.5 : 7.5}" font-weight="600" text-anchor="middle" fill="${cold && by !== 'cercania' ? TC.frost : '#0F1115'}" pointer-events="none">${esc(initials(c.name))}</text>`;
+  s += '</g>';
+  if (opts.label) s += `<text x="${opts.label.x}" y="${opts.label.y}" font-size="8.5" text-anchor="${opts.label.anchor}" fill="${opts.strong ? TC.tx : TC.mut}" pointer-events="none">${esc(firstName(c.name))}</text>`;
+  if (opts.tag) s += `<text x="${x}" y="${y + r + 20}" font-size="8" font-weight="600" text-anchor="middle" fill="${TC.amber}" pointer-events="none">${esc(opts.tag.length > 22 ? opts.tag.slice(0, 21) + '…' : opts.tag)}</text>`;
+  if (isNew(c) && !timeCut()) s += `<circle class="ping" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${TC.green}" stroke-width="1.5"/>`;
+  else if (S.playing && timeCut() && metAt(c).slice(0, 7) === timeCut()) s += `<circle class="ping" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${TC.green}" stroke-width="1.5"/>`;
   return s + '</g>';
 }
+const glowSvg = (x, y, r) => `<circle class="glow" cx="${x}" cy="${y}" r="${r + 6}" fill="${TC.amber}" filter="url(#mblur)"/>`;
+const DEFS = `<defs><filter id="mblur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="5"/></filter></defs>`;
+function labelsFor(list, pos, strong, bounds, reserved) {
+  const items = list.map((c) => { const [x, y] = pos.get(c.id); return { id: c.id, x, y, r: nodeR(c), text: firstName(c.name), size: 8.5, force: strong(c), prio: (strong(c) ? 10 : 0) + bridgeScore(c.id) * 3 + (c.closeness || 2) }; }).sort((a, b) => b.prio - a.prio);
+  return K.placeLabels(items, bounds, reserved);
+}
+
 // ---- idea en el mapa: quiénes cubren cada necesidad y el camino más cálido hasta cada uno ----
 function ideaFocus() {
   const f = S.ideaFocus; if (!f) return null;
@@ -386,46 +498,206 @@ function ideaFocus() {
 }
 function focusLines(posOf, F) {
   let s = ''; const seen = new Set();
-  F.paths.forEach((p) => { for (let i = 0; i + 1 < p.length; i++) { const k = pairKey(p[i], p[i + 1]); if (seen.has(k)) continue; seen.add(k); const a = posOf(p[i]), b = posOf(p[i + 1]); if (a && b) s += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${TC.amber}" stroke-width="2.4" stroke-linecap="round" opacity=".95"/>`; } });
+  F.paths.forEach((p) => { for (let i = 0; i + 1 < p.length; i++) { const k = pairKey(p[i], p[i + 1]); if (seen.has(k)) continue; seen.add(k); const a = posOf(p[i]), b = posOf(p[i + 1]); if (a && b) s += `<line class="flow" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${TC.amber}" stroke-width="2.4" stroke-dasharray="6 4" stroke-linecap="round" opacity=".95"/>`; } });
   return s;
 }
+
+// ---- Anillos 2.0 ----
+const RC = 200, RR = { 5: 46, 4: 78, 3: 110, 2: 140, 1: 164 };
+function ringPositions(cs) {
+  const by = new Map(); cs.forEach((c) => { const k = groupOf(c) || 'Sin rubro'; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+  const keys = [...by.keys()].sort((a, b) => by.get(b).length - by.get(a).length);
+  const pos = new Map(); const sectors = []; let ang = -Math.PI / 2;
+  keys.forEach((k) => {
+    const g = by.get(k).sort((a, b) => (b.closeness || 1) - (a.closeness || 1)); const span = (2 * Math.PI * g.length) / cs.length;
+    sectors.push({ k, a1: ang, a2: ang + span, n: g.length });
+    const perRing = {}; g.forEach((c) => { const cl = c.closeness || 2; perRing[cl] = (perRing[cl] || 0) + 1; });
+    const seen = {};
+    g.forEach((c) => {
+      const cl = c.closeness || 2; const i = (seen[cl] = (seen[cl] || 0) + 1) - 1; const n = perRing[cl];
+      const a = ang + span * (i + 0.5) / n; const r = (RR[cl] || 140) + (n > 3 ? (i % 2 ? 8 : -8) : 0);
+      pos.set(c.id, [Math.round((RC + r * Math.cos(a)) * 10) / 10, Math.round((RC + r * Math.sin(a)) * 10) / 10]);
+    });
+    ang += span;
+  });
+  return { pos, sectors };
+}
 function ringSvg() {
-  const cs = visibleContacts(); if (!cs.length) return '<div class="empty">Sin contactos en esa fecha.</div>';
-  const pos = ringPositions(cs); const cx = 180, cy = 180;
+  const all = visibleContacts(); if (!all.length) return '<div class="empty">Sin contactos en esa fecha.</div>';
+  const cs = lensContacts(all); if (!cs.length) return '<div class="empty">Nadie en este filtro por ahora.</div>';
+  const { pos, sectors } = ringPositions(cs);
   const F = ideaFocus(); const on = (c) => (F ? F.ids.has(c.id) : inFilter(c));
-  let s = `<svg viewBox="0 0 360 360" width="100%" role="img" aria-label="Mapa de tu red por cercanía y rubro">`;
-  [168, 142, 112, 78, 42].forEach((r) => (s += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${TC.line}"/>`));
-  visibleRelations(cs).forEach((r) => { const p = pos.get(r.a), q = pos.get(r.b); const vis = F ? on(C(r.a)) && on(C(r.b)) : inFilter(C(r.a)) || inFilter(C(r.b)); s += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${TC['map-edge']}" opacity="${vis ? 0.9 : 0.08}"/>`; });
-  if (!timeCut() && !F) suggestions().slice(0, 4).forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); if (p && q) s += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${TC.amber}" stroke-width="1.6" stroke-dasharray="4 4" opacity="${S.mapFilter ? 0.3 : 0.9}"/>`; });
-  if (F) s += focusLines((id) => (id === 0 ? [cx, cy] : pos.get(id)), F);
-  s += `<circle cx="${cx}" cy="${cy}" r="18" fill="${TC.tx}"/><text x="${cx}" y="${cy + 4}" font-size="10" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
-  cs.forEach((c) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, on(c) ? 1 : 0.12, showLabel(c, cs.length, F ? on(c) : S.mapFilter && inFilter(c)), F?.tags.get(c.id) || ''); });
+  let s = `<svg viewBox="-36 -8 472 416" width="100%" role="img" aria-label="Mapa de tu red: anillos por cercanía y sectores por rubro">${DEFS}`;
+  if (colorBy() === 'rubro') sectors.forEach((x) => { if (x.a2 - x.a1 > 0.02) s += `<path d="${K.annular(RC, RC, 24, 172, x.a1 + 0.008, x.a2 - 0.008)}" fill="${groupColor(x.k)}" opacity=".08"/>`; });
+  else sectors.forEach((x) => { s += `<line x1="${RC + 24 * Math.cos(x.a1)}" y1="${RC + 24 * Math.sin(x.a1)}" x2="${RC + 172 * Math.cos(x.a1)}" y2="${RC + 172 * Math.sin(x.a1)}" stroke="${TC.line}"/>`; });
+  [46, 78, 110, 140, 164].forEach((r) => (s += `<circle cx="${RC}" cy="${RC}" r="${r}" fill="none" stroke="${TC.line}"/>`));
+  const ringBoxes = [['Íntimo', 46], ['Cercano', 78], ['Colega', 110], ['Conocido', 140], ['1 vez', 164]].map(([l, r]) => ({ l, x: 196 - l.length * 3.9 - 1, y: RC - r - 4, w: l.length * 3.9 + 2, h: 8 }))
+    .filter((b) => !cs.some((c) => { const [x, y] = pos.get(c.id); const rr = nodeR(c) + 1; const dx = x - Math.max(b.x, Math.min(x, b.x + b.w)), dy = y - Math.max(b.y, Math.min(y, b.y + b.h)); return dx * dx + dy * dy < rr * rr; }));
+  s += `<g font-size="7" fill="${TC.dim}" text-anchor="end">${ringBoxes.map((b) => `<text x="196" y="${b.y + 7}">${b.l}</text>`).join('')}</g>`;
+  sectors.forEach((x) => { if (x.a2 - x.a1 < 0.32) return; const m = (x.a1 + x.a2) / 2; const lx = RC + 186 * Math.cos(m), ly = RC + 186 * Math.sin(m) + 3; const anchor = lx < 150 ? 'end' : lx > 250 ? 'start' : 'middle'; s += `<text x="${lx.toFixed(1)}" y="${Math.max(2, Math.min(404, ly)).toFixed(1)}" font-size="9" font-weight="600" text-anchor="${anchor}" fill="${colorBy() === 'rubro' ? labelCol(groupColor(x.k)) : TC.dim}">${esc(x.k.length > 14 ? x.k.slice(0, 13) + '…' : x.k)}</text>`; });
+  const rels = visibleRelations(cs);
+  s += `<g fill="none" stroke="${TC['map-edge']}" stroke-width="1">`;
+  rels.forEach((r) => { const p = pos.get(r.a), q = pos.get(r.b); if (!p || !q) return; const vis = F ? on(C(r.a)) && on(C(r.b)) : inFilter(C(r.a)) || inFilter(C(r.b)); s += `<path d="${K.quad(p[0], p[1], q[0], q[1], RC, RC).d}" opacity="${vis ? 0.5 : 0.06}"/>`; });
+  s += '</g>';
+  const intros = !timeCut() && !F ? suggestions().filter((g) => pos.has(g.a) && pos.has(g.b)).slice(0, 4) : [];
+  intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); s += `<path class="flow" d="${K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3).d}" fill="none" stroke="${TC.amber}" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" opacity="${S.mapFilter ? 0.3 : 0.95}"/>`; });
+  if (F) s += focusLines((id) => (id === 0 ? [RC, RC] : pos.get(id)), F);
+  if (colorBy() !== 'cercania') cs.forEach((c) => { if (tempClass(c) === 'warm' && on(c)) { const [x, y] = pos.get(c.id); s += glowSvg(x, y, nodeR(c)); } });
+  s += `<circle cx="${RC}" cy="${RC}" r="18" fill="${TC.tx}"/><text x="${RC}" y="${RC + 3.5}" font-size="10" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
+  const labels = labelsFor(cs, pos, (c) => (F ? F.ids.has(c.id) : S.mapFilter ? inFilter(c) : false), [-36, -8, 436, 408], ringBoxes);
+  cs.forEach((c) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, on(c) ? 1 : 0.12, { label: labels.get(c.id), tag: F?.tags.get(c.id), ring: 6 - (c.closeness || 2), go: 'mundo/' + c.id, strong: (c.closeness || 2) >= 4 }); });
+  intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); const m = K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3); s += `<g class="clickable" data-act="intro" data-a="${g.a}" data-b="${g.b}" data-t="${g.type}" data-why="${esc(g.reason)}" role="button" aria-label="Presentar a ${esc(cname(g.a))} y ${esc(cname(g.b))}"><circle cx="${m.mx}" cy="${m.my}" r="8" fill="${TC.bg}" stroke="${TC.amber}" stroke-width="1.4"/><text x="${m.mx}" y="${m.my + 4}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.amber}" pointer-events="none">+</text></g>`; });
   return s + '</svg>';
 }
 
-// --- grafo interactivo (fuerzas + arrastre + zoom) ---
+// ---- Grupos: la red grande resumida ----
+const bubbleR = (n) => 9 + 3.3 * Math.sqrt(n);
+function tempRing(x, y, r, members) {
+  const n = members.length || 1; const cold = members.filter((c) => tempClass(c) === 'cold').length / n; const warm = members.filter((c) => tempClass(c) === 'warm').length / n;
+  const R = r + 4, circ = 2 * Math.PI * R; const rot = `transform="rotate(-90 ${x} ${y})"`;
+  return `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.line2}" stroke-width="2.5"/>${cold ? `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.frost}" stroke-width="2.5" stroke-dasharray="${(cold * circ).toFixed(1)} ${circ.toFixed(1)}" ${rot}/>` : ''}${warm ? `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.amber}" stroke-width="2.5" stroke-dasharray="${(warm * circ).toFixed(1)} ${circ.toFixed(1)}" stroke-dashoffset="${(-cold * circ).toFixed(1)}" ${rot}/>` : ''}`;
+}
+function bubbleSvg(k, x, y, r, members, delay = null) {
+  const col = groupColor(k); const small = r < 23;
+  return `<g class="clickable${delay != null ? ' pop' : ''}" data-go="grupo/${encodeURIComponent(k)}" role="button" aria-label="${esc(k)}: ${members.length} personas"${delay != null ? ` style="animation-delay:${delay}ms"` : ''}><circle cx="${x}" cy="${y}" r="${r}" fill="${col}" fill-opacity=".16" stroke="${col}" stroke-width="1.5"/>${tempRing(x, y, r, members)}${small ? `<text x="${x}" y="${y + 4.5}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.tx}">${members.length}</text><text x="${x}" y="${y + r + 15}" font-size="8" font-weight="600" text-anchor="middle" fill="${labelCol(col)}">${esc(k.length > 13 ? k.slice(0, 12) + '…' : k)}</text>` : `<text x="${x}" y="${y - 2}" font-size="${r > 30 ? 9 : 8}" font-weight="600" text-anchor="middle" fill="${labelCol(col)}">${esc(k.length > 13 ? k.slice(0, 12) + '…' : k)}</text><text x="${x}" y="${y + 12}" font-size="${r > 30 ? 13 : 12}" font-weight="700" text-anchor="middle" fill="${TC.tx}">${members.length}</text>`}</g>`;
+}
+function groupsSvg() {
+  const vis = new Set(visibleContacts().map((c) => c.id));
+  const L = groups().list.map(([k, m]) => [k, m.filter((c) => vis.has(c.id))]).filter(([, m]) => m.length);
+  if (!L.length) return '<div class="empty">Sin contactos en esa fecha.</div>';
+  const cx = 200, cy = 214;
+  const P = K.bubbleRing(L.map(([, m]) => bubbleR(m.length)), cx, cy, 150, 14); const at = new Map(L.map(([k], i) => [k, P[i]]));
+  let s = `<svg viewBox="0 0 400 420" width="100%" role="img" aria-label="Tu red resumida en ${L.length} grupos y tu núcleo">${DEFS}`;
+  const cl = crossLinks(); const maxL = Math.max(1, ...cl.values());
+  s += `<g fill="none" stroke="${TC['map-edge']}" stroke-linecap="round" opacity=".75">`;
+  cl.forEach((n, key) => { const [a, b] = key.split('|'); const p = at.get(a), q = at.get(b); if (p && q) s += `<path d="${K.quad(p.x, p.y, q.x, q.y, cx, cy, 0.45).d}" stroke-width="${(1 + (5 * n) / maxL).toFixed(1)}"/>`; });
+  s += '</g>';
+  const g = gaps().find((x) => at.has(x.a) && at.has(x.b));
+  if (g) {
+    const p = at.get(g.a), q = at.get(g.b); const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2; const ox = mx + (mx - cx) * 0.25, oy = my + (my - cy) * 0.25;
+    const qx = 0.25 * p.x + 0.5 * ox + 0.25 * q.x, qy = 0.25 * p.y + 0.5 * oy + 0.25 * q.y;
+    s += `<path class="flow" d="M${p.x} ${p.y} Q${ox.toFixed(1)} ${oy.toFixed(1)} ${q.x} ${q.y}" fill="none" stroke="${TC.amber}" stroke-width="1.6" stroke-dasharray="4 5" stroke-linecap="round"/><g><rect x="${(qx - 22).toFixed(1)}" y="${(qy - 8.5).toFixed(1)}" width="44" height="17" rx="8.5" fill="${TC.bg}" stroke="${TC.amber}"/><text x="${qx.toFixed(1)}" y="${(qy + 3).toFixed(1)}" font-size="8.5" font-weight="600" text-anchor="middle" fill="${TC.amber}">Hueco</text></g>`;
+  }
+  // núcleo: los más cercanos, alrededor tuyo
+  const core = S.data.contacts.filter((c) => vis.has(c.id) && (c.closeness || 2) >= 4).sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || bridgeScore(b.id) - bridgeScore(a.id)).slice(0, 8);
+  s += `<circle cx="${cx}" cy="${cy}" r="52" fill="none" stroke="${TC.line2}" stroke-dasharray="2 4"/><circle cx="${cx}" cy="${cy}" r="20" fill="${TC.tx}"/><text x="${cx}" y="${cy + 3.5}" font-size="10" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
+  core.forEach((c, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(core.length, 1); const x = +(cx + 52 * Math.cos(a)).toFixed(1), y = +(cy + 52 * Math.sin(a)).toFixed(1); if (tempClass(c) === 'warm') s += glowSvg(x, y, 7); s += nodeSvg(c, x, y, 1, { r: 9, go: 'mundo/' + c.id, noPop: true }); });
+  if (core.length) s += `<text x="${cx}" y="${cy + 76}" font-size="8" text-anchor="middle" fill="${TC.mut}">tu núcleo · ${core.length} persona${core.length > 1 ? 's' : ''}</text>`;
+  L.forEach(([k, m], i) => { const p = P[i]; s += bubbleSvg(k, p.x, p.y, p.r, m, !S.mapAnimated ? i * 50 : null); });
+  return s + '</svg>';
+}
+
+// ---- abrir un grupo ----
+function vGrupo(key) {
+  const k = decodeURIComponent(key || ''); const members = groups().members.get(k);
+  if (!members) return shell(header('Grupo') + '<div class="empty">Ese grupo ya no existe.</div>', 'form');
+  const sort = S.groupSort || 'conectados'; const deg = (c) => (adjacency().get(c.id) || new Set()).size;
+  const sorted = members.slice().sort(sort === 'frios' ? (a, b) => (temperature(b) ?? -1) - (temperature(a) ?? -1) : sort === 'nuevos' ? (a, b) => metAt(b).localeCompare(metAt(a)) : (a, b) => bridgeScore(b.id) - bridgeScore(a.id) || deg(b) - deg(a) || (b.closeness || 2) - (a.closeness || 2));
+  const shown = sorted.slice(0, 14); const rest = members.length - shown.length; const col = groupColor(k);
+  const cooling = members.filter((c) => (temperature(c) ?? 0) >= 1).length; const nuevos = members.filter((c) => daysSince(metAt(c)) <= 365).length;
+  let b = `<div class="row" style="gap:10px;margin-bottom:6px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div><div class="tiny muted">Tu red › Grupos</div><div style="font-family:'Space Grotesk',sans-serif;font-size:22px;font-weight:700;color:${labelCol(col)}">${esc(k)}</div></div></div>`;
+  b += `<div class="statrow" style="grid-template-columns:repeat(3,1fr);margin:4px 0 10px"><div class="card stat"><div class="big">${members.length}</div><div class="tiny muted">personas · ${Math.round((100 * members.length) / Math.max(1, S.data.contacts.length))}% de tu red</div></div><div class="card stat"><div class="big" style="color:var(--frost)">${cooling}</div><div class="tiny muted">se enfrían</div></div><div class="card stat"><div class="big" style="color:var(--green)">${nuevos}</div><div class="tiny muted">nuevos en el año</div></div></div>`;
+  b += `<div class="chips">${[['conectados', 'Más conectados'], ['frios', 'Se enfrían'], ['nuevos', 'Nuevos']].map(([v, l]) => `<button class="chip ${sort === v ? 'on' : ''}" data-act="gsort" data-v="${v}">${l}</button>`).join('')}</div>`;
+  // posiciones: 5 adentro, 9 afuera
+  const cx = 200, cy = 200; const pos = new Map();
+  shown.forEach((c, i) => { const inner = i < 5; const j = inner ? i : i - 5; const n = inner ? Math.min(5, shown.length) : shown.length - 5; const a = -Math.PI / 2 + (inner ? 0.3 : 0.15) + (j * 2 * Math.PI) / Math.max(n, 1); const R = inner ? 46 : 90; pos.set(c.id, [+(cx + R * Math.cos(a)).toFixed(1), +(cy + R * Math.sin(a)).toFixed(1)]); });
+  // otros grupos conectados (y el hueco más grande)
+  const cl = crossLinks(); const others = groups().list.filter(([o]) => o !== k).map(([o, m]) => ({ k: o, m, n: cl.get([k, o].sort().join('|')) || 0 }));
+  const linked = others.filter((o) => o.n).sort((a, b) => b.n - a.n).slice(0, 6); const gap = others.filter((o) => !o.n && o.m.length >= 3 && o.k !== 'Otros').sort((a, b) => b.m.length - a.m.length)[0];
+  const ring = [...linked, ...(gap && linked.length < 7 ? [{ ...gap, gap: true }] : [])];
+  // quién de este grupo llega a cada uno de los otros
+  const bestLink = (o) => { let best = null; members.forEach((c) => { let n = 0; (adjacency().get(c.id) || new Set()).forEach((x) => { const xc = C(x); if (xc && groupOf(xc) === o.k) n++; }); if (n && (!best || n > best.n || (pos.has(c.id) && !pos.has(best.c.id) && n === best.n))) best = { c, n }; }); return best; };
+  let s = `<svg viewBox="0 0 400 400" width="100%" role="img" aria-label="Grupo ${esc(k)} abierto">${DEFS}<circle cx="${cx}" cy="${cy}" r="118" fill="${col}" fill-opacity=".07" stroke="${col}" stroke-opacity=".35" stroke-width="1.5"/>`;
+  const rows = [];
+  // las burbujas arrancan corridas para que abajo quede libre el "+N más"
+  ring.forEach((o, i) => {
+    const a = Math.PI / 2 + Math.PI / Math.max(ring.length, 1) + (i * 2 * Math.PI) / Math.max(ring.length, 1); const x = +(cx + 168 * Math.cos(a)).toFixed(1), y = +(cy + 168 * Math.sin(a)).toFixed(1); const r = Math.min(20, 11 + Math.sqrt(o.n || 1) * 2.5); const oc = groupColor(o.k);
+    const bl = o.gap ? null : bestLink(o); const from = bl && pos.get(bl.c.id) ? pos.get(bl.c.id) : [cx + 118 * Math.cos(a), cy + 118 * Math.sin(a)];
+    s += `<path class="${o.gap ? 'flow' : ''}" d="${K.quad(from[0], from[1], x, y, cx, cy, -0.25).d}" fill="none" stroke="${o.gap ? TC.amber : oc}" stroke-width="1.6" ${o.gap ? 'stroke-dasharray="4 5"' : 'opacity=".8"'} stroke-linecap="round"/>`;
+    s += `<g class="clickable" data-go="grupo/${encodeURIComponent(o.k)}" role="button" aria-label="${esc(o.k)}"><circle cx="${x}" cy="${y}" r="${r}" fill="${oc}" fill-opacity="${o.gap ? 0.1 : 0.16}" stroke="${oc}" stroke-width="1.4" ${o.gap ? 'stroke-dasharray="3 3"' : ''}/><text x="${x}" y="${y + 3.5}" font-size="10" font-weight="700" text-anchor="middle" fill="${TC.tx}">${o.n}</text><text x="${x}" y="${y > cy ? y + r + 11 : y - r - 5}" font-size="8" font-weight="600" text-anchor="middle" fill="${labelCol(oc)}">${esc(o.k.length > 12 ? o.k.slice(0, 11) + '…' : o.k)}</text></g>`;
+    rows.push({ o, bl });
+  });
+  const shownIds = new Set(shown.map((c) => c.id));
+  s += `<g stroke="${TC['map-edge']}" stroke-width="1" opacity=".6">`;
+  S.data.relations.forEach((r) => { if (shownIds.has(r.a) && shownIds.has(r.b)) { const p = pos.get(r.a), q = pos.get(r.b); s += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}"/>`; } });
+  s += '</g>';
+  shown.forEach((c) => { if (tempClass(c) === 'warm') { const [x, y] = pos.get(c.id); s += glowSvg(x, y, nodeR(c)); } });
+  const labels = labelsFor(shown, pos, (c) => shown.indexOf(c) < 5, [0, 0, 400, 400]);
+  shown.forEach((c, i) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, 1, { label: labels.get(c.id), r: i < 5 ? Math.max(8, nodeR(c)) : Math.min(7, nodeR(c)), go: 'mundo/' + c.id, strong: i < 5, noPop: true }); });
+  if (rest > 0) s += `<g class="clickable" data-act="grouplist" data-v="${esc(k)}" role="button" aria-label="Ver los ${members.length} en lista"><rect x="${cx - 40}" y="327" width="80" height="22" rx="11" fill="${TC.card}" stroke="${TC.line2}"/><text x="${cx}" y="341.5" font-size="9.5" font-weight="600" text-anchor="middle" fill="${TC.tx}">+${rest} más</text></g>`;
+  b += `<div id="mapwrap" class="mapwrap">${s}</svg></div>`;
+  if (rows.length) b += `<div class="card col"><div class="tiny muted">Quién conecta ${esc(k)} con otros mundos</div>${rows.map(({ o, bl }) => `<div class="row small">${bl ? `${av(bl.c, 'sm')}<span class="grow clickable" data-go="mundo/${bl.c.id}">${esc(bl.c.name)}</span><span style="color:${labelCol(groupColor(o.k))}">→ ${esc(o.k)} · ${o.n}</span>` : `<span class="dot" style="background:var(--amber)"></span><span class="grow">${esc(o.k)}</span><span style="color:var(--amber)">nadie todavía: hueco</span>`}</div>`).join('')}</div>`;
+  b += `<button class="btn full" data-act="grouplist" data-v="${esc(k)}">Ver los ${members.length} en lista</button>`;
+  return shell(b, 'form');
+}
+
+// ---- una persona y su mundo ----
+function vMundo(id) {
+  const c = C(id); if (!c) return shell(header('Persona') + '<div class="empty">No existe ese contacto.</div>', 'form');
+  const nb = [...(adjacency().get(c.id) || new Set())].map(C).filter(Boolean).sort((a, b) => bridgeScore(b.id) - bridgeScore(a.id) || (b.closeness || 2) - (a.closeness || 2));
+  const shown = nb.slice(0, 10); const restN = nb.length - shown.length;
+  const nbIds = new Set(nb.map((x) => x.id)); const two = new Map(); // grupo → {n, via}
+  nb.forEach((x) => (adjacency().get(x.id) || new Set()).forEach((y) => { if (y === c.id || nbIds.has(y)) return; const yc = C(y); if (!yc) return; const g = groupOf(yc); const v = two.get(g) || { n: 0, ids: new Set(), via: new Map() }; if (!v.ids.has(y)) { v.ids.add(y); v.n++; } v.via.set(x.id, (v.via.get(x.id) || 0) + 1); two.set(g, v); }));
+  const twoTotal = new Set([...two.values()].flatMap((v) => [...v.ids])).size;
+  const groupsJoined = new Set(nb.map(groupOf)); const cx = 200, cy = 170;
+  const pos = new Map(); shown.forEach((x, i) => { const a = (-60 + (300 * (i + 0.5)) / shown.length) * Math.PI / 180; pos.set(x.id, [+(cx + 95 * Math.cos(a)).toFixed(1), +(cy + 95 * Math.sin(a)).toFixed(1), a]); });
+  const lc = lastContact(c.id); const tl = tempClass(c);
+  let s = `<svg viewBox="0 0 400 360" width="100%" role="img" aria-label="${esc(c.name)} en el centro, sus vínculos alrededor y a qué grupos llega a un salto">${DEFS}`;
+  const pills = [...two.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 6).map(([g, v]) => { const via = [...v.via.entries()].sort((a, b) => b[1] - a[1]).find(([x]) => pos.has(x)); return { g, n: v.n, via: via ? via[0] : null }; }).filter((p) => p.via);
+  pills.sort((a, b) => pos.get(a.via)[2] - pos.get(b.via)[2]);
+  pills.forEach((p, i) => { const a = (-60 + (300 * (i + 0.5)) / pills.length) * Math.PI / 180; const x = cx + 162 * Math.cos(a), y = cy + 150 * Math.sin(a); const w = Math.min(96, (p.g.length + 4) * 5.2 + 10); const from = pos.get(p.via); const pc = groupColor(p.g);
+    s += `<line x1="${from[0]}" y1="${from[1]}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${TC.line2}" stroke-dasharray="2 4"/><g class="clickable" data-go="grupo/${encodeURIComponent(p.g)}" role="button" aria-label="${esc(p.g)}: ${p.n} a un salto"><rect x="${(Math.max(2, Math.min(398 - w, x - w / 2))).toFixed(1)}" y="${(y - 12).toFixed(1)}" width="${w.toFixed(1)}" height="24" rx="12" fill="${TC.card}" stroke="${pc}" stroke-opacity=".7"/><text x="${(Math.max(2 + w / 2, Math.min(398 - w / 2, x))).toFixed(1)}" y="${(y + 3.5).toFixed(1)}" font-size="8.5" text-anchor="middle" fill="${labelCol(pc)}">${esc(p.g.length > 13 ? p.g.slice(0, 12) + '…' : p.g)} · ${p.n}</text></g>`; });
+  s += `<line class="${(c.closeness || 2) >= 3 ? 'flow' : ''}" x1="${cx}" y1="52" x2="${cx}" y2="${cy - 24}" stroke="${(c.closeness || 2) >= 3 ? TC.amber : TC.line2}" stroke-width="2" stroke-dasharray="5 4"/><text x="${cx + 7}" y="104" font-size="8" fill="${(c.closeness || 2) >= 3 ? TC.amber : TC.mut}">${esc(CLOSE[(c.closeness || 2) - 1].toLowerCase())}${lc ? ' · hace ' + daysSince(lc) + ' días' : ''}</text>`;
+  shown.forEach((x) => { const [px, py] = pos.get(x.id); s += `<line x1="${cx}" y1="${cy}" x2="${px}" y2="${py}" stroke="${TC.mut}" stroke-width="1.3" opacity=".7"/>`; });
+  shown.forEach((x, i) => shown.slice(i + 1).forEach((y) => { if (related(x.id, y.id)) { const p = pos.get(x.id), q = pos.get(y.id); s += `<line x1="${p[0]}" y1="${p[1]}" x2="${q[0]}" y2="${q[1]}" stroke="${TC['map-edge']}" opacity=".6"/>`; } }));
+  if (tl === 'warm') s += `<circle class="glow" cx="${cx}" cy="${cy}" r="30" fill="${TC.amber}" filter="url(#mblur)"/>`;
+  s += `<circle cx="${cx}" cy="40" r="14" fill="${TC.tx}"/><text x="${cx}" y="43.5" font-size="8.5" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
+  s += nodeSvg(c, cx, cy, 1, { r: 22, noPop: true, go: 'contacto/' + c.id });
+  const labels = labelsFor(shown, new Map(shown.map((x) => [x.id, pos.get(x.id)])), () => true, [0, 0, 400, 360]);
+  shown.forEach((x) => { const [px, py] = pos.get(x.id); s += nodeSvg(x, px, py, 1, { r: Math.max(8, Math.min(13, nodeR(x))), label: labels.get(x.id), go: 'mundo/' + x.id, strong: true, noPop: true }); });
+  if (restN > 0) s += `<text x="${cx}" y="${cy + 125}" font-size="9" text-anchor="middle" fill="${TC.mut}">+${restN} más</text>`;
+  const sug = suggestions().find((x) => x.a === c.id || x.b === c.id);
+  let b = `<div class="row" style="justify-content:space-between;margin-bottom:4px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><span class="small muted">El mundo de ${esc(firstName(c.name))}</span><span style="width:44px"></span></div>`;
+  b += `<div class="mapwrap">${s}</svg></div>`;
+  b += `<div class="card col" style="gap:12px"><div class="row">${av(c, 'lg')}<div class="grow"><div class="b" style="font-size:18px">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(' · ') || 'Sin rubro')}</div><div class="tiny" style="color:${tl === 'cold' ? 'var(--frost)' : tl === 'warm' ? 'var(--amber)' : 'var(--mut)'}">${TEMP[tl]}${lc ? ' · hablaron hace ' + daysSince(lc) + ' días' : ''}</div></div></div>
+    <div class="statrow" style="grid-template-columns:repeat(3,1fr);margin:0"><div class="card stat" style="background:var(--bg)"><div class="big">${nb.length}</div><div class="tiny muted">conoce de tu red</div></div><div class="card stat" style="background:var(--bg)"><div class="big">${twoTotal}</div><div class="tiny muted">a un salto</div></div><div class="card stat" style="background:var(--bg)"><div class="big" style="color:var(--amber)">${groupsJoined.size}</div><div class="tiny muted">grupos que une</div></div></div>
+    ${sug ? `<div class="card row" style="background:var(--bg);margin:0"><span class="dot" style="background:var(--amber)"></span><span class="grow small" style="color:var(--tx2);line-height:1.4"><b style="color:var(--tx)">${esc(cname(sug.a === c.id ? sug.b : sug.a))}</b>: ${esc(sug.reason)}</span><button class="btn sm amber" data-act="intro" data-a="${sug.a}" data-b="${sug.b}" data-t="${sug.type}" data-why="${esc(sug.reason)}">Presentar</button></div>` : ''}
+    <div class="grid2"><button class="btn" data-go="contacto/${c.id}">Ver ficha</button><button class="btn primary" data-act="reconnect" data-id="${c.id}">Escribirle</button></div></div>`;
+  return shell(b, 'form');
+}
+
+// --- grafo interactivo (fuerzas + grupos + arrastre + zoom) ---
 const G = { nodes: [], edges: [], k: 1, tx: 0, ty: 0, sel: null };
 function initGraph() {
-  const cs = visibleContacts(); const pos = ringPositions(cs);
+  const cs = lensContacts(visibleContacts()); const { pos } = ringPositions(cs);
   const prev = new Map(G.nodes.map((n) => [n.id, n]));
-  G.nodes = [{ id: 0, x: 180, y: 200, vx: 0, vy: 0, fixed: true }, ...cs.map((c) => { const p = prev.get(c.id); const [x, y] = pos.get(c.id); return { id: c.id, c, x: p ? p.x : x, y: p ? p.y : y + 20, vx: 0, vy: 0 }; })];
+  // centro de cada grupo, para que el mismo rubro quede junto
+  const keys = [...new Set(cs.map((c) => groupOf(c) || 'Sin rubro'))]; G.centers = new Map(keys.map((k, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / keys.length; return [k, [180 + 150 * Math.cos(a), 200 + 165 * Math.sin(a)]]; }));
+  G.nodes = [{ id: 0, x: 180, y: 200, vx: 0, vy: 0, fixed: true }, ...cs.map((c) => { const p = prev.get(c.id); const [x, y] = pos.get(c.id); return { id: c.id, c, g: groupOf(c) || 'Sin rubro', x: p ? p.x : (x - 200) * 0.9 + 180, y: p ? p.y : (y - 200) * 0.9 + 200, vx: 0, vy: 0 }; })];
   const idx = new Map(G.nodes.map((n, i) => [n.id, i]));
   G.edges = visibleRelations(cs).map((r) => ({ s: idx.get(r.a), t: idx.get(r.b), w: 1 }));
   cs.filter((c) => (c.closeness || 0) >= 3).forEach((c) => G.edges.push({ s: 0, t: idx.get(c.id), w: 0.25, me: true }));
-  if (!prev.size || prev.size !== G.nodes.length) simulate(300); else simulate(60);
+  if (!prev.size || prev.size !== G.nodes.length) { simulate(300); fitGraph(); } else simulate(60);
   drawGraph(); bindGraph();
 }
+// Encuadre inicial: que entre toda la red, sin agrandar las redes chicas
+function fitGraph() {
+  const N = G.nodes; if (N.length < 2) return;
+  const xs = N.map((n) => n.x), ys = N.map((n) => n.y); const x0 = Math.min(...xs) - 24, x1 = Math.max(...xs) + 24, y0 = Math.min(...ys) - 24, y1 = Math.max(...ys) + 28;
+  const k = Math.max(0.3, Math.min(1, 360 / (x1 - x0), 400 / (y1 - y0)));
+  G.k = k; G.tx = 180 - k * (x0 + x1) / 2; G.ty = 200 - k * (y0 + y1) / 2;
+}
 function simulate(steps) {
-  const N = G.nodes;
+  const N = G.nodes; G.rep = 700 * Math.min(1, Math.sqrt(60 / Math.max(N.length, 1)));
   for (let it = 0; it < steps; it++) {
     const alpha = 1 - it / steps;
     for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
       const a = N[i], b = N[j]; let dx = a.x - b.x, dy = a.y - b.y; let d2 = dx * dx + dy * dy || 0.01; if (d2 > 40000) continue;
       if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
-      const f = 700 / d2; const d = Math.sqrt(d2); dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+      const f = G.rep / d2; const d = Math.sqrt(d2); dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
     }
     G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const dx = b.x - a.x, dy = b.y - a.y; const d = Math.sqrt(dx * dx + dy * dy) || 1; const L = e.me ? 110 : 55; const f = (d - L) * 0.04 * e.w; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; });
-    N.forEach((n) => { if (n.fixed || n.drag) { n.vx = n.vy = 0; return; } n.vx += (180 - n.x) * 0.006; n.vy += (200 - n.y) * 0.006; n.x += Math.max(-12, Math.min(12, n.vx * alpha)); n.y += Math.max(-12, Math.min(12, n.vy * alpha)); n.vx *= 0.6; n.vy *= 0.6; });
+    N.forEach((n) => { if (n.fixed || n.drag) { n.vx = n.vy = 0; return; } const gc = G.centers?.get(n.g); if (gc) { n.vx += (gc[0] - n.x) * 0.03; n.vy += (gc[1] - n.y) * 0.03; } n.vx += (180 - n.x) * 0.004; n.vy += (200 - n.y) * 0.004; n.x += Math.max(-12, Math.min(12, n.vx * alpha)); n.y += Math.max(-12, Math.min(12, n.vy * alpha)); n.vx *= 0.6; n.vy *= 0.6; });
   }
 }
 function drawGraph() {
@@ -433,11 +705,18 @@ function drawGraph() {
   const N = G.nodes; const sel = G.sel; const nb = sel ? adjacency().get(sel) || new Set() : null;
   const F = ideaFocus();
   const on = (id) => (F ? F.ids.has(id) : (!sel || id === sel || id === 0 || nb.has(id)));
-  let s = `<g transform="translate(${G.tx} ${G.ty}) scale(${G.k})">`;
-  G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const lit = !F && sel && (a.id === sel || b.id === sel); const dim = F ? !(on(a.id) && on(b.id)) : sel && !lit; s += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${lit ? TC['map-edge-lit'] : e.me ? TC['map-edge-me'] : TC['map-edge']}" stroke-width="${lit ? 1.6 : 1}" opacity="${dim ? 0.1 : e.me ? 0.6 : 0.9}"/>`; });
+  let s = `${DEFS}<g transform="translate(${G.tx} ${G.ty}) scale(${G.k})">`;
+  // contorno suave de cada grupo
+  // contorno suave de cada grupo; sus nombres no se pisan entre sí y las etiquetas de personas los esquivan
+  const blobBoxes = [];
+  if (!F && !sel && N.length <= 61) { const by = new Map(); N.slice(1).forEach((n) => { if (!by.has(n.g)) by.set(n.g, []); by.get(n.g).push(n); }); by.forEach((ns, g) => { if (ns.length < 2 || g === 'Sin rubro') return; const mx = ns.reduce((a, n) => a + n.x, 0) / ns.length, my = ns.reduce((a, n) => a + n.y, 0) / ns.length; const ds = ns.map((n) => Math.hypot(n.x - mx, n.y - my)).sort((a, b) => a - b); const r = ds[Math.floor((ds.length - 1) * 0.6)] + 12; const col = groupColor(g); s += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity=".06" stroke="${col}" stroke-opacity=".22"/>`; const w = g.length * 4.8 + 4, box = { x: mx - w / 2, y: my - r - 13, w, h: 11 }; if (blobBoxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) return; blobBoxes.push(box); s += `<text x="${mx.toFixed(1)}" y="${(my - r - 4).toFixed(1)}" font-size="8.5" font-weight="600" text-anchor="middle" fill="${labelCol(col)}" opacity=".9">${esc(g)}</text>`; }); }
+  G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const lit = !F && sel && (a.id === sel || b.id === sel); const dim = F ? !(on(a.id) && on(b.id)) : sel && !lit; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.12, qy = my - (b.x - a.x) * 0.12; s += `<path d="M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}" fill="none" stroke="${lit ? TC['map-edge-lit'] : e.me ? TC['map-edge-me'] : TC['map-edge']}" stroke-width="${lit ? 1.6 : 1}" opacity="${dim ? 0.08 : e.me ? 0.5 : 0.6}"/>`; });
   if (F) { const at = new Map(N.map((n) => [n.id, [n.x, n.y]])); s += focusLines((id) => at.get(id), F); }
+  if (colorBy() !== 'cercania') N.slice(1).forEach((n) => { if (tempClass(n.c) === 'warm' && on(n.id)) s += glowSvg(n.x.toFixed(1), n.y.toFixed(1), nodeR(n.c)); });
   s += `<circle cx="${N[0].x}" cy="${N[0].y}" r="16" fill="${TC.tx}"/><text x="${N[0].x}" y="${N[0].y + 4}" font-size="9" font-weight="600" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
-  N.slice(1).forEach((n) => (s += nodeSvg(n.c, n.x, n.y, on(n.id) && (F || inFilter(n.c)) ? 1 : 0.12, G.k >= 1.4 || showLabel(n.c, N.length - 1, on(n.id) && (F || sel)), F?.tags.get(n.id) || '')));
+  const pos = new Map(N.slice(1).map((n) => [n.id, [+n.x.toFixed(1), +n.y.toFixed(1)]]));
+  const labels = G.k >= 1.4 ? null : labelsFor(N.slice(1).map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : sel ? on(c.id) : false), null, blobBoxes);
+  N.slice(1).forEach((n) => { const [x, y] = pos.get(n.id); s += nodeSvg(n.c, x, y, on(n.id) && (F || inFilter(n.c)) ? 1 : 0.12, { label: labels ? labels.get(n.id) : { x, y: +(y + nodeR(n.c) + 10).toFixed(1), anchor: 'middle' }, tag: F?.tags.get(n.id), noPop: true }); });
   v.innerHTML = s + '</g>';
 }
 function bindGraph() {
@@ -472,7 +751,7 @@ function showGraphCard() {
   const el = document.getElementById('gcard'); if (!el) return;
   const c = G.sel ? C(G.sel) : null; if (!c) { el.innerHTML = ''; return; }
   const n = (adjacency().get(c.id) || new Set()).size;
-  el.innerHTML = `<div class="card row" style="margin-top:8px">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · '))} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="contacto/${c.id}">Ver ficha</button></div>`;
+  el.innerHTML = `<div class="card row" style="margin-top:8px">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · '))} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div>`;
 }
 
 // ---------------- DINÁMICAS ----------------
@@ -622,7 +901,7 @@ function vMesa() {
     let svg = `<svg viewBox="0 0 360 320" width="100%" role="img" aria-label="Mesa propuesta"><circle cx="${cx}" cy="${cy}" r="${R - 30}" fill="${TC.card}" stroke="${TC.line2}"/>`;
     t.pairs.slice(0, 6).forEach((p) => { const a = pos.get(p.a), c = pos.get(p.b); if (a && c) svg += `<line x1="${a[0]}" y1="${a[1]}" x2="${c[0]}" y2="${c[1]}" stroke="#F2A541" stroke-dasharray="4 4" opacity=".8"/>`; });
     svg += `<circle cx="${cx}" cy="${cy - R}" r="16" fill="${TC.tx}"/><text x="${cx}" y="${cy - R + 4}" font-size="9" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
-    t.ids.forEach((id) => { const [x, y] = pos.get(id); svg += nodeSvg(C(id), x, y); });
+    t.ids.forEach((id) => { const [x, y] = pos.get(id); svg += nodeSvg(C(id), x, y, 1, { label: { x, y: +(y + nodeR(C(id)) + 10).toFixed(1), anchor: 'middle' }, go: 'mundo/' + id, noPop: true }); });
     b += `<div class="section">Tu mesa · ${t.newLinks} conexiones nuevas posibles</div>${svg}</svg>`;
     if (S.tableAi?.opening) b += `<div class="card small" style="color:var(--tx2);line-height:1.45">${aiBadge} ${esc(S.tableAi.opening)}</div>`;
     const pairs = S.tableAi?.pairs?.length ? S.tableAi.pairs.filter((p) => C(p.a) && C(p.b)).map((p) => ({ a: +p.a, b: +p.b, reason: p.why })) : t.pairs;
@@ -713,7 +992,7 @@ function vContact(id) {
   const fb = favorBalance(c.id);
   const brought = S.data.contacts.filter((x) => x.introducedBy === c.id);
   const ai = c.ai || {};
-  let b = `<div class="row" style="justify-content:space-between;margin-bottom:14px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="row" style="gap:8px">${S.ai ? `<button class="btn sm" data-act="brief" data-id="${c.id}">${I.spark} Brief</button>` : ''}<button class="btn sm" data-go="editar/${c.id}">Editar</button></div></div>
+  let b = `<div class="row" style="justify-content:space-between;margin-bottom:14px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="row" style="gap:8px">${S.ai ? `<button class="btn sm" data-act="brief" data-id="${c.id}">${I.spark} Brief</button>` : ''}<button class="btn sm" data-go="mundo/${c.id}">Su mundo</button><button class="btn sm" data-go="editar/${c.id}">Editar</button></div></div>
   <div class="row" style="gap:14px;align-items:flex-start">${av(c, 'lg')}<div class="grow"><h1 style="font-size:24px;margin:0">${esc(c.name)}</h1>${quickActions(c)}<div class="tags" style="margin-top:8px">${rubrosOf(c).map((r, i) => `<span class="tag" style="border:1px solid ${rubroColor(r.name)};background:transparent;color:${rubroColor(r.name)}">${esc(r.name)}${r.role ? ' · ' + esc(r.role) : ''}${i === 0 && rubrosOf(c).length > 1 ? ' · principal' : ''}</span>`).join('')}</div>
   ${(c.tags || []).length ? `<div class="tags" style="margin-top:6px">${c.tags.map((t) => `<button class="tag clickable" style="border:none" data-act="tagsearch" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   ${c.birthday ? `<div class="tiny muted" style="margin-top:6px">Cumple el ${esc(K.fmtBirthday(c.birthday).replace(/\/\d{4}$/, ''))}${bdayNote(c)}</div>` : ''}
@@ -1056,7 +1335,7 @@ function reachTargets(q) {
 
 document.addEventListener('click', async (e) => {
   const nd = e.target.closest('[data-nid]');
-  if (nd && !nd.closest('#gsvg')) { go('contacto/' + nd.dataset.nid); return; }
+  if (nd && !nd.closest('#gsvg')) { go(nd.dataset.go || 'mundo/' + nd.dataset.nid); return; }
   const el0 = e.target.closest('[data-act],[data-go]'); if (!el0) return;
   if (el0.dataset.go && !el0.dataset.act) { e.preventDefault(); closeSheet(); go(el0.dataset.go); if (el0.dataset.focus) setTimeout(() => { const f = el0.dataset.focus === 'methods' ? document.querySelector('#methods .m-v') : document.getElementById(el0.dataset.focus); if (f) { f.focus(); f.scrollIntoView({ block: 'center' }); } }); return; }
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -1073,15 +1352,22 @@ document.addEventListener('click', async (e) => {
       let f;
       if (d.ai != null && d.ai !== '') { const x = S.data.aiMatch.ideas[+d.ai]; f = { title: x.title, items: (x.people || []).filter((p) => C(p.id)).map((p) => ({ label: p.role || '', id: +p.id })) }; }
       else { const idea = S.data.ideas.find((x) => x.id === +d.id); f = { title: idea.title, items: (idea.needs || []).map((n) => { const m = n.contactId && C(n.contactId) ? { c: C(n.contactId) } : whoSolves(n.label, idea.fromId)[0]; return { label: n.label, id: m ? m.c.id : null }; }) }; if (idea.fromId && C(idea.fromId)) f.items.unshift({ label: 'te la pasó', id: idea.fromId }); }
-      S.ideaFocus = f; S.mapFilter = null; S.timeIdx = null; G.sel = null; return go('red');
+      S.ideaFocus = f; S.mapFilter = null; S.lens = 'todo'; S.timeIdx = null; G.sel = null; if (mapMode() === 'grupos') S.mapMode = 'anillos'; return go('red');
     }
     case 'theme': LS.set('red.theme', d.v); applyTheme(); return setTimeout(render, 30);
     case 'install': installEvt?.prompt(); installEvt?.userChoice.finally(() => { installEvt = null; render(); }); return;
     case 'ideaclose': S.ideaFocus = null; return render();
     case 'searchf': S.searchF = d.v; document.querySelectorAll('[data-act=searchf]').forEach((b) => b.classList.toggle('on', b === el)); return drawResults();
     case 'newfromsearch': S.newName = S.searchQ; return go('editar/nuevo');
-    case 'mapf': S.mapFilter = d.v || null; return render();
-    case 'mapmode': S.mapMode = d.v; G.sel = null; return render();
+    case 'mapf': S.mapFilter = d.v || null; S.lens = 'todo'; if (mapMode() === 'grupos') S.mapMode = 'anillos'; return render();
+    case 'mapmode': stopPlay(); S.mapMode = d.v; G.sel = null; return render();
+    case 'lens': S.lens = d.v; S.mapFilter = null; return render();
+    case 'colorby': S.colorBy = d.v; return render();
+    case 'gofrios': S.searchQ = ''; S.searchF = 'frios'; return go('buscar');
+    case 'timeplay': return togglePlay();
+    case 'mapfs': { const w = document.getElementById('mapwrap'); const fs = w.classList.toggle('fs'); el.setAttribute('aria-label', fs ? 'Salir de pantalla completa' : 'Pantalla completa'); document.body.style.overflow = fs ? 'hidden' : ''; return; }
+    case 'gsort': S.groupSort = d.v; return render();
+    case 'grouplist': S.searchQ = ['Otros', 'Sin rubro'].includes(d.v) ? '' : d.v; S.searchF = 'todos'; return go('buscar');
     case 'connf': S.connFilter = d.v; return render();
     case 'newreq': return sheetReq();
     case 'newidea': return sheetIdea();
