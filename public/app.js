@@ -553,7 +553,13 @@ function ringSvg() {
   const ringBoxes = [['Íntimo', 46], ['Cercano', 78], ['Colega', 110], ['Conocido', 140], ['1 vez', 164]].map(([l, r]) => ({ l, x: 196 - l.length * 3.9 - 1, y: RC - r - 4, w: l.length * 3.9 + 2, h: 8 }))
     .filter((b) => !cs.some((c) => { const [x, y] = pos.get(c.id); const rr = nodeR(c) + 1; const dx = x - Math.max(b.x, Math.min(x, b.x + b.w)), dy = y - Math.max(b.y, Math.min(y, b.y + b.h)); return dx * dx + dy * dy < rr * rr; }));
   s += `<g font-size="7" fill="${TC.dim}" text-anchor="end">${ringBoxes.map((b) => `<text x="196" y="${b.y + 7}">${b.l}</text>`).join('')}</g>`;
-  sectors.forEach((x) => { if (x.a2 - x.a1 < 0.32) return; const m = (x.a1 + x.a2) / 2; const lx = RC + 186 * Math.cos(m), ly = RC + 186 * Math.sin(m) + 3; const anchor = lx < 150 ? 'end' : lx > 250 ? 'start' : 'middle'; s += `<text x="${lx.toFixed(1)}" y="${Math.max(2, Math.min(404, ly)).toFixed(1)}" font-size="9" font-weight="600" text-anchor="${anchor}" fill="${colorBy() === 'rubro' ? labelCol(groupColor(x.k)) : TC.dim}">${esc(x.k.length > 14 ? x.k.slice(0, 13) + '…' : x.k)}</text>`; });
+  const secBoxes = []; // los nombres de personas esquivan también las etiquetas de rubro
+  sectors.forEach((x) => { if (x.a2 - x.a1 < 0.32) return; const m = (x.a1 + x.a2) / 2; const lx = RC + 186 * Math.cos(m), ly = RC + 186 * Math.sin(m) + 3; const anchor = lx < 150 ? 'end' : lx > 250 ? 'start' : 'middle';
+    // que el nombre entre entero en el dibujo (viewBox de -36 a 436): si se pasa del borde, se corre hacia adentro
+    const label = x.k.length > 14 ? x.k.slice(0, 13) + '…' : x.k; const w = label.length * 5.6 + 2;
+    const tx = anchor === 'end' ? Math.max(lx, -34 + w) : anchor === 'start' ? Math.min(lx, 434 - w) : Math.min(Math.max(lx, -34 + w / 2), 434 - w / 2);
+    const ty = Math.max(2, Math.min(404, ly)); secBoxes.push({ x: anchor === 'end' ? tx - w : anchor === 'start' ? tx : tx - w / 2, y: ty - 9, w, h: 11 });
+    s += `<text x="${tx.toFixed(1)}" y="${Math.max(2, Math.min(404, ly)).toFixed(1)}" font-size="9" font-weight="600" text-anchor="${anchor}" fill="${colorBy() === 'rubro' ? labelCol(groupColor(x.k)) : TC.dim}">${esc(label)}</text>`; });
   const rels = visibleRelations(cs);
   s += `<g fill="none" stroke="${TC['map-edge']}" stroke-width="1">`;
   rels.forEach((r) => { const p = pos.get(r.a), q = pos.get(r.b); if (!p || !q) return; const vis = F ? on(C(r.a)) && on(C(r.b)) : inFilter(C(r.a)) || inFilter(C(r.b)); s += `<path d="${K.quad(p[0], p[1], q[0], q[1], RC, RC).d}" opacity="${vis ? 0.5 : 0.06}"/>`; });
@@ -563,7 +569,7 @@ function ringSvg() {
   if (F) s += focusLines((id) => (id === 0 ? [RC, RC] : pos.get(id)), F);
   if (colorBy() !== 'cercania') cs.forEach((c) => { if (tempClass(c) === 'warm' && on(c)) { const [x, y] = pos.get(c.id); s += glowSvg(x, y, nodeR(c)); } });
   s += `<circle cx="${RC}" cy="${RC}" r="18" fill="${TC.tx}"/><text x="${RC}" y="${RC + 3.5}" font-size="10" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
-  const labels = labelsFor(cs, pos, (c) => (F ? F.ids.has(c.id) : S.mapFilter ? inFilter(c) : false), [-36, -8, 436, 408], ringBoxes);
+  const labels = labelsFor(cs, pos, (c) => (F ? F.ids.has(c.id) : S.mapFilter ? inFilter(c) : false), [-36, -8, 436, 408], [...ringBoxes, ...secBoxes]);
   cs.forEach((c) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, on(c) ? 1 : 0.12, { label: labels.get(c.id), tag: F?.tags.get(c.id), ring: 6 - (c.closeness || 2), go: 'mundo/' + c.id, strong: (c.closeness || 2) >= 4 }); });
   intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); const m = K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3); s += `<g class="clickable" data-act="intro" data-a="${g.a}" data-b="${g.b}" data-t="${g.type}" data-why="${esc(g.reason)}" role="button" aria-label="Presentar a ${esc(cname(g.a))} y ${esc(cname(g.b))}"><circle cx="${m.mx}" cy="${m.my}" r="8" fill="${TC.bg}" stroke="${TC.amber}" stroke-width="1.4"/><text x="${m.mx}" y="${m.my + 4}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.amber}" pointer-events="none">+</text></g>`; });
   return s + '</svg>';
@@ -576,9 +582,11 @@ function tempRing(x, y, r, members) {
   const R = r + 4, circ = 2 * Math.PI * R; const rot = `transform="rotate(-90 ${x} ${y})"`;
   return `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.line2}" stroke-width="2.5"/>${cold ? `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.frost}" stroke-width="2.5" stroke-dasharray="${(cold * circ).toFixed(1)} ${circ.toFixed(1)}" ${rot}/>` : ''}${warm ? `<circle cx="${x}" cy="${y}" r="${R}" fill="none" stroke="${TC.amber}" stroke-width="2.5" stroke-dasharray="${(warm * circ).toFixed(1)} ${circ.toFixed(1)}" stroke-dashoffset="${(-cold * circ).toFixed(1)}" ${rot}/>` : ''}`;
 }
+// Texto con contorno del color del fondo: se lee aunque pase por encima de líneas o círculos
+const haloText = (x, y, text, fill, size = 9, weight = 600) => `<text x="${(+x).toFixed(1)}" y="${(+y).toFixed(1)}" font-size="${size}" font-weight="${weight}" text-anchor="middle" fill="${fill}" stroke="${TC.bg}" stroke-width="3.5" stroke-linejoin="round" paint-order="stroke" pointer-events="none">${esc(text)}</text>`;
 function bubbleSvg(k, x, y, r, members, delay = null) {
-  const col = groupColor(k); const small = r < 23;
-  return `<g class="clickable${delay != null ? ' pop' : ''}" data-go="grupo/${encodeURIComponent(k)}" role="button" aria-label="${esc(k)}: ${members.length} personas"${delay != null ? ` style="animation-delay:${delay}ms"` : ''}><circle cx="${x}" cy="${y}" r="${r}" fill="${col}" fill-opacity=".16" stroke="${col}" stroke-width="1.5"/>${tempRing(x, y, r, members)}${small ? `<text x="${x}" y="${y + 4.5}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.tx}">${members.length}</text><text x="${x}" y="${y + r + 15}" font-size="8" font-weight="600" text-anchor="middle" fill="${labelCol(col)}">${esc(k.length > 13 ? k.slice(0, 12) + '…' : k)}</text>` : `<text x="${x}" y="${y - 2}" font-size="${r > 30 ? 9 : 8}" font-weight="600" text-anchor="middle" fill="${labelCol(col)}">${esc(k.length > 13 ? k.slice(0, 12) + '…' : k)}</text><text x="${x}" y="${y + 12}" font-size="${r > 30 ? 13 : 12}" font-weight="700" text-anchor="middle" fill="${TC.tx}">${members.length}</text>`}</g>`;
+  const col = groupColor(k);
+  return `<g class="clickable${delay != null ? ' pop' : ''}" data-go="grupo/${encodeURIComponent(k)}" role="button" aria-label="${esc(k)}: ${members.length} personas"${delay != null ? ` style="animation-delay:${delay}ms"` : ''}><circle cx="${x}" cy="${y}" r="${r}" fill="${col}" fill-opacity=".16" stroke="${col}" stroke-width="1.5"/>${tempRing(x, y, r, members)}<text x="${x}" y="${y + 4.5}" font-size="${r > 28 ? 14 : 12}" font-weight="700" text-anchor="middle" fill="${TC.tx}">${members.length}</text>${haloText(x, y + r + 15, k.length > 18 ? k.slice(0, 17) + '…' : k, labelCol(col), 8.5)}</g>`;
 }
 function groupsSvg() {
   const vis = new Set(visibleContacts().map((c) => c.id));
@@ -788,12 +796,14 @@ function vDin() {
     ra.forEach((x) => rb.forEach((y) => { if (x === y || !members.has(x) || !members.has(y)) return; const k = [x, y].sort().join('|'); if (done.has(k)) return; done.add(k); cross.set(k, (cross.get(k) || 0) + 1); }));
   });
   if (rs.length) {
-    const W = 360, H = 270, n = rs.length, max = Math.max(...rs.map((x) => x[1]));
-    const P = new Map(rs.map(([name, cnt], i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / n; return [name, { x: 180 + (n > 1 ? 112 : 0) * Math.cos(a), y: 135 + (n > 1 ? 92 : 0) * Math.sin(a), r: 16 + 22 * Math.sqrt(cnt / max), cnt }]; }));
+    const W = 360, H = 290, n = rs.length, max = Math.max(...rs.map((x) => x[1]));
+    const P = new Map(rs.map(([name, cnt], i) => { const a = -Math.PI / 2 + (2 * Math.PI * i) / n; return [name, { x: 180 + (n > 1 ? 118 : 0) * Math.cos(a), y: 132 + (n > 1 ? 88 : 0) * Math.sin(a), r: 13 + 17 * Math.sqrt(cnt / max), cnt }]; }));
     let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Grupos por rubro y cruces entre ellos">`;
     const maxX = Math.max(1, ...cross.values());
     rs.forEach(([x], i) => rs.slice(i + 1).forEach(([y]) => { const v = cross.get([x, y].sort().join('|')) || 0, p = P.get(x), q = P.get(y); if (v) svg += `<line x1="${p.x}" y1="${p.y}" x2="${q.x}" y2="${q.y}" stroke="${TC['map-edge']}" stroke-width="${1 + 6 * v / maxX}"/>`; }));
-    rs.forEach(([name]) => { const p = P.get(name), col = rubroColor(name); svg += `<circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${TC.bg}"/><circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="2"/><text x="${p.x}" y="${p.y - 1}" font-size="11" font-weight="600" text-anchor="middle" fill="${col}">${esc(name.length > 11 ? name.slice(0, 10) + '…' : name)}</text><text x="${p.x}" y="${p.y + 13}" font-size="10" text-anchor="middle" fill="${TC.tx}">${p.cnt}</text>`; });
+    // el número va adentro; el nombre, completo y abajo del círculo, con contorno del color del fondo para que se lea aunque cruce una línea
+    rs.forEach(([name]) => { const p = P.get(name), col = rubroColor(name); svg += `<circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${TC.bg}"/><circle cx="${p.x}" cy="${p.y}" r="${p.r}" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="2"/><text x="${p.x}" y="${p.y + 4.5}" font-size="13" font-weight="700" text-anchor="middle" fill="${TC.tx}">${p.cnt}</text>`; });
+    rs.forEach(([name]) => { const p = P.get(name); svg += haloText(p.x, p.y + p.r + 13, name.length > 20 ? name.slice(0, 19) + '…' : name, labelCol(rubroColor(name)), 10.5); });
     b += svg + `</svg><p class="tiny muted" style="margin:0 0 8px">Grosor de cada línea = vínculos que cruzan esos dos grupos. Un contacto multi-rubro cuenta en cada grupo.</p>`;
   }
   const insights = [];
