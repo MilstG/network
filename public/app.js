@@ -99,9 +99,12 @@ function offlineBar() {
 }
 window.addEventListener('online', () => { S.offline = false; flushQueue().then(() => reload().then(() => { offlineBar(); render(); })).catch(() => {}); });
 window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
-async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; LS.set('red.cache', { data: S.data, ai: S.ai, at: Date.now() }); }
-async function save(kind, obj) { return obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj); }
-async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); }
+// Los caches derivados (ver invalidate) sólo se limpian cuando cambia S.data: al recargar y tras cada
+// escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
+// request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
+async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; invalidate(); LS.set('red.cache', { data: S.data, ai: S.ai, at: Date.now() }); }
+async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
+async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
 // ---------------- texto / matching ----------------
 const K = window.RedCore;
@@ -254,7 +257,6 @@ function shell(content, tab) {
 const header = (title, right = '') => `<div class="row" style="justify-content:space-between;margin-bottom:8px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="b">${title}</div>${right || '<span style="width:44px"></span>'}</div>`;
 
 function render() {
-  invalidate();
   const [p, id] = route();
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
   const views = { red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, bandeja: vInbox, resumen: vResumen, mesa: vMesa, llegar: vLlegar, importar: vImport, duplicados: vDupes };
@@ -1014,7 +1016,7 @@ async function ensureRelations(pairs, source) {
   const have = new Set(S.data.relations.map((r) => pairKey(r.a, r.b)));
   const todo = []; pairs.forEach(([a, b]) => { if (!a || !b || +a === +b) return; const k = pairKey(a, b); if (have.has(k)) return; have.add(k); todo.push([+a, +b]); });
   if (!todo.length) return;
-  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source }); S.data.relations.push(...(r.created || [])); _adj = null; _bc = null;
+  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source }); S.data.relations.push(...(r.created || [])); invalidate();
 }
 const allPairs = (ids) => { const out = []; for (let x = 0; x < ids.length; x++) for (let y = x + 1; y < ids.length; y++) out.push([ids[x], ids[y]]); return out; };
 const ensureRelation = (a, b, source) => ensureRelations([[a, b]], source);
@@ -1136,7 +1138,7 @@ document.addEventListener('click', async (e) => {
       case 'saveics': await api('PUT', '/api/settings', { icsUrl: document.getElementById('s-ics').value }); S.data.settings.icsUrl = document.getElementById('s-ics').value; toast('Guardado'); break;
       case 'calsync': { const r = await api('POST', '/api/calendar/sync'); await reload(); toast(r.added ? `${r.added} reuniones para registrar` : 'Nada nuevo'); render(); break; }
       case 'saveabout': await api('PUT', '/api/settings', { about: document.getElementById('s-about').value }); S.data.settings.about = document.getElementById('s-about').value; toast('Guardado'); break;
-      case 'logout': await api('POST', '/api/logout'); ['red.cache', 'red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], settings: {} }; renderLogin(); break;
+      case 'logout': await api('POST', '/api/logout'); ['red.cache', 'red.queue', 'red.tmpmap'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); S.data = { contacts: [], relations: [], interactions: [], requests: [], ideas: [], intros: [], favors: [], inboxs: [], settings: {} }; invalidate(); renderLogin(); break;
       case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast('Escribí o dictá algo primero'); S.voiceText = t; S.parsed = await api('POST', '/api/ai/parse', { text: t }); render(); setTimeout(() => document.getElementById('pv')?.scrollIntoView()); break; }
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
@@ -1226,12 +1228,12 @@ async function boot() {
   const cache = LS.get('red.cache', null);
   if (!me) { // sin conexión: abrir con lo último guardado
     if (!cache) { $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Sin conexión</h1><p class="sub">La primera vez necesitás internet para entrar. Probá de nuevo cuando tengas señal.</p><button class="btn primary full" onclick="location.reload()">Reintentar</button></div>`; return; }
-    S.data = cache.data; S.ai = false; S.offline = true; offlineBar(); await pickShared(); render(); return;
+    S.data = cache.data; S.ai = false; S.offline = true; invalidate(); offlineBar(); await pickShared(); render(); return;
   }
   if (!me.authed) return renderLogin();
   S.ai = !!me.ai;
   await flushQueue().catch(() => {});
-  try { await reload(); } catch (e) { if (!cache) throw e; S.data = cache.data; S.offline = true; }
+  try { await reload(); } catch (e) { if (!cache) throw e; S.data = cache.data; S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render();
 }
 // Chat compartido desde WhatsApp mientras no había conexión (lo guardó el service worker)
