@@ -113,7 +113,9 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // Los caches derivados (ver invalidate) sólo se limpian cuando cambia S.data: al recargar y tras cada
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
-async function reload() { S.data = await api('GET', '/api/all'); S.data.settings = S.data.settings || {}; S.data.tasks = S.data.tasks || []; invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
+// Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
+function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
+async function reload() { S.data = normData(await api('GET', '/api/all')); invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now() }); }
 async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -1276,6 +1278,9 @@ function sheetFavor(id) {
 }
 function sheetIntro(d) {
   const a = C(+d.a), b = C(+d.b); if (!a || !b) return;
+  // si el panel ya está abierto para este par, se conservan los mensajes que editaste
+  const prev = S.introCtx; const keep = {};
+  if (prev && pairKey(prev.a, prev.b) === pairKey(a.id, b.id) && !$sheet.classList.contains('hidden')) ['ia-a', 'ia-b', 'ia-g'].forEach((k) => { const el = document.getElementById(k); if (el) keep[k] = el.value; });
   S.introCtx = { a: a.id, b: b.id, t: d.t || 'negocio', why: d.why || '', req: d.req || '' };
   const i = introFor(a.id, b.id); const why = d.why ? ` (${String(d.why).replace(/\.$/, '')})` : '';
   const msg = (x, y) => `Hola ${firstName(x.name)}! Te quiero presentar a ${y.name}${why}. Creo que les puede servir conocerse. ¿Te parece si los conecto?`;
@@ -1287,6 +1292,7 @@ function sheetIntro(d) {
   <label for="ia-g">Para el grupo (cuando los dos digan que sí)</label><textarea id="ia-g" style="min-height:60px">${esc(`${firstName(a.name)}, te presento a ${b.name}. ${firstName(b.name)}, ${a.name}.${why ? ' Los conecto' + why + '.' : ''} ¡Los dejo charlar!`)}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="" data-src="ia-g">Copiar / compartir</button>
   <div class="col" style="margin-top:14px">${S.ai ? `<button class="btn full" data-act="introai" data-a="${a.id}" data-b="${b.id}" data-why="${esc(d.why || '')}">${I.spark} Redactar con Claude</button>` : ''}
   <button class="btn ${both ? 'primary' : ''} full" data-act="introsave" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || 'negocio')}" data-why="${esc(d.why || '')}" data-req="${esc(d.req || '')}">${both ? 'Los presenté' : 'Ya los presenté'}</button>${no ? `<button class="btn danger full" data-act="introarchive">Alguno no quiso: archivar</button>` : ''}<button class="btn full" data-act="close">Cerrar</button></div>`);
+  Object.entries(keep).forEach(([k, v]) => { const el = document.getElementById(k); if (el) el.value = v; });
 }
 
 // Excusa para retomar contacto: plantilla al instante, Claude la mejora si está disponible
@@ -1381,11 +1387,14 @@ function vHoy() {
 // ---------------- intros con doble opt-in, paso a paso ----------------
 // estados: consultando (con aAsked/aOk/bAsked/bOk) → hecha → dio_fruto / no_funciono; o descartada si alguno dijo que no
 function introWaiting(i) {
-  const ref = i.askedAt || i.date; if (!ref || daysSince(ref) < 2) return '';
-  if (i.aAsked && i.aOk == null) return `${firstName(cname(i.a))} no contestó todavía (hace ${daysSince(ref)} días)`;
-  if (i.bAsked && i.bOk == null) return `${firstName(cname(i.b))} no contestó todavía (hace ${daysSince(ref)} días)`;
+  const A = firstName(cname(i.a)), B = firstName(cname(i.b));
+  if (i.aOk === false || i.bOk === false) return `${i.aOk === false ? A : B} dijo que no: archivala`;
   if (i.aOk && i.bOk) return 'Los dos dijeron que sí: falta presentarlos';
-  if (!i.aAsked || !i.bAsked) return `Falta preguntarle a ${firstName(cname(!i.aAsked ? i.a : i.b))}`;
+  const late = (s) => { const ref = i[s + 'AskedAt'] || i.askedAt || i.date; return i[s + 'Asked'] && i[s + 'Ok'] == null && ref && daysSince(ref) >= 2 ? daysSince(ref) : 0; };
+  if (late('a')) return `${A} no contestó todavía (hace ${late('a')} días)`;
+  if (late('b')) return `${B} no contestó todavía (hace ${late('b')} días)`;
+  const ref = i.askedAt || i.date;
+  if ((!i.aAsked || !i.bAsked) && ref && daysSince(ref) >= 2) return `Falta preguntarle a ${!i.aAsked ? A : B}`;
   return '';
 }
 const introFor = (a, b) => S.data.intros.find((i) => pairKey(i.a, i.b) === pairKey(a, b) && i.status === 'consultando');
@@ -1579,6 +1588,7 @@ document.addEventListener('click', async (e) => {
     case 'taskdue': { const inp = document.getElementById('t-due'); inp.value = d.v; document.querySelectorAll('[data-act=taskdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
     case 'newevent': return sheetEvent(+d.id);
     case 'hoyhide': { const h = [...hoyHidden(), d.k]; LS.set(hoyKey(), h); return render(); }
+    case 'dailypush': { const on = el.checked; api('PUT', '/api/settings', { dailyPush: on }).then(() => { S.data.settings.dailyPush = on; toast(on ? 'Aviso diario activado' : 'Aviso diario apagado'); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'valkind': document.querySelectorAll('[data-act=valkind]').forEach((x) => x.classList.toggle('on', x === el && !x.classList.contains('on'))); return;
     case 'sharelink': if (navigator.share) { navigator.share({ title: 'Pedime una intro', url: d.v }).catch(() => {}); } else { navigator.clipboard?.writeText(d.v).then(() => toast('Link copiado')); } return;
     case 'ideaclose': S.ideaFocus = null; return render();
@@ -1620,7 +1630,7 @@ document.addEventListener('click', async (e) => {
     case 'inboxopen': return openInbox(S.data.inboxs.find((x) => x.id === +d.id));
     case 'wa': {
       const text = document.getElementById(d.src).value; const c = C(d.c);
-      if (d.mark && S.introCtx) { const x = S.introCtx; const i = introFor(x.a, x.b); const patch = { [d.mark + 'Asked']: true, askedAt: today() }; (i ? save('intro', { ...i, ...patch }).then((r) => Object.assign(i, r)) : save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', ...patch }).then((r) => S.data.intros.push(r))).then(() => setTimeout(() => sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }), 600)).catch((e) => toast(e.message)); }
+      if (d.mark && S.introCtx) { const x = S.introCtx; const i = introFor(x.a, x.b); const patch = { [d.mark + 'Asked']: true, [d.mark + 'AskedAt']: today() }; (i ? save('intro', { ...i, ...patch }).then((r) => Object.assign(i, r)) : save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', ...patch }).then((r) => S.data.intros.push(r))).then(() => setTimeout(() => sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }), 600)).catch((e) => toast(e.message)); }
       if (!d.c && navigator.share) { navigator.share({ text }).catch(() => {}); return; }
       if (!d.c) { navigator.clipboard?.writeText(text); toast('Copiado'); return; }
       window.open(c?.phone ? `https://wa.me/${c.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(text)}` : `https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener'); return;
@@ -1651,7 +1661,7 @@ document.addEventListener('click', async (e) => {
       case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
       case 'introasked': case 'introok': {
         const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
-        const patch = a === 'introasked' ? { [d.side + 'Asked']: true, askedAt: today() } : { [d.side + 'Ok']: d.v === '1', [d.side + 'Asked']: true };
+        const patch = a === 'introasked' ? { [d.side + 'Asked']: true, [d.side + 'AskedAt']: today() } : { [d.side + 'Ok']: d.v === '1', [d.side + 'Asked']: true };
         if (i) Object.assign(i, await save('intro', { ...i, ...patch }));
         else S.data.intros.push(await save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', askedAt: today(), ...patch }));
         sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }); render(); break;
@@ -1698,7 +1708,6 @@ document.addEventListener('click', async (e) => {
       case 'taskdel': { const t = S.data.tasks.find((x) => x.id === +d.id); await del('task', t.id); S.data.tasks = S.data.tasks.filter((x) => x.id !== t.id); closeSheet(); render(); toast('Pendiente borrado', { fn: async () => { S.data.tasks.push(await save('task', strip(t))); render(); } }); break; }
       case 'eventack': { const c = C(+d.id); const ev = (c.events || []).map((e, n) => (n === +d.n ? { ...e, ack: true } : e)); Object.assign(c, await save('contact', { ...c, events: ev })); render(); break; }
       case 'reqcontact': { const r = S.data.requests.find((x) => x.id === +d.id); const v = r.fromContact || ''; const methods = v ? [{ type: /@/.test(v) ? 'email' : 'whatsapp', value: v }] : []; const c = await save('contact', { name: r.fromName, rubros: [], closeness: 1, methods, ...K.legacyFields(methods), metAt: today(), source: 'link' }); S.data.contacts.push(c); Object.assign(r, await save('request', { ...r, fromId: c.id, fromName: '' })); toast('Contacto agregado'); render(); break; }
-      case 'dailypush': await api('PUT', '/api/settings', { dailyPush: el.checked }); S.data.settings.dailyPush = el.checked; toast(el.checked ? 'Aviso diario activado' : 'Aviso diario apagado'); break;
       case 'toknew': { const r = await api('POST', '/api/tokens', { name: d.v }); S.newToken = r.token; await loadAdmin(); render(); break; }
       case 'tokdel': if (!confirm('¿Revocar este token? Los atajos que lo usen dejan de andar.')) return; await api('DELETE', '/api/tokens/' + d.id); S.newToken = null; await loadAdmin(); render(); break;
       case 'reqlink': await api('PUT', '/api/settings', { requestLink: d.v === 'new' ? 'new' : d.v === 'on' }); await reload(); render(); break;
@@ -1799,12 +1808,12 @@ async function boot() {
   const cache = await IDB.get('cache');
   if (!me) { // sin conexión: abrir con lo último guardado
     if (!cache) { $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>Sin conexión</h1><p class="sub">La primera vez necesitás internet para entrar. Probá de nuevo cuando tengas señal.</p><button class="btn primary full" onclick="location.reload()">Reintentar</button></div>`; return; }
-    S.data = cache.data; S.ai = false; S.offline = true; S.authed = true; invalidate(); offlineBar(); await pickShared(); render(); return;
+    S.data = normData(cache.data); S.ai = false; S.offline = true; S.authed = true; invalidate(); offlineBar(); await pickShared(); render(); return;
   }
   if (!me.authed) return renderLogin();
   S.ai = !!me.ai; S.authed = true;
   await flushQueue().catch(() => {});
-  try { await reload(); } catch (e) { if (!cache) throw e; S.data = cache.data; S.offline = true; invalidate(); }
+  try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render();
 }
 // Chat compartido desde WhatsApp mientras no había conexión (lo guardó el service worker)

@@ -66,8 +66,10 @@ async function insert(kind, data) {
 
 const app = express();
 app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
-const jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
-app.use((req, res, next) => (req.path === '/api/restore' ? jsonBig : jsonSmall)(req, res, next));
+// Cuerpos JSON: chicos para lo público, grandes solo para restaurar y mails con adjuntos
+const jsonTiny = express.json({ limit: '100kb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
+const PUBLIC_RE = /^\/api\/(public\/|passkey\/(available|login)|hook\/capture|login)/;
+app.use((req, res, next) => (req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 
 // ---------- auth ----------
@@ -173,7 +175,10 @@ app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '200kb' }), 
   } catch (e) { next(e); }
 });
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
-app.post('/api/hook/email', upload.any(), express.urlencoded({ extended: false, limit: '6mb' }), async (req, res, next) => {
+// los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
+const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
+const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024 } });
+app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: false, limit: '10mb' }), async (req, res, next) => {
   try {
     if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
@@ -198,8 +203,9 @@ app.post('/api/public/request/:token', async (req, res, next) => {
     if (b.website) return res.json({ ok: true }); // trampa para bots
     const name = String(b.name || '').trim().slice(0, 120), contact = String(b.contact || '').trim().slice(0, 160), need = String(b.need || '').trim().slice(0, 1000), target = String(b.target || '').trim().slice(0, 300);
     if (!name || !need) return res.status(400).json({ error: 'Completá tu nombre y qué necesitás' });
-    const { contact: cs } = await loadAll(); const nn = core.norm(name).trim(); const cd = core.digits(contact); const ce = contact.toLowerCase();
-    const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)) || core.norm(c.name).trim() === nn);
+    const { contact: cs } = await loadAll(); const cd = core.digits(contact); const ce = contact.toLowerCase();
+    // solo por teléfono o mail: el nombre solo no alcanza (dos personas pueden llamarse igual)
+    const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)));
     await insert('request', { fromId: match ? match.id : null, fromName: match ? '' : name, fromContact: contact, need: target ? `${need} (quiere llegar a: ${target})` : need, status: 'abierto', date: localDate(), source: 'link' });
     pushAll({ title: `Pedido de ${name}`, body: need.slice(0, 140), url: '/#/conectar' }).catch(() => {});
     res.json({ ok: true });
@@ -211,14 +217,15 @@ const challenges = new Map(); // id -> { challenge, exp }
 const putChallenge = (challenge) => { const id = crypto.randomBytes(16).toString('hex'); challenges.set(id, { challenge, exp: Date.now() + 5 * 60e3 }); return id; };
 const takeChallenge = (id) => { const c = challenges.get(id); challenges.delete(id); return c && c.exp > Date.now() ? c.challenge : null; };
 setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if (c.exp < now) challenges.delete(k); }, 600e3).unref();
-const rp = (req) => ({ rpID: process.env.RP_ID || req.hostname, origin: process.env.APP_ORIGIN || `${req.protocol}://${req.get('host')}` });
+// rpID y origen salen del mismo host (el público si hay proxy) para que no se contradigan
+const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
 app.get('/api/passkey/available', async (req, res, next) => { try { res.json({ count: (await passkeys()).length }); } catch (e) { next(e); } });
 app.post('/api/passkey/login/options', async (req, res, next) => {
   try {
     if (loginBlocked(req.ip || 'unknown')) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
-    const opts = await webauthn.generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: 'preferred', allowCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })) });
+    const opts = await webauthn.generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: 'required', allowCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })) });
     res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
   } catch (e) { next(e); }
 });
@@ -230,7 +237,7 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
     const row = (await passkeys()).find((r) => r.data.credId === resp.id);
     if (!expected || !row) { loginFailed(ip); return res.status(401).json({ error: 'No reconocí ese Face ID. Entrá con la contraseña.' }); }
     const { rpID, origin } = rp(req);
-    const v = await webauthn.verifyAuthenticationResponse({ response: resp, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: false, credential: { id: row.data.credId, publicKey: Buffer.from(row.data.publicKey, 'base64url'), counter: row.data.counter || 0, transports: row.data.transports } });
+    const v = await webauthn.verifyAuthenticationResponse({ response: resp, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true, credential: { id: row.data.credId, publicKey: Buffer.from(row.data.publicKey, 'base64url'), counter: row.data.counter || 0, transports: row.data.transports } });
     if (!v.verified) { loginFailed(ip); return res.status(401).json({ error: 'No se pudo verificar' }); }
     await pool.query(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [row.id, { counter: v.authenticationInfo.newCounter, lastUsed: new Date().toISOString() }]);
     loginFails.delete(ip); await startSession(req, res); res.json({ ok: true });
@@ -251,7 +258,7 @@ app.delete('/api/passkeys/:id', async (req, res, next) => { try { await pool.que
 app.post('/api/passkey/register/options', async (req, res, next) => {
   try {
     let uid = await getSetting('passkeyUser'); if (!uid) { uid = b64u(crypto.randomBytes(16)); await setSetting('passkeyUser', uid); }
-    const opts = await webauthn.generateRegistrationOptions({ rpName: 'Red', rpID: rp(req).rpID, userName: 'red', userDisplayName: 'Red', userID: Buffer.from(uid, 'base64url'), attestationType: 'none', excludeCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })), authenticatorSelection: { residentKey: 'preferred', userVerification: 'preferred' } });
+    const opts = await webauthn.generateRegistrationOptions({ rpName: 'Red', rpID: rp(req).rpID, userName: 'red', userDisplayName: 'Red', userID: Buffer.from(uid, 'base64url'), attestationType: 'none', excludeCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })), authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' } });
     res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
   } catch (e) { next(e); }
 });
@@ -259,7 +266,7 @@ app.post('/api/passkey/register/verify', async (req, res, next) => {
   try {
     const expected = takeChallenge(String(req.body.challengeId || '')); if (!expected) return res.status(400).json({ error: 'Se venció el pedido, probá de nuevo' });
     const { rpID, origin } = rp(req);
-    const v = await webauthn.verifyRegistrationResponse({ response: req.body.response, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: false });
+    const v = await webauthn.verifyRegistrationResponse({ response: req.body.response, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true });
     if (!v.verified || !v.registrationInfo) return res.status(400).json({ error: 'No se pudo registrar' });
     const cr = v.registrationInfo.credential;
     const r = await insert('passkey', { credId: cr.id, publicKey: b64u(cr.publicKey), counter: cr.counter || 0, transports: cr.transports || req.body.response?.response?.transports || [], name: String(req.body.name || 'Este dispositivo').slice(0, 60) });
@@ -850,7 +857,8 @@ async function todayItems(date) {
   const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const out = [];
   d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.title}${t.contactId && nm[t.contactId] ? ' (' + nm[t.contactId] + ')' : ''}`));
   core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(`Cumple ${x.c.name}`));
-  d.intro.filter((i) => i.status === 'consultando' && i.askedAt && daysSince(i.askedAt) >= 3 && (i.aOk == null || i.bOk == null)).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
+  const late = (i, s) => i[s + 'Asked'] && i[s + 'Ok'] == null && daysSince(i[s + 'AskedAt'] || i.askedAt || i.date) >= 3;
+  d.intro.filter((i) => i.status === 'consultando' && (late(i, 'a') || late(i, 'b'))).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
   if (d.inbox.length) out.push(`${d.inbox.length} para registrar`);
   return out;
 }
