@@ -117,3 +117,32 @@ test('parseCsv ignora columnas que no son datos de contacto y lee fechas de Outl
   assert.equal(o[1].birthday, '');
   assert.deepEqual(K.parseCsv('First Name,Phonetic First Name,Phone 1 - Value\nAna,ana,11 1\n')[0].methods, [{ type: 'phone', value: '11 1' }]);
 });
+
+test('quad: curva hacia el centro, más curva cuanto más lejos', () => {
+  const near = K.quad(0, 0, 10, 0, 5, 100), far = K.quad(0, 0, 300, 0, 150, 100);
+  assert.match(near.d, /^M0 0 Q5 [\d.]+ 10 0$/);
+  assert.ok(far.my > near.my); // se dobla más
+  assert.ok(far.my <= 0.55 * 100 / 2 + 0.01); // tope del factor
+});
+
+test('placeLabels: ninguna etiqueta se pisa con otra ni con un nodo', () => {
+  const items = [];
+  for (let i = 0; i < 40; i++) items.push({ id: i, x: 40 + (i % 8) * 22, y: 40 + Math.floor(i / 8) * 22, r: 6, text: 'Nombre' + i, size: 8.5, force: i === 0 });
+  const out = K.placeLabels(items, [0, 0, 300, 300]);
+  const boxes = [...out.values()].map((v) => v.box);
+  boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => assert.ok(!(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h))));
+  assert.ok(out.has(0)); // las obligatorias siempre aparecen
+  assert.ok(out.size < items.length); // las que no entran se ocultan
+});
+
+test('bubbleRing reparte burbujas alrededor y las achica si no entran', () => {
+  const P = K.bubbleRing([30, 30, 30, 30], 200, 200, 150);
+  assert.equal(P.length, 4); assert.equal(P[0].r, 30);
+  P.forEach((p) => assert.ok(Math.abs(Math.hypot(p.x - 200, p.y - 200) - 150) < 0.5));
+  const tight = K.bubbleRing(Array(30).fill(40), 200, 200, 100);
+  assert.ok(tight[0].r < 40);
+});
+
+test('cumulative cuenta contactos acumulados por mes', () => {
+  assert.deepEqual(K.cumulative(['2025-01-10', '2025-03-01', '2025-03-20'], ['2025-01', '2025-02', '2025-03']), [1, 1, 3]);
+});

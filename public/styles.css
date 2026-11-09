@@ -5,7 +5,7 @@
   --amber:#F2A541; --teal:#4FB3BF; --red:#F47C7C; --green:#7DD87D; --violet:#A78BFA; --pink:#E58AD6;
   --map-edge:#4A5160; --map-edge-me:#2A2F3A; --map-edge-lit:#C4CAD4; --glow:#141720;
   --tv-bg:#2A2440; --tv:#C9B8FC; --tt-bg:#1C3A3E; --tt:#8FD9E2; --ta-bg:#2E2A1F; --ta:#F2C27A; --tg-bg:#1F3320; --tg:#A8E8A8; --tr-bg:#3A2222; --tr:#F8A9A9;
-  --banner-bg:#211D33; --banner-bd:#3A3350; --banner-tx:#D9CCFF; --danger-bd:#4a2a2a; --toast-act:#5B3FD6; --shadow:rgba(0,0,0,.4);
+  --frost:#A9C8FF; --t-ok:#D9C7A3; --t-look:#7E8BA3; --banner-bg:#211D33; --banner-bd:#3A3350; --banner-tx:#D9CCFF; --danger-bd:#4a2a2a; --toast-act:#5B3FD6; --shadow:rgba(0,0,0,.4);
   --safe-b: env(safe-area-inset-bottom, 0px);
 }
 /* Tema claro: por preferencia del sistema (salvo que elijas oscuro) o elegido a mano */
@@ -16,7 +16,7 @@
   --amber:#C77A12; --teal:#1F8A96; --red:#D64545; --green:#2E9A44; --violet:#7651E0; --pink:#B8459F;
   --map-edge:#B3BAC6; --map-edge-me:#DADFE6; --map-edge-lit:#3A404B; --glow:#EDEFF3;
   --tv-bg:#EEE8FF; --tv:#5A3FC0; --tt-bg:#DDF3F5; --tt:#16707A; --ta-bg:#FCEFD9; --ta:#8A5300; --tg-bg:#E0F4E3; --tg:#22733A; --tr-bg:#FBE3E3; --tr:#A73333;
-  --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
+  --frost:#4F7FCC; --t-ok:#B49A68; --t-look:#8E99AE; --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
 }}
 :root[data-theme="light"]{
   color-scheme:light;
@@ -25,7 +25,7 @@
   --amber:#C77A12; --teal:#1F8A96; --red:#D64545; --green:#2E9A44; --violet:#7651E0; --pink:#B8459F;
   --map-edge:#B3BAC6; --map-edge-me:#DADFE6; --map-edge-lit:#3A404B; --glow:#EDEFF3;
   --tv-bg:#EEE8FF; --tv:#5A3FC0; --tt-bg:#DDF3F5; --tt:#16707A; --ta-bg:#FCEFD9; --ta:#8A5300; --tg-bg:#E0F4E3; --tg:#22733A; --tr-bg:#FBE3E3; --tr:#A73333;
-  --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
+  --frost:#4F7FCC; --t-ok:#B49A68; --t-look:#8E99AE; --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
 }
 *{box-sizing:border-box}
 html,body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -143,3 +143,24 @@ a.btn.primary{color:var(--on-tx)}
 .install{border-color:var(--teal)}
 .offline-bar{position:sticky;top:0;z-index:15;background:var(--ta-bg);color:var(--ta);font-size:12px;text-align:center;padding:calc(6px + env(safe-area-inset-top, 0px)) 12px 6px;border-bottom:1px solid var(--line)}
 input[type=range],input[type=checkbox]{accent-color:var(--teal)}
+
+/* --- mapa: animaciones, pantalla completa, estadísticas --- */
+@keyframes flowdash{to{stroke-dashoffset:-18}}
+@keyframes glowpulse{0%,100%{opacity:.32}50%{opacity:.6}}
+@keyframes popin{from{transform:scale(0);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes ping{from{transform:scale(1);opacity:.9}to{transform:scale(2.6);opacity:0}}
+.flow{animation:flowdash 1.2s linear infinite}
+.glow{animation:glowpulse 3.2s ease-in-out infinite}
+.pop{animation:popin .55s cubic-bezier(.2,.8,.25,1.2) backwards;transform-box:fill-box;transform-origin:center}
+.ping{animation:ping 1.8s ease-out infinite;transform-box:fill-box;transform-origin:center;pointer-events:none}
+.mapwrap{position:relative}
+.mapfs-btn{position:absolute;top:0;right:0;width:36px;height:36px;z-index:2}
+.mapwrap.fs{position:fixed;inset:0;z-index:25;background:var(--bg);padding:calc(12px + env(safe-area-inset-top,0px)) 12px 12px;overflow:auto;display:flex;align-items:center;justify-content:center}
+.mapwrap.fs #mapbox{width:min(100%,calc(100vh - 40px))}
+.mapwrap.fs .mapfs-btn{position:fixed;top:calc(12px + env(safe-area-inset-top,0px));right:12px}
+.statrow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 8px}
+.stat{text-align:left;color:inherit;padding:10px;margin:0;font-family:inherit;min-width:0}
+.stat .big{font-size:20px}
+.stat .tiny{overflow:hidden;text-overflow:ellipsis}
+@media (max-width:480px){.statrow{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (prefers-reduced-motion: reduce){.flow,.glow,.pop,.ping{animation:none!important}}

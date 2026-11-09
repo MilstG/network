@@ -215,5 +215,48 @@
     return { path, cost: dist.get(+targetId) };
   }
 
-  return { norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  // ---------- geometría del mapa ----------
+  const r1 = (v) => Math.round(v * 10) / 10;
+  // Curva suave entre dos puntos que se dobla hacia (cx, cy); cuanto más lejos están, más se dobla.
+  function quad(x1, y1, x2, y2, cx, cy, fmax = 0.55) {
+    const mx = (x1 + x2) / 2, my = (y1 + y2) / 2; const f = Math.min(fmax, Math.hypot(x2 - x1, y2 - y1) / 420);
+    const qx = mx + (cx - mx) * f, qy = my + (cy - my) * f;
+    return { d: `M${r1(x1)} ${r1(y1)} Q${r1(qx)} ${r1(qy)} ${r1(x2)} ${r1(y2)}`, mx: r1(0.25 * x1 + 0.5 * qx + 0.25 * x2), my: r1(0.25 * y1 + 0.5 * qy + 0.25 * y2) };
+  }
+  // Sector de corona circular (para teñir cada rubro en los anillos)
+  function annular(cx, cy, ri, ro, a1, a2) {
+    const p = (r, a) => `${r1(cx + r * Math.cos(a))} ${r1(cy + r * Math.sin(a))}`; const lg = a2 - a1 > Math.PI ? 1 : 0;
+    return `M${p(ro, a1)} A${ro} ${ro} 0 ${lg} 1 ${p(ro, a2)} L${p(ri, a2)} A${ri} ${ri} 0 ${lg} 0 ${p(ri, a1)} Z`;
+  }
+  // Ubica etiquetas sin que se pisen entre sí ni con los nodos. items: {id,x,y,r,text,size,force}, ordenados por prioridad.
+  // Prueba abajo, arriba, derecha e izquierda; si no entra y no es obligatoria, la oculta.
+  function placeLabels(items, bounds, reserved = []) {
+    const placed = reserved.slice(); const out = new Map();
+    const hitBox = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    const hitCircle = (n, b) => { const dx = n.x - Math.max(b.x, Math.min(n.x, b.x + b.w)), dy = n.y - Math.max(b.y, Math.min(n.y, b.y + b.h)); return dx * dx + dy * dy < n.r * n.r; };
+    for (const it of items) {
+      const w = String(it.text).length * it.size * 0.56 + 2, h = it.size + 1;
+      const cands = [[it.x, it.y + it.r + it.size + 1, 'middle'], [it.x, it.y - it.r - 3, 'middle'], [it.x + it.r + 3, it.y + it.size / 2 - 1, 'start'], [it.x - it.r - 3, it.y + it.size / 2 - 1, 'end']];
+      let got = null;
+      for (const [x, y, anchor] of cands) {
+        const box = { x: anchor === 'middle' ? x - w / 2 : anchor === 'start' ? x : x - w, y: y - it.size, w, h };
+        if (bounds && (box.x < bounds[0] || box.y < bounds[1] || box.x + box.w > bounds[2] || box.y + box.h > bounds[3])) continue;
+        if (placed.some((p) => hitBox(p, box)) || items.some((n) => n !== it && hitCircle(n, box))) continue;
+        got = { x: r1(x), y: r1(y), anchor, box }; break;
+      }
+      if (!got && it.force) { const y = it.y + it.r + it.size + 1; got = { x: r1(it.x), y: r1(y), anchor: 'middle', box: { x: it.x - w / 2, y: y - it.size, w, h } }; }
+      if (got) { placed.push(got.box); out.set(it.id, got); }
+    }
+    return out;
+  }
+  // Burbujas alrededor de un centro, con espacio proporcional a su tamaño. sizes: radios. Devuelve [{x,y,r}].
+  function bubbleRing(sizes, cx, cy, R, gap = 14) {
+    const need = sizes.reduce((s, r) => s + 2 * r + gap, 0); const k = Math.min(1, (2 * Math.PI * R) / (need || 1));
+    let a = -Math.PI / 2; const tot = sizes.reduce((s, r) => s + 2 * r * k + gap, 0);
+    return sizes.map((r) => { const span = (2 * Math.PI * (2 * r * k + gap)) / (tot || 1); const m = a + span / 2; a += span; return { x: r1(cx + R * Math.cos(m)), y: r1(cy + R * Math.sin(m)), r: r1(r * k), a: m }; });
+  }
+  // Contactos acumulados por mes (para la curva de evolución). months: ['2025-01', …]
+  const cumulative = (dates, months) => months.map((m) => dates.filter((d) => String(d).slice(0, 7) <= m).length);
+
+  return { quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

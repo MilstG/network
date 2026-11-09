@@ -5,10 +5,13 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 ## Qué hace
 
 **Red**
-- Dos vistas del mapa:
-  - **Anillos:** cada contacto se ubica según cercanía y se colorea por rubro.
-  - **Grafo interactivo:** podés arrastrar nodos, hacer zoom con dos dedos y tocar un nodo para ver su vecindario.
-- **Evolución:** un slider muestra cómo creció la red mes a mes.
+- **Anillos:** cercanía en anillos con nombre, rubros en sectores teñidos, vínculos curvos y tenues. El tamaño de cada persona dice cuántos grupos une (puentes), las relaciones cálidas brillan y las que se enfrían se ven escarchadas. Las intros sugeridas son líneas animadas con un **+** para presentar.
+- **Grupos (redes grandes):** con más de 40 contactos el mapa arranca resumido: tu núcleo alrededor tuyo y el resto en burbujas por rubro (tamaño = gente, anillo = cuántos se enfrían, grosor = vínculos entre grupos). Marca los **huecos** (grupos que no se tocan). Tocás un grupo y se abre con sus personas más importantes y quién lo conecta con otros mundos.
+- **El mundo de una persona:** sus vínculos, a qué grupos llega a un salto, qué intro conviene hacer y cuántos grupos une.
+- **Grafo:** fuerzas agrupadas por rubro, arrastre, zoom con dos dedos.
+- **Colorear por** rubro, temperatura o cercanía, y filtros: núcleo, puentes, se enfrían.
+- **Evolución:** ▶ reproduce cómo creció la red mes a mes; los nuevos aparecen con un pulso. Pantalla completa para el mapa.
+- **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar.
 - **Bandeja y resumen:** un aviso de encuentros pendientes de registrar y el resumen semanal.
 
 **Dinámicas**
