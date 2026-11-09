@@ -16,7 +16,7 @@ function tzOffsetMs(d, zone = APP_TZ) {
   return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(d.getTime() / 1000) * 1000;
 }
 const localDate = (d = new Date(), zone = APP_TZ) => { const p = tzParts(d, zone); return `${p.year}-${p.month}-${p.day}`; };
-const localClock = (d = new Date(), zone = APP_TZ) => { const p = tzParts(d, zone); return { hour: +p.hour, weekday: p.weekday, date: `${p.year}-${p.month}-${p.day}` }; };
+const localClock = (d = new Date(), zone = APP_TZ) => { const p = tzParts(d, zone); return { hour: +p.hour, minute: +p.minute, weekday: p.weekday, date: `${p.year}-${p.month}-${p.day}` }; };
 const validZone = (z) => { try { new Intl.DateTimeFormat('en-US', { timeZone: z }); return true; } catch (_) { return false; } };
 
 // Fechas ICS: UTC ("Z"), con TZID, o flotantes (se toman en APP_TZ). Las fechas sin hora quedan al mediodía.

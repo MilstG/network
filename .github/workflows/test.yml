@@ -17,3 +17,29 @@ jobs:
         run: node --check server.js && node --check lib.js && node --check public/app.js && node --check public/core.js && node --check public/sw.js
       - name: Tests
         run: npm test
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: red_e2e
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Playwright (Chromium)
+        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Prueba en el navegador
+        run: npm run e2e
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/red_e2e
+          E2E_RESET: '1'
+          APP_TZ: America/Argentina/Buenos_Aires

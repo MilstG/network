@@ -333,7 +333,9 @@
       if (!k || !Array.isArray(i.tokens)) return;
       i.tokens.forEach((t) => f.set(t, Math.min(1.5, Math.max(0.2, (f.get(t) || 1) * k))));
     });
-    return (t) => f.get(t) || 1;
+    const fn = (t) => f.get(t) || 1;
+    fn.entries = [...f.entries()]; // para mostrar qué aprendió
+    return fn;
   }
   // vCard 3.0 para pasar un contacto (sin notas: solo nombre, rubro y medios de contacto)
   function buildVcard(c) {

@@ -51,6 +51,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Quién te lo presentó y a quién te presentó.
 - Balance de favores e historial.
 - **Brief con IA** antes de verlo. Si conectaste el calendario, ~30 minutos antes de una reunión con alguien de tu red te llega un aviso que abre el brief, y en Hoy ves las reuniones del día.
+- **Recordatorios en la ficha:** "escribirle a Paula el 15 por la mudanza", con hora opcional (te llega un aviso a esa hora). El día que toca, en Hoy tenés el botón para escribirle con el motivo, y registrarlo cierra el recordatorio. Cualquier pendiente también puede llevar hora.
+- **Árbol de presentaciones:** quién te presentó a quién, quién te abrió más puertas (Dinámicas y #/arbol) y, en cada ficha, a cuántos conociste a través de esa persona.
 - **Quién te lo presentó:** al cargarlo (en el formulario o contando un encuentro), esas dos personas quedan vinculadas en la red automáticamente.
 - **Edición rápida:** tocá qué ofrece, qué busca, qué le interesa o las notas y se editan ahí mismo.
 - **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Resumen → Papelera con sus vínculos e intros.
@@ -65,6 +67,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Carga de datos**
 - **Atajo de Siri:** "Oye Siri, anotá en Red…" manda lo que dictás a la bandeja (Resumen → Atajos tiene el paso a paso y el token).
+- **Compartir desde cualquier app (iPhone):** un Atajo en la hoja de compartir manda chats, mails o links a la bandeja (Resumen → Atajos tiene el paso a paso).
 - **Mail reenviado:** con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare) apuntado a `/api/hook/email?token=…`, cada mail cae en la bandeja.
 - **Foto:** una tarjeta personal, una nota a mano o una captura; Claude arma el contacto, los pendientes y lo demás para que lo revises.
 - **Novedades de vida:** cambios de trabajo, mudanzas, hijos… Claude las detecta en lo que contás y te las propone como excusa para escribir.
@@ -75,6 +78,9 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Resumen → Seguridad).
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
 - **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
+- **Cerrar el círculo:** cuando una intro da fruto, Hoy te propone contarle y agradecerle a quien te presentó a esa persona.
+- **Pedidos sin novedad:** un pedido abierto hace más de 2 semanas aparece en Hoy para preguntar si sigue en pie (con el mensaje listo) o cerrarlo.
+- **Completar perfiles:** una vez por día, Hoy te pregunta a qué se dedica y qué busca alguien con el perfil vacío. Lo dictás y Claude lo ordena.
 - **Devolvé la mano:** en Hoy aparece quién te hizo un favor que todavía no devolviste, y si busca algo, quién de tu red lo puede ayudar.
 - **Calendario:** cada 30 minutos revisa las reuniones que terminaron y te pregunta cómo fueron.
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
@@ -89,6 +95,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 ## IA (Claude)
 - **Etiquetado automático:** cada vez que guardás un contacto, Claude normaliza qué ofrece, qué busca, qué le interesa y su sector, con términos canónicos. Así "capital" y "fondos" coinciden, y también "busca local" con "tiene planta baja comercial". Con esas etiquetas trabaja también el matching local.
 - **Matchmaker semanal:** propone intros, ideas y huecos de la red. Se guarda en cache y se puede refrescar con "Pensar con IA".
+- **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
 - **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Resumen → Privacidad con Claude podés dejar de mandar tus notas.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
@@ -125,3 +132,9 @@ DATABASE_URL=postgres://... APP_PASSWORD=algo ANTHROPIC_API_KEY=... npm start
 ```
 
 Tests (sin base de datos): `npm test`. También corren solos en GitHub en cada cambio.
+
+Prueba en el navegador (levanta el servidor con un Claude simulado y recorre los flujos principales; necesita Playwright y una base **de prueba**, que se borra al empezar):
+```
+E2E_RESET=1 DATABASE_URL=postgres://.../red_e2e npm run e2e
+```
+En GitHub corre sola en cada cambio, con su propio Postgres.
