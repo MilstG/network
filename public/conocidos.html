@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>¿A quién conocés?</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--on:#0F1115;--ok:#7DD87D;--err:#F47C7C}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--on:#FFFFFF;--ok:#2E9A44;--err:#D64545}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(32px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 6px}
+p{color:var(--mut);line-height:1.5;margin:0 0 20px;font-size:15px}
+label{display:block;font-size:13px;color:var(--mut);margin:14px 0 6px}
+input,textarea{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+textarea{min-height:110px;resize:vertical}
+input:focus-visible,textarea:focus-visible{outline:2px solid #4FB3BF;outline-offset:1px}
+button{margin-top:20px;width:100%;height:48px;border:none;border-radius:10px;background:var(--tx);color:var(--on);font:inherit;font-weight:600;font-size:15px;cursor:pointer}
+button:disabled{opacity:.6}
+.trap{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+#msg{margin-top:14px;font-size:14px;min-height:20px}
+.done{text-align:center;padding-top:40px}
+fieldset{border:1px solid var(--line);border-radius:12px;padding:4px 14px 14px;margin:14px 0 0}
+legend{font-size:13px;color:var(--mut);padding:0 6px}
+.add{background:none;color:var(--tx);border:1px dashed var(--line);margin-top:12px;height:42px}
+small{color:var(--mut);font-size:13px;line-height:1.4;display:block;margin-top:14px}
+</style>
+</head>
+<body>
+<main>
+  <form id="f" novalidate>
+    <h1>¿A quién me podrías presentar?</h1>
+    <p>Contame qué hace gente que conocés y que me puede servir conocer. Cuando necesite algo de eso, te pregunto primero si te parece presentarnos.</p>
+    <label for="name">Tu nombre</label><input id="name" required autocomplete="name">
+    <label for="contact">Tu WhatsApp o mail (para saber que sos vos)</label><input id="contact" autocomplete="email">
+    <div id="people"></div>
+    <button type="button" class="add" id="add">+ Otra persona</button>
+    <small>Solo guardo qué hace y qué es tuyo. No pongas sus teléfonos ni mails: si hace falta, te los pido a vos.</small>
+    <div class="trap" aria-hidden="true"><label for="website">No completar</label><input id="website" tabindex="-1" autocomplete="off"></div>
+    <button type="submit">Enviar</button>
+    <div id="msg" role="status" aria-live="polite"></div>
+  </form>
+</main>
+<script>
+(function () {
+  var f = document.getElementById('f'), msg = document.getElementById('msg'), box = document.getElementById('people'), n = 0;
+  var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  function row() {
+    if (n >= 8) return; n++; var i = n;
+    var fs = document.createElement('fieldset'); fs.className = 'p';
+    fs.innerHTML = '<legend>Persona ' + i + '</legend>' +
+      '<label for="r' + i + '">A qué se dedica</label><input id="r' + i + '" class="role" placeholder="Ej: escribana, tiene una bodega, abogado laboral">' +
+      '<label for="w' + i + '">Qué es tuyo (opcional)</label><input id="w' + i + '" class="rel" placeholder="Ej: mi cuñada, ex socio, vecino">' +
+      '<label for="n' + i + '">Nombre (opcional)</label><input id="n' + i + '" class="nm">' +
+      '<label for="c' + i + '">Dónde está (opcional)</label><input id="c' + i + '" class="city" placeholder="Ciudad">';
+    box.appendChild(fs);
+  }
+  row(); row();
+  document.getElementById('add').addEventListener('click', row);
+  f.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var people = [].map.call(box.querySelectorAll('fieldset'), function (fs) { return { role: fs.querySelector('.role').value.trim(), relation: fs.querySelector('.rel').value.trim(), name: fs.querySelector('.nm').value.trim(), city: fs.querySelector('.city').value.trim() }; }).filter(function (x) { return x.role; });
+    var data = { name: document.getElementById('name').value.trim(), contact: document.getElementById('contact').value.trim(), website: document.getElementById('website').value, people: people };
+    if (!data.name || !people.length) { msg.style.color = 'var(--err)'; msg.textContent = 'Completá tu nombre y a qué se dedica al menos una persona.'; return; }
+    var b = f.querySelector('button[type=submit]'); b.disabled = true; msg.textContent = '';
+    fetch('/api/public/ext/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); })
+      .then(function () { f.innerHTML = '<div class="done"><h1>¡Gracias!</h1><p>Me quedó anotado. Si necesito algo de esto, te escribo antes.</p></div>'; })
+      .catch(function (err) { msg.style.color = 'var(--err)'; msg.textContent = err.message; b.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

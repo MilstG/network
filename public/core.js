@@ -322,6 +322,16 @@
       .sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || String(a.seeksAt || '').localeCompare(String(b.seeksAt || '')));
   }
 
+
+  // Qué intros te funcionaron: por cada par de rubros, cuántas dieron fruto contra cuántas no (con suavizado).
+  // intros: [{a, b, status}], groupOf(id) → rubro. Devuelve (ga, gb) → factor entre 0.7 y 1.4 para las sugerencias.
+  function outcomeBoost(intros, groupOf) {
+    const m = new Map(); const key = (x, y) => [x || '', y || ''].sort().join('|');
+    intros.forEach((i) => { const ok = i.status === 'dio_fruto' ? 1 : i.status === 'descartada' || i.status === 'no_funciono' ? 0 : null; if (ok == null) return;
+      const k = key(groupOf(i.a), groupOf(i.b)); const x = m.get(k) || { ok: 0, n: 0 }; x.ok += ok; x.n += 1; m.set(k, x); });
+    // neutro = 1; se aleja de 1 según la tasa de éxito y cuántas hubo (con 4 o más pesa del todo)
+    return (ga, gb) => { const x = m.get(key(ga, gb)); if (!x) return 1; const rate = (x.ok + 1) / (x.n + 2); return Math.round(Math.min(1.4, Math.max(0.7, 1 + (rate - 0.5) * 0.8 * Math.min(1, x.n / 4))) * 100) / 100; };
+  }
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
   // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
@@ -413,7 +423,7 @@
     const byIntro = new Map(); contacts.forEach((c) => { if (c.introducedBy) { if (!byIntro.has(+c.introducedBy)) byIntro.set(+c.introducedBy, []); byIntro.get(+c.introducedBy).push(c.id); } });
     byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, 'los presentó la misma persona'); });
     gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, `estuvieron en ${e.title || 'el mismo evento'}`); });
-    interactions.forEach((it) => { const L = it.contactIds || []; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 3, 'los viste juntos'); });
+    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || 'los viste juntos'); });
     const rub = (c) => norm((c.rubros || [])[0]?.name || ''); const byRub = new Map(); contacts.forEach((c) => { const r = rub(c); if (!r) return; if (!byRub.has(r)) byRub.set(r, []); byRub.get(r).push(c.id); });
     S.forEach((x) => { if (x.score <= 0) return; const ca = contacts.find((c) => c.id === x.a), cb = contacts.find((c) => c.id === x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
     return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [`${x.common} amigos en común`] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
@@ -697,5 +707,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, linkCost, chatParticipants, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, linkCost, chatParticipants, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

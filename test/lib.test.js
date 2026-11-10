@@ -112,3 +112,10 @@ test('viajes y eventos: referencias a contactos al unir, restaurar y esconder', 
   const v = lib.hideContacts({ contact: [{ id: 1 }, { id: 2 }], trip: [{ seen: [1, 2] }], gathering: [{ attendees: [1, 2], met: [1] }] }, new Set([1]));
   assert.deepEqual(v.trip[0].seen, [2]); assert.deepEqual(v.gathering[0].attendees, [2]); assert.deepEqual(v.gathering[0].met, []);
 });
+
+test('emailPeople: De, Para y CC de distintos proveedores, sin repetir', () => {
+  const out = lib.emailPeople({ FromFull: { Email: 'A@x.com', Name: 'Ana' }, To: '"Paz, Beto" <beto@y.com>, c@z.com', Cc: 'Ana <a@x.com>', CcFull: [{ Email: 'd@w.com', Name: 'Dani' }] });
+  assert.deepEqual(out.map((p) => p.email), ['a@x.com', 'beto@y.com', 'c@z.com', 'd@w.com']);
+  assert.equal(out[1].name, 'Paz, Beto');
+  assert.deepEqual(lib.emailPeople({ To: 'no es un mail' }), []);
+});

@@ -44,7 +44,7 @@ const IDB = (() => {
   return { get: (k) => tx('readonly', (st) => st.get(k)).catch(() => null), set: (k, v) => tx('readwrite', (st) => st.put(v, k)).catch(() => {}), del: (k) => tx('readwrite', (st) => st.delete(k)).catch(() => {}) };
 })();
 // solo el CRUD (y ajustes) se guarda en cola sin conexión; acciones como /api/intro/5/optin necesitan red
-const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|trip|gathering|settings|relations\/bulk)(\/-?\d+)?(\?.*)?$/;
+const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|trip|gathering|ext|settings|relations\/bulk)(\/-?\d+)?(\?.*)?$/;
 let tmpSeq = LS.get('red.tmpseq', -1);
 const nextTmp = () => { tmpSeq -= 1; LS.set('red.tmpseq', tmpSeq); return tmpSeq; };
 const queue = () => LS.get('red.queue', []);
@@ -115,7 +115,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
 // Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
-function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
+function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings', 'exts'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
 // Sincronización liviana: con lo guardado en el teléfono, se piden solo los cambios (y la lista de ids, para ver lo borrado).
 // Una vez por semana, o si algo no cierra, se baja todo.
 async function reload(full) {
@@ -134,7 +134,10 @@ async function reload(full) {
   S.sync = { at: syncAt, trash: trashKey, full: partial ? sy.full : Date.now() };
   invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now(), sync: S.sync });
 }
-async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
+async function save(kind, obj) {
+  // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
+  if (kind === 'contact' && 'seeks' in obj) { const old = obj.id ? C(obj.id) : null; if (!old || (old.seeks || '') !== (obj.seeks || '')) obj = { ...obj, seeksAt: today() }; }
+  const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
 // ---------------- texto / matching ----------------
@@ -196,7 +199,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -250,7 +253,9 @@ function pairInfo(a, b, level = sugLevel()) {
   return { score: score + (K.samePlace(a, b) === 'city' ? 0.4 : 0), type, reason, ok: aiOk || m.ok };
 }
 
-let _sugs = null;
+let _sugs = null; let _ob = null;
+// los cruces de rubros que te dieron fruto suben; los que descartaste, bajan
+const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : '')));
 function computeSuggestions(level) {
   const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
   (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (+x.score || 6), ai: true }); });
@@ -259,7 +264,7 @@ function computeSuggestions(level) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
     const p = pairInfo(a, b, level); if (!p.ok || !p.reason) continue;
-    out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10 });
+    out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: (p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10) * outcomeBoost()(groupOf(a), groupOf(b)) });
   }
   return out.sort((p, q) => q.score - p.score).slice(0, 40);
 }
@@ -267,7 +272,10 @@ function suggestions() { return _sugs || (_sugs = computeSuggestions(sugLevel())
 
 let _bc = null;
 const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
-const warmPath = (targetId) => K.warmPath(S.data.contacts, adjacency(), targetId);
+// vínculos por pareja (para su fuerza y fecha); el camino más cálido pasa por los vínculos fuertes
+let _rm = null;
+const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(r.a, r.b), r])));
+const warmPath = (targetId) => { const d0 = today(); return K.warmPath(S.data.contacts, adjacency(), targetId, (a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0)); };
 
 function favorBalance(id) {
   const f = S.data.favors.filter((x) => x.contactId === +id);
@@ -338,6 +346,103 @@ function render() {
   if (p === 'contacto' && sub === 'brief') { history.replaceState(null, '', '#/contacto/' + id); render.last = location.hash; const c = C(+id); if (S.ai && c && !c.private) openBrief(c.id); }
   markJobButtons();
   if (p === 'resumen' && !S.admin && S.authed && !S.offline) loadAdmin().then(() => { if (route()[0] === 'resumen') render(); }).catch(() => {});
+}
+
+// ---------------- red extendida: gente que tus contactos conocen y vos no ----------------
+// Solo qué hace, qué es de quien la conoce y dónde está: nunca teléfonos ni mails de terceros.
+// status: 'ok' (cargado) · 'nuevo' (te lo contaron por el link, falta que lo confirmes) · 'pendiente' (le preguntaste a alguien y falta la respuesta)
+const EXT_REVIEW_DAYS = 365;
+const extOk = (e) => (!e.status || e.status === 'ok') && C(e.via);
+const extsOf = (id) => S.data.exts.filter((e) => extOk(e) && +e.via === +id);
+const extTitle = (e) => (e.name ? `${e.name} · ${e.role}` : e.role || 'Alguien');
+const extRel = (e) => (e.relation ? `${e.relation} de ${firstName(cname(e.via))}` : `lo conoce ${firstName(cname(e.via))}`);
+const extDot = '<span aria-hidden="true" style="width:28px;height:28px;flex:none;border-radius:50%;border:1.5px dashed var(--mut)"></span>';
+function extMatches(q) {
+  const qt = q instanceof Set ? q : tokens(q); if (!qt.size) return [];
+  return S.data.exts.filter(extOk).map((e) => ({ e, s: overlap(qt, tokens([e.role, e.rubro, e.name, e.city].join(' '))).length })).filter((x) => x.s)
+    .sort((a, b) => b.s - a.s || (C(b.e.via).closeness || 2) - (C(a.e.via).closeness || 2)).map((x) => x.e);
+}
+const extCard = (e) => `<div class="card row">${extDot}<div class="grow clickable small" data-act="extedit" data-id="${e.id}"><b>${esc(extTitle(e))}</b><div class="tiny muted">${esc([extRel(e), e.city].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="extintro" data-id="${e.id}">Pedir intro a ${esc(firstName(cname(e.via)))}</button></div>`;
+const extIntroMsg = (e) => { const v = C(e.via); return `Hola ${firstName(v.name)}! ¿Cómo andás? Te quería pedir un favor: ¿me presentarías a ${e.name || (e.relation ? 'tu ' + e.relation : 'la persona que me contaste')}${e.role ? ` (${e.role})` : ''}? Te cuento para qué cuando hablemos.`; };
+// A quién preguntarle "¿conocés a alguien que…?" cuando nadie de tu red lo hace: los más cercanos que más gente conocen,
+// primero los que son de algo afín.
+function askers(r) {
+  const af = (r?.afines || []).map((x) => C(x.id)).filter(Boolean);
+  const hubs = S.data.contacts.filter((c) => (c.closeness || 2) >= 3).sort((a, b) => (adjacency().get(b.id)?.size || 0) + (b.closeness || 2) * 2 - (adjacency().get(a.id)?.size || 0) - (a.closeness || 2) * 2);
+  return [...new Map([...af, ...hubs].map((c) => [c.id, c])).values()].slice(0, 3);
+}
+function sheetExt(o = {}) {
+  const v = o.via && C(o.via) ? +o.via : null; const isNew = !o.id || o.status !== 'ok';
+  openSheet(`<h2>${isNew ? 'Alguien que conoce' + (v ? ` ${esc(firstName(cname(v)))}` : '') : esc(extTitle(o))}</h2><div class="small muted" style="margin:-4px 0 10px">${o.viaName && !v ? `Te lo contó <b>${esc(o.viaName)}</b>, que no está en tu red: elegí a quién se lo anotás. ` : ''}Solo qué hace y qué es de quien lo conoce. Sin teléfonos ni mails.</div>
+  <form id="fext" data-id="${o.id || ''}">
+  <label for="x-via-q">Quién lo conoce</label>${cpick('x-via', { value: v, create: true, label: 'Quién lo conoce' })}
+  <label for="x-role">A qué se dedica</label><input id="x-role" required value="${esc(o.role || '')}" placeholder="Ej: escribana, tiene una bodega">
+  <div class="grid2"><div><label for="x-rel">Qué es de esa persona</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="cuñado, ex socio…"></div><div><label for="x-name">Nombre (opcional)</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
+  <div class="grid2"><div><label for="x-rub">Rubro (opcional)</label><input id="x-rub" value="${esc(o.rubro || '')}"></div><div><label for="x-city">Dónde está (opcional)</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div>
+  ${o.id && o.status === 'ok' ? `<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-act="extpromote" data-id="${o.id}">Ya lo conocí: pasarlo a contacto</button><button type="button" class="btn sm" data-act="extintro" data-id="${o.id}">Pedir intro</button><button type="button" class="btn sm" data-act="extdel" data-id="${o.id}" style="color:var(--red)">Borrar</button></div>` : ''}</form>`);
+}
+async function extSaveForm(f) {
+  const via = cpVal('x-via')[0]; const v = (x) => document.getElementById(x).value.trim();
+  if (!via) { toast('Elegí quién lo conoce'); return; } if (!v('x-role')) { toast('Contame a qué se dedica'); return; }
+  const id = +f.dataset.id || null; const old = id ? S.data.exts.find((e) => e.id === id) || {} : {};
+  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: v('x-rub'), city: v('x-city'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
+  S.data.exts = S.data.exts.filter((e) => e.id !== r.id).concat(r); if (old.status && old.status !== 'ok') checkinDone();
+  closeSheet(); render(); toast(`Anotado: ${firstName(cname(via))} conoce a ${extTitle(r)}`);
+}
+async function extPromote(e) {
+  const nm = e.name || e.role.charAt(0).toUpperCase() + e.role.slice(1);
+  const c = await save('contact', { name: nm, rubros: e.rubro ? [{ name: e.rubro, role: e.role }] : [], canHelp: e.role, city: e.city || '', closeness: 2, introducedBy: +e.via, metAt: today() });
+  S.data.contacts.push(c); await ensureRelation(c.id, +e.via, 'presentado'); await del('ext', e.id); S.data.exts = S.data.exts.filter((x) => x.id !== e.id);
+  closeSheet(); go('contacto/' + c.id); toast(`${nm} ya es contacto: te lo presentó ${firstName(cname(e.via))}`);
+}
+
+// ---------------- tu minuto de la semana: 3 preguntas de un toque para que los datos sigan al día ----------------
+const weekKey = () => { const d = new Date(today() + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return 'red.checkin.' + d.toISOString().slice(0, 10); };
+const CHECKIN_MAX = 3;
+const checkinCount = () => +LS.get(weekKey(), 0) || 0;
+function checkinDone() { LS.set(weekKey(), checkinCount() + 1); }
+function checkinQuestions() {
+  const out = []; const d0 = today();
+  S.data.exts.filter((e) => e.status === 'nuevo').forEach((e) => out.push({ k: 'xn' + e.id, kind: 'extnew', e }));
+  S.data.exts.filter((e) => e.status === 'pendiente' && C(e.via) && daysSince(e.date || d0) >= 2).forEach((e) => out.push({ k: 'xp' + e.id, kind: 'extask', e }));
+  K.staleSeeks(S.data.contacts.map((c) => ({ ...c, seeksAt: c.seeksAt || c.reviewedAt })), d0).slice(0, 3).forEach((c) => out.push({ k: 'sk' + c.id, kind: 'seeks', c }));
+  graphAsks().slice(0, 3).forEach((p) => out.push({ k: 'kn' + pairKey(p.a, p.b), kind: 'know', p }));
+  S.data.exts.filter((e) => extOk(e) && daysSince(e.reviewedAt || e.date || d0) >= EXT_REVIEW_DAYS).slice(0, 2).forEach((e) => out.push({ k: 'xr' + e.id, kind: 'extrev', e }));
+  // intercaladas: no tres preguntas iguales seguidas
+  const by = new Map(); out.forEach((q) => { if (!by.has(q.kind)) by.set(q.kind, []); by.get(q.kind).push(q); });
+  const mixed = []; while ([...by.values()].some((l) => l.length)) by.forEach((l) => { if (l.length) mixed.push(l.shift()); });
+  const hide = hoyHidden(); return mixed.filter((q) => !hide.has(q.k));
+}
+function checkinCard() {
+  const qs = checkinQuestions(); const n = checkinCount(); const urgent = qs.filter((q) => q.kind === 'extnew');
+  if (!qs.length || (n >= CHECKIN_MAX && !urgent.length)) return '';
+  const q = n >= CHECKIN_MAX ? urgent[0] : qs[0]; const b = (act, label, extra = '', primary = false) => `<button class="btn sm${primary ? ' primary' : ''}" data-act="${act}" ${extra}>${label}</button>`;
+  let body = '', acts = '';
+  if (q.kind === 'extnew') { const e = q.e; body = `<b>${esc(e.via && C(e.via) ? cname(e.via) : e.viaName || 'Alguien')} te contó que conoce a ${esc(extTitle(e))}</b>${e.relation ? `<br><span class="muted">${esc(e.relation)}${e.city ? ' · ' + esc(e.city) : ''}</span>` : ''}`; acts = b('extaccept', 'Guardar', `data-id="${e.id}"`, true) + b('extdel', 'Descartar', `data-id="${e.id}" data-ck="1"`); }
+  if (q.kind === 'extask') { const e = q.e; body = `<b>¿Qué te respondió ${esc(firstName(cname(e.via)))} sobre «${esc(e.role)}»?</b>`; acts = b('extaccept', 'Conoce a alguien', `data-id="${e.id}"`, true) + b('extdel', 'No conoce', `data-id="${e.id}" data-ck="1"`) + b('extlater', 'Todavía no', `data-id="${e.id}"`); }
+  if (q.kind === 'seeks') { const c = q.c; body = `<b>¿${esc(firstName(c.name))} sigue buscando «${esc(c.seeks)}»?</b><br><span class="muted">Lo usan las sugerencias de intros.</span>`; acts = b('ckseek', 'Sigue', `data-id="${c.id}" data-v="si"`, true) + b('ckseek', 'Ya no', `data-id="${c.id}" data-v="no"`) + b('profile', 'Cambió', `data-id="${c.id}"`); }
+  if (q.kind === 'know') { const p = q.p; body = `<b>¿${esc(cname(p.a))} y ${esc(cname(p.b))} se conocen?</b><br><span class="muted">${esc(p.why.join(' · '))}</span>`; const ab = `data-a="${p.a}" data-b="${p.b}"`; acts = b('gknow', 'Mucho', `${ab} data-v="1" data-s="3"`, true) + b('gknow', 'Un poco', `${ab} data-v="1" data-s="1"`) + b('gknow', 'No', `${ab} data-v="0"`) + b('gknow', 'No sé', `${ab} data-v="skip"`); }
+  if (q.kind === 'extrev') { const e = q.e; body = `<b>¿${esc(firstName(cname(e.via)))} sigue conociendo a ${esc(extTitle(e))}?</b><br><span class="muted">Lo anotaste hace más de un año.</span>`; acts = b('extkeep', 'Sí', `data-id="${e.id}"`, true) + b('extdel', 'Borrar', `data-id="${e.id}" data-ck="1"`); }
+  return `<div class="card col" style="gap:8px;border-color:var(--teal)"><div class="row" style="justify-content:space-between"><span class="tiny" style="color:var(--teal)">Tu minuto de la semana${n < CHECKIN_MAX ? ` · ${n + 1} de ${Math.min(CHECKIN_MAX, n + qs.length)}` : ''}</span><button class="icon-btn" style="width:32px;height:32px" data-act="ckskip" data-k="${esc(q.k)}" aria-label="Saltear esta pregunta">${I.x}</button></div><div class="small" style="line-height:1.45">${body}</div><div class="row" style="flex-wrap:wrap;gap:8px">${acts}</div></div>`;
+}
+
+// ---------------- grupo de WhatsApp → quiénes se conocen ----------------
+function waResult() {
+  const W = S.wa; if (!W) return '';
+  const ok = W.list.filter((x) => x.id); const miss = W.list.filter((x) => !x.id); const on = ok.filter((x) => x.on);
+  const pairs = (on.length * (on.length - 1)) / 2;
+  return `<div class="section">${W.list.length} en el grupo · ${ok.length} de tu red</div>
+  ${ok.length ? `<div class="list-check">${ok.map((x) => `<label class="check"><input type="checkbox" class="wa-on" data-id="${x.id}" ${x.on ? 'checked' : ''}><span class="grow">${esc(cname(x.id))}${norm(cname(x.id)) !== norm(x.name) ? `<span class="tiny muted"> · en el chat: ${esc(x.name)}</span>` : ''}</span></label>`).join('')}</div>` : '<div class="small muted">Nadie del grupo está en tu red con el mismo nombre o teléfono.</div>'}
+  ${miss.length ? `<div class="tiny muted" style="margin-top:8px;line-height:1.5">No están en tu red: ${esc(miss.slice(0, 20).map((x) => x.name).join(', '))}${miss.length > 20 ? ` y ${miss.length - 20} más` : ''}</div>` : ''}
+  ${on.length >= 2 ? `<button class="btn primary full" style="margin-top:12px" data-act="wasave">Anotar que se conocen (${pairs} vínculo${pairs === 1 ? '' : 's'})</button>` : ''}`;
+}
+function waParse(text) {
+  const names = K.chatParticipants(text);
+  if (!names.length) { toast('No encontré mensajes: exportá el chat "sin archivos" y subí el .txt'); return; }
+  if (names.length > 80) toast('Es un grupo muy grande: revisá bien a quiénes tildás');
+  S.wa = { list: K.matchNames(names, S.data.contacts).map((x) => ({ ...x, on: !!x.id })) };
+  const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult();
 }
 
 // ---------------- RED ----------------
@@ -762,6 +867,7 @@ function vMundo(id) {
   b += `<div class="card col" style="gap:12px"><div class="row">${av(c, 'lg')}<div class="grow"><div class="b" style="font-size:18px">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(' · ') || 'Sin rubro')}</div><div class="tiny" style="color:${tl === 'cold' ? 'var(--frost)' : tl === 'warm' ? 'var(--amber)' : 'var(--mut)'}">${TEMP[tl]}${lc ? ' · hablaron hace ' + daysSince(lc) + ' días' : ''}</div></div></div>
     <div class="statrow" style="grid-template-columns:repeat(3,1fr);margin:0"><div class="card stat" style="background:var(--bg)"><div class="big">${nb.length}</div><div class="tiny muted">conoce de tu red</div></div><div class="card stat" style="background:var(--bg)"><div class="big">${twoTotal}</div><div class="tiny muted">a un salto</div></div><div class="card stat" style="background:var(--bg)"><div class="big" style="color:var(--amber)">${groupsJoined.size}</div><div class="tiny muted">grupos que une</div></div></div>
     ${sug ? `<div class="card row" style="background:var(--bg);margin:0"><span class="dot" style="background:var(--amber)"></span><span class="grow small" style="color:var(--tx2);line-height:1.4"><b style="color:var(--tx)">${esc(cname(sug.a === c.id ? sug.b : sug.a))}</b>: ${esc(sug.reason)}</span><button class="btn sm amber" data-act="intro" data-a="${sug.a}" data-b="${sug.b}" data-t="${sug.type}" data-why="${esc(sug.reason)}">Presentar</button></div>` : ''}
+    ${extsOf(c.id).length ? `<div><div class="tiny muted" style="margin-bottom:6px">Conoce afuera de tu red</div><div class="tags">${extsOf(c.id).map((e) => `<span class="person clickable" data-act="extedit" data-id="${e.id}" style="border-style:dashed">${esc(extTitle(e))}${e.relation ? ` <span class="muted">· ${esc(e.relation)}</span>` : ''}</span>`).join('')}</div></div>` : ''}
     <div class="grid2"><button class="btn" data-go="contacto/${c.id}">Ver ficha</button><button class="btn primary" data-act="reconnect" data-id="${c.id}">Escribirle</button></div></div>`;
   return shell(b, 'form');
 }
@@ -872,7 +978,7 @@ function drawGraph() {
     const a = N[e.s], b = N[e.t]; const onPath = P && !a.meta && !b.meta && P.path.some((x, i) => i && ((x === a.id && P.path[i - 1] === b.id) || (x === b.id && P.path[i - 1] === a.id)));
     const lit = !F && sel && (a.id === sel || b.id === sel); const vis = onN(a) && onN(b) && (!sel || lit || onPath); const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.1, qy = my - (b.x - a.x) * 0.1;
     if (onPath) return;
-    s += `<path d="M${a.x} ${a.y} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x} ${b.y}" fill="none" stroke="${lit ? TC['map-edge-lit'] : TC['map-edge']}" stroke-width="${a.meta || b.meta ? Math.min(5, 0.8 + Math.log2(e.n)).toFixed(1) : lit ? 1.6 : 1}" opacity="${vis ? (lit ? 0.9 : 0.45) : 0.06}"/>`;
+    s += `<path d="M${a.x} ${a.y} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x} ${b.y}" fill="none" stroke="${lit ? TC['map-edge-lit'] : TC['map-edge']}" stroke-width="${a.meta || b.meta ? Math.min(5, 0.8 + Math.log2(e.n)).toFixed(1) : (lit ? 1.6 : 1) * ({ 1: 0.6, 3: 1.8 }[relMap().get(pairKey(a.id, b.id))?.strength] || 1)}" opacity="${vis ? (lit ? 0.9 : 0.45) : 0.06}"/>`;
   });
   if (P) for (let i = 1; i < P.path.length; i++) { const p = posOf(P.path[i - 1]), q = posOf(P.path[i]); if (p && q) s += `<line class="flow" x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" stroke="${TC.amber}" stroke-width="${(2.4 / Math.max(G.k, 0.6)).toFixed(2)}" stroke-dasharray="6 4" stroke-linecap="round"/>`; }
   if (F) s += focusLines(posOf, F);
@@ -888,6 +994,8 @@ function drawGraph() {
   people.forEach((n) => { s += nodeSvg(n.c, n.x, n.y, onN(n) && (F || inFilter(n.c)) ? 1 : 0.12, { tag: F?.tags.get(n.id), noPop: true }); });
   const labels = G.k >= 1.4 ? null : labelsFor(people.map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : c.id === sel), vb, boxes);
   s += `<g class="names">${people.map((n) => { const l = labels ? labels.get(n.id) : { x: n.x, y: +(n.y + n.r + 10).toFixed(1), anchor: 'middle' }; return l ? `<g opacity="${onN(n) ? 1 : 0.15}">${nodeLabel(n.c, l, (n.c.closeness || 2) >= 4 || n.id === sel)}</g>` : ''; }).join('')}</g>`;
+  // conocidos del elegido que no están en tu red: puntitos alrededor
+  if (sel && G.at?.has(sel) && !N[G.at.get(sel)].meta) { const n = N[G.at.get(sel)]; const xs = extsOf(sel).slice(0, 8); xs.forEach((e, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(xs.length, 1) + 0.4; const R2 = n.r + 22; const x = n.x + R2 * Math.cos(a), y = n.y + R2 * Math.sin(a); s += `<g class="clickable" data-ext="${e.id}"><title>${esc(extTitle(e))} · ${esc(extRel(e))}</title><line x1="${n.x}" y1="${n.y}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${TC.mut}" stroke-dasharray="2 3" opacity=".7"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${TC.bg}" stroke="${TC.mut}" stroke-dasharray="2 1.5"/>${haloText(x, y + 13, (e.role || '').slice(0, 18), TC.mut, 7, 500)}</g>`; }); }
   s += hl + '</g>';
   if (P || F) s += `<circle cx="26" cy="26" r="15" fill="${TC.tx}"/><text x="26" y="29.5" font-size="9" font-weight="700" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
   v.innerHTML = s;
@@ -902,6 +1010,7 @@ function bindGraph() {
     svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
     if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y), k: G.k }; drag = null; return; }
     const cm = e.target.closest('[data-comm]'); if (cm) { drag = { comm: cm.dataset.comm }; return; }
+    const xe = e.target.closest('[data-ext]'); if (xe) { drag = { ext: +xe.dataset.ext }; return; }
     const g = e.target.closest('[data-nid],[data-meta]'); const n = g ? G.nodes.find((x) => String(x.id) === (g.dataset.nid || 'm:' + g.dataset.meta)) : null;
     drag = n ? { node: n } : { pan: true }; if (n) n.drag = true;
   });
@@ -909,7 +1018,7 @@ function bindGraph() {
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = (e.clientX - p.x) * scale(), dy = (e.clientY - p.y) * scale(); moved += Math.abs(dx) + Math.abs(dy); p.x = e.clientX; p.y = e.clientY;
     if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); zoomTo(Math.max(0.3, Math.min(4, (pinch.k * d) / pinch.d))); redraw(); return; }
-    if (!drag || drag.comm) return;
+    if (!drag || drag.comm || drag.ext) return;
     if (drag.node) { drag.node.x += dx / G.k; drag.node.y += dy / G.k; if (moved > 6) K.forceStep(G.nodes, G.edges, 1, { alpha0: 0.08, gap: 9 }); } else { G.tx += dx; G.ty += dy; }
     redraw();
   });
@@ -920,7 +1029,8 @@ function bindGraph() {
       if (!tap) gSave();
       else if (n.meta) { G.open.add(n.key); G.comm = n.key; G.sel = null; initGraph(); }
       else { G.sel = G.sel === n.id ? null : n.id; G.comm = null; showGraphCard(); drawGraph(); }
-    } else if (drag?.comm && tap) { G.comm = G.comm === drag.comm ? null : drag.comm; G.sel = null; showGraphCard(); drawGraph(); }
+    } else if (drag?.ext && tap) { const x = S.data.exts.find((v) => v.id === drag.ext); if (x) sheetExt(x); }
+    else if (drag?.comm && tap) { G.comm = G.comm === drag.comm ? null : drag.comm; G.sel = null; showGraphCard(); drawGraph(); }
     else if (drag?.pan && tap) { G.sel = null; G.comm = null; showGraphCard(); drawGraph(); }
     drag = null;
   };
@@ -935,7 +1045,7 @@ function showGraphCard() {
     const n = (adjacency().get(c.id) || new Set()).size; const p = warmPath(c.id); const chain = p ? p.path.slice(1) : [];
     const route = !p ? '<span style="color:var(--amber)">Nadie de tu red te acerca: cargá a quién conoce.</span>' : chain.length === 1 ? 'Lo conocés directo.' : `Tu camino: <b style="color:var(--tx)">Vos → ${chain.map((x) => esc(firstName(cname(x)))).join(' → ')}</b>`;
     const act = p && chain.length > 1 ? `<button class="btn sm primary" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir intro a ${esc(firstName(cname(p.path[1])))}</button>` : `<button class="btn sm primary" data-act="reconnect" data-id="${c.id}">Escribirle</button>`;
-    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · ') || 'Sin rubro')} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div><div class="row small" style="color:var(--tx2);justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="grow">${route}</span>${act}</div></div>`;
+    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · ') || 'Sin rubro')} · conoce a ${n} de tu red${extsOf(c.id).length ? ` y a ${extsOf(c.id).length} de afuera` : ''}</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div><div class="row small" style="color:var(--tx2);justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="grow">${route}</span>${act}</div></div>`;
   } else if (cm) {
     const ids = new Set(cm.members.map((x) => x.id)); const adj = adjacency();
     const warmth = (x) => { const t = temperature(x); return t == null ? 2 : t; };
@@ -953,18 +1063,21 @@ function showGraphCard() {
 }
 // "¿Se conocen?": el grafo vale lo que valen los vínculos cargados; preguntamos por las parejas más probables
 function graphAsks() {
-  const key = `${S.data.contacts.length}|${S.data.relations.length}|${(S.data.settings?.notKnown || []).length}|${S.data.interactions.length}|${S.data.gatherings.length}`; if (G.asksKey !== key) { G.asks = null; G.asksKey = key; }
-  if (!G.asks) G.asks = K.likelyPairs({ contacts: S.data.contacts, relations: S.data.relations, gatherings: S.data.gatherings, interactions: S.data.interactions, no: S.data.settings?.notKnown || [] });
+  const key = `${S.data.contacts.length}|${S.data.relations.length}|${(S.data.settings?.notKnown || []).length}|${S.data.interactions.length}|${S.data.gatherings.length}|${S.data.inboxs.length}`; if (G.asksKey !== key) { G.asks = null; G.asksKey = key; }
+  // además de los encuentros: reuniones del calendario y mails donde estaban juntos (aunque todavía no los registraste)
+  const seen = S.data.inboxs.filter((i) => (i.contactIds || []).length > 1).map((i) => ({ contactIds: i.contactIds, pts: 2, why: i.type === 'calendar' ? `estuvieron en «${i.title || 'una reunión'}»` : 'estaban en el mismo mail' }));
+  if (!G.asks) G.asks = K.likelyPairs({ contacts: S.data.contacts, relations: S.data.relations, gatherings: S.data.gatherings, interactions: [...S.data.interactions, ...seen], no: S.data.settings?.notKnown || [] });
   return G.asks.filter((p) => !G.skip.has(pairKey(p.a, p.b)) && C(p.a) && C(p.b));
 }
 function showGraphAsk() {
   const el = document.getElementById('gask'); if (!el) return; const L = graphAsks(); const p = L[0];
-  if (!p) { const lone = G.comms.get('sueltos')?.members.length || 0; el.innerHTML = lone ? `<div class="tiny muted" style="text-align:center;margin-top:8px">${lone} persona${lone > 1 ? 's' : ''} sin vínculos cargados: tocá el círculo «Sin vínculos cargados» para verlas.</div>` : ''; return; }
+  const wa = '<div class="tiny muted" style="text-align:center;margin-top:8px">¿Tenés un grupo de WhatsApp con varios? <span class="clickable" style="color:var(--teal)" data-go="importar">Subilo</span> y anoto que se conocen.</div>';
+  if (!p) { const lone = G.comms.get('sueltos')?.members.length || 0; el.innerHTML = (lone ? `<div class="tiny muted" style="text-align:center;margin-top:8px">${lone} persona${lone > 1 ? 's' : ''} sin vínculos cargados: tocá el círculo «Sin vínculos cargados» para verlas.</div>` : '') + wa; return; }
   const a = C(p.a), b = C(p.b);
   el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row" style="justify-content:space-between"><span class="tiny muted">¿Se conocen? Así el grafo y las intros mejoran</span><span class="tiny muted">${L.length > 1 ? `quedan ${L.length}` : ''}</span></div>
     <div class="row" style="gap:6px;flex-wrap:wrap"><span class="person">${av(a, 'sm')}${esc(a.name)}</span><span class="muted">y</span><span class="person">${av(b, 'sm')}${esc(b.name)}</span></div>
     <div class="tiny" style="color:var(--tx2)">${esc(p.why.join(' · '))}</div>
-    <div class="row" style="gap:8px"><button class="btn sm primary" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1">Sí, se conocen</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="0">No</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="skip">No sé</button></div></div>`;
+    <div class="row" style="gap:8px"><button class="btn sm primary" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1" data-s="3">Sí, mucho</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1" data-s="1">Un poco</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="0">No</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="skip">No sé</button></div></div>` + wa;
 }
 // Zoom en mapas y gráficos (el grafo tiene el suyo): rueda del mouse o pellizco para acercar/alejar,
 // arrastrar para moverse cuando está ampliado y doble toque para volver a ver todo. Se recuerda por pantalla.
@@ -1272,6 +1385,11 @@ function vQuien() {
   if (reqs.length) b += `<div class="section">Pedidos abiertos de esto · ${reqs.length}</div>` + reqs.slice(0, 5).map((x) => `<div class="card row"><div class="grow small"><b>${x.fromId ? esc(cname(x.fromId)) : esc(x.fromName || 'Vos')}</b> necesita ${esc(x.need)}</div>${x.fromId && top && top !== x.fromId ? `<button class="btn sm" data-act="intro" data-a="${x.fromId}" data-b="${top}" data-t="puntual" data-req="${x.id}" data-why="${esc(x.need)}">Presentar a ${esc(firstName(cname(top)))}</button>` : `<button class="btn sm" data-go="conectar">Ver</button>`}</div>`).join('');
   // quiénes te pueden presentar a alguien de la lista
   if (r.connectors.length) b += `<div class="section">Te pueden presentar</div>` + r.connectors.filter((x) => C(x.id)).map((x) => { const c = C(x.id); return `<div class="card row">${av(c, 'sm')}<div class="grow clickable small" data-go="contacto/${c.id}"><b>${esc(c.name)}</b><div class="tiny muted">${esc(CLOSE[(c.closeness || 2) - 1])} · conoce a ${x.ids.map((i) => esc(firstName(cname(i)))).join(', ')}</div></div><button class="btn sm" data-act="intro" data-a="${c.id}" data-b="${x.ids[0]}" data-t="puntual" data-why="${esc('Por ' + q)}">Pedir intro</button></div>`; }).join('');
+  // gente que tus contactos conocen (red extendida) y, si nadie lo hace, a quién preguntarle
+  const xm = extMatches(qt);
+  if (xm.length) b += `<div class="section">Conocidos de tus contactos · ${xm.length}</div>` + xm.slice(0, 8).map(extCard).join('');
+  const nobody = ai ? !ai.matches.some((m) => C(m.id) && m.fit !== 'conoce') && !r.hace.length : !r.hace.length && !r.afines.length;
+  if (nobody && !xm.length && q) { const as = askers(r); if (as.length) b += `<div class="section">Preguntale a quien más gente conoce</div><div class="small muted" style="margin:-4px 0 8px">Te armo el mensaje; cuando te conteste, lo anotás en un toque desde Hoy.</div>` + as.map((c) => `<div class="card row">${av(c, 'sm')}<div class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(CLOSE[(c.closeness || 2) - 1])} · conoce a ${adjacency().get(c.id)?.size || 0} de tu red</div></div><button class="btn sm" data-act="extask" data-id="${c.id}" data-q="${esc(q)}">Preguntarle</button></div>`).join(''); }
   b += `<div class="row" style="margin-top:14px;flex-wrap:wrap">${S.ai && !ai ? `<button class="btn sm" data-act="wai">${I.spark} Buscar con IA</button>` : ''}<button class="btn sm" data-act="wreq">Cargarlo como pedido</button><button class="btn sm" data-act="wreach">Cómo llegar a alguien así</button></div>`;
   return shell(b, 'form');
 }
@@ -1366,6 +1484,8 @@ function vContact(id) {
   <div class="sec-row"><div class="section">Conoce a (de tu red)</div><button class="btn sm" data-act="addrel" data-id="${c.id}">+ Vínculo</button></div>
   <div class="tags">${knows.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('') || '<span class="small muted">Nadie cargado todavía.</span>'}
   ${sugs.map((s) => { const o = C(s.a === c.id ? s.b : s.a); return `<span class="person clickable" style="border:1px dashed var(--amber);color:var(--amber)" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">+ debería conocer a ${esc(firstName(o.name))}</span>`; }).join('')}</div>
+  <div class="sec-row"><div class="section">Conoce afuera de tu red</div><button class="btn sm" data-act="extadd" data-id="${c.id}">+ Conocido</button></div>
+  <div class="tags">${extsOf(c.id).map((e) => `<span class="person clickable" data-act="extedit" data-id="${e.id}" style="border-style:dashed">${esc(extTitle(e))}${e.relation ? ` <span class="muted">· ${esc(e.relation)}</span>` : ''}</span>`).join('') || '<span class="small muted">Contame a quién conoce que te pueda servir (un escribano, un proveedor…).</span>'}</div>
   ${brought.length ? `<div class="sec-row"><div class="section">Te presentó a ${brought.length}${introTree().size(c.id) > brought.length ? ` · ${introTree().size(c.id)} contando a los que siguieron` : ''}</div><button class="btn sm" data-go="arbol/${c.id}">Ver su árbol</button></div><div class="tags">${brought.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('')}</div>` : ''}
   <div class="sec-row"><div class="section">Favores</div><button class="btn sm" data-act="addfavor" data-id="${c.id}">+ Favor</button></div>
   ${fb.list.length || fb.introsGiven ? `<div class="col" style="gap:6px">${fb.list.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map((f) => `<div class="row small"><span class="tag" style="${f.dir === 'di' ? 'background:var(--tg-bg);color:var(--tg)' : 'background:var(--ta-bg);color:var(--ta)'}">${f.dir === 'di' ? 'Le diste' : 'Te dio'}</span><span class="grow">${esc(f.desc)}</span><span class="tiny muted">${fmtDate(f.date)}</span><button class="icon-btn" style="width:32px;height:32px" data-act="delfavor" data-id="${f.id}" aria-label="Borrar favor">${I.x}</button></div>`).join('')}${fb.introsGiven ? `<div class="tiny muted">+ ${fb.introsGiven} intro${fb.introsGiven > 1 ? 's' : ''} que le hiciste</div>` : ''}</div>` : '<div class="small muted">Sin favores registrados.</div>'}
@@ -1476,6 +1596,7 @@ function parsedPreview(p) {
   ${sec('Favores', favs, (f, i) => `<label class="check"><input type="checkbox" class="p-fav" value="${i}" checked><span>${f.dir === 'di' ? 'Le diste a' : 'Te dio'} ${esc(cname(f.contactId))}: ${esc(f.desc)}</span></label>`)}
   ${sec('Pendientes (con aviso)', p.tasks || [], (t, i) => `<label class="check"><input type="checkbox" class="p-task" value="${i}" checked><span>${esc(t.title)}<span class="tiny muted"> · ${esc(t.due ? dueLabel(t.due) : 'sin fecha')}${t.contactId && C(t.contactId) ? ' · ' + esc(cname(t.contactId)) : t.newName ? ' · ' + esc(t.newName) : ''}</span></span></label>`)}
   ${sec('Novedades', p.lifeEvents || [], (x, i) => `<label class="check"><input type="checkbox" class="p-ev" value="${i}" checked><span>${esc(x.contactId && C(x.contactId) ? cname(x.contactId) : x.newName || '¿?')}: ${esc(x.event)}</span></label>`)}
+  ${sec('Conocidos de tus contactos', (p.extended || []).filter((x) => x.role && ((x.viaId && C(x.viaId)) || x.viaNewName)), (x) => { const i = p.extended.indexOf(x); return `<label class="check"><input type="checkbox" class="p-ext" value="${i}" checked><span>${esc(x.name ? x.name + ' · ' + x.role : x.role)}<span class="tiny muted"> · ${esc(x.relation ? x.relation + ' de ' : 'lo conoce ')}${esc(x.viaId && C(x.viaId) ? firstName(cname(x.viaId)) : x.viaNewName)}</span></span></label>`; })}
   ${sec('Ideas', p.ideas || [], (x, i) => `<label class="check"><input type="checkbox" class="p-idea" value="${i}" checked><span>${esc(x.title)}<span class="tiny muted"> · falta: ${esc((x.needs || []).join(', '))}</span></span></label>`)}
   <label class="check"><input type="checkbox" id="p-know" ${p.togetherKnow ? 'checked' : ''}>Se conocen entre sí</label>
   <div class="row"><button class="btn grow" data-act="parsecancel">Descartar</button><button class="btn primary grow" data-act="parsesave">Guardar todo</button></div></div>`;
@@ -1494,7 +1615,7 @@ function vInbox() {
 function openInbox(it) {
   S.parsed = null;
   if (it.type === 'calendar') { S.prefill = { inboxId: it.id, date: it.date, ids: it.contactIds || [], title: it.title, attendees: it.attendees }; const extra = (it.attendees || []).filter((n) => !norm(it.title).includes(norm(n))); S.voiceText = `${it.title}${extra.length ? ' con ' + extra.join(', ') : ''}. `; }
-  else { S.prefill = { inboxId: it.id, date: it.date }; S.voiceText = it.text || ''; }
+  else { S.prefill = { inboxId: it.id, date: it.date, ids: it.contactIds || [] }; S.voiceText = it.text || ''; }
   history.replaceState(null, '', '#/encuentro'); render();
 }
 async function consumePrefill() { const id = S.prefill?.inboxId; S.prefill = null; if (id) { await del('inbox', id).catch(() => {}); S.data.inboxs = S.data.inboxs.filter((x) => x.id !== id); } }
@@ -1506,6 +1627,9 @@ function vImport() {
   <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">Elegir archivo .vcf o .csv<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
   ${picker ? '<button class="btn full" data-act="imppick">Elegir de la agenda del teléfono</button>' : ''}
   <div class="tiny muted" style="line-height:1.5"><b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.</div></div>`;
+  b += `<div class="section">Grupo de WhatsApp</div><div class="card col"><div class="small" style="line-height:1.45">Los que estén en tu red quedan anotados como que se conocen entre sí. En WhatsApp: el grupo → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Subí el .txt o pegá el texto.</div>
+  <label class="btn full" style="margin:0">Elegir el .txt del chat<input id="wa-file" type="file" accept=".txt,text/plain" class="hidden"></label>
+  <textarea id="wa-text" style="min-height:70px" placeholder="…o pegá el chat acá" aria-label="Chat del grupo"></textarea><button class="btn" data-act="waparse">Ver quiénes están</button><div id="wa-res">${waResult()}</div></div>`;
   if (L) {
     const n = L.filter((x) => x.on).length;
     b += `<div class="sec-row"><div class="section">${L.length} encontrados · ${n} para importar</div><button class="btn sm" data-act="impall">${n === L.length ? 'Ninguno' : 'Todos'}</button></div>
@@ -1597,6 +1721,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = `Importar ${n} contacto${n === 1 ? '' : 's'}`; bt.disabled = !n; return; }
+  if (e.target.id === 'wa-file' && e.target.files[0]) { e.target.files[0].text().then((t) => { const ta = document.getElementById('wa-text'); if (ta) ta.value = t.slice(0, 200000); waParse(t); }).catch(() => toast('No pude leer el archivo')); return; }
+  if (e.target.classList.contains('wa-on') && S.wa) { const x = S.wa.list.find((y) => y.id === +e.target.dataset.id); if (x) x.on = e.target.checked; const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult(); return; }
   if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast('No pude leer el archivo')); return; }
   if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
   if (e.target.id === 'restore-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; f.text().then((t) => doRestore(JSON.parse(t), 'del archivo')).catch((err) => toast(err instanceof SyntaxError ? 'Ese archivo no es un backup válido' : err.message)); return; }
@@ -1922,7 +2048,8 @@ function vHoy() {
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span></button><button class="card clickable cap" data-act="vcontact" data-mic="1">${I.plus}<span>Contacto</span></button><label class="card clickable cap">${I.camera}<span>Foto</span><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span></button></div>`;
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
-  b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>`;
+  const ck = checkinCard();
+  b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>` + ck;
   b += items.length ? items.map(hoyCard).join('') : `<div class="empty">Todo al día. Buen momento para <span class="clickable" style="color:var(--teal)" data-go="conectar">hacer una intro</span>.</div>`;
   if (soon.length) b += `<div class="section">Esta semana · ${soon.length}</div>` + soon.map((t) => taskRow(t, { snooze: false })).join('');
   if (undated.length) b += `<div class="section">Sin fecha · ${undated.length}</div>` + undated.slice(0, 10).map((t) => taskRow(t, { snooze: false })).join('');
@@ -2089,7 +2216,10 @@ function vViaje(id) {
   // quién te puede abrir puertas allá: conoce a gente del lugar, o lo menciona
   const adj = adjacency(); const k = norm(where).trim(); const kre = new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`); // "Roma" no matchea "aroma"
   const bridges = S.data.contacts.filter((c) => !ids.has(c.id)).map((c) => ({ c, n: [...(adj.get(c.id) || [])].filter((x) => ids.has(x)).length, m: norm([offersText(c), c.notes, (c.events || []).map((e) => e.text).join(' ')].join(' ')).match(kre) })).filter((x) => x.n || x.m).sort((a, b) => b.n - a.n).slice(0, 5);
-  if (bridges.length) b += `<div class="section">Te pueden abrir puertas allá</div>` + bridges.map((x) => `<div class="card row clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}<span class="grow small"><b>${esc(x.c.name)}</b><br><span class="tiny muted">${x.n ? `conoce a ${x.n} en ${esc(where)}` : `tiene que ver con ${esc(where)}`}</span></span></div>`).join('');
+  // conocidos de tus contactos que están allá
+  const xc = S.data.exts.filter((e) => extOk(e) && e.city && kre.test(norm(e.city)));
+  xc.forEach((e) => { const x = bridges.find((y) => y.c.id === +e.via); if (x) (x.ext = x.ext || []).push(e); else if (!ids.has(+e.via)) bridges.push({ c: C(e.via), n: 0, ext: [e] }); });
+  if (bridges.length) b += `<div class="section">Te pueden abrir puertas allá</div>` + bridges.map((x) => `<div class="card row clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}<span class="grow small"><b>${esc(x.c.name)}</b><br><span class="tiny muted">${x.ext ? `conoce allá a ${esc(x.ext.map(extTitle).join(', '))}` : x.n ? `conoce a ${x.n} en ${esc(where)}` : `tiene que ver con ${esc(where)}`}</span></span></div>`).join('');
   if (S.ai) {
     const A = S.tripAi?.[t.id];
     b += `<div class="section">Con Claude</div>`;
@@ -2303,8 +2433,9 @@ function adminCards() {
   <details><summary class="small b" style="cursor:pointer">Compartir a Red desde cualquier app (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>En <b>Atajos</b> creá uno nuevo (nombre: <i>Mandar a Red</i>), tocá la <b>(i)</b> y activá <b>Mostrar en la hoja de compartir</b> (que reciba Texto, URL y Archivos).</li><li>Agregá <b>Obtener texto de</b> <i>Entrada del atajo</i>. Para chats exportados de WhatsApp (vienen en .zip), poné antes <b>Extraer archivo</b>.</li><li>Agregá <b>Obtener contenido de URL</b>, igual que en el atajo de Siri: <code>${esc(origin)}/api/hook/capture</code>, <b>POST</b>, <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = el texto del paso anterior.</li><li>Listo: en WhatsApp, Mail, Notas o Safari → Compartir → <i>Mandar a Red</i>. Cae en la bandeja.</li></ol></details>
   <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details></div>`;
   // Link de pedidos
-  const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : '';
+  const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : ''; const xlink = rl ? `${origin}/conocidos/${rl.token}` : '';
   b += `<div class="section">Link para que te pidan intros</div><div class="card col"><div class="small" style="line-height:1.45">Pasale este link a quien quieras: completa qué necesita y el pedido te cae en Conectar.</div>${rl && rl.enabled ? `<div class="row"><code class="grow small" style="word-break:break-all">${esc(link)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(link)}" aria-label="Compartir link">${I.copy}</button></div><div class="row"><button class="btn sm" data-act="reqlink" data-v="new">Generar otro (el anterior deja de andar)</button><button class="btn sm danger" data-act="reqlink" data-v="off">Desactivar</button></div>` : `<button class="btn" data-act="reqlink" data-v="${rl ? 'on' : 'new'}">${rl ? 'Activar el link' : 'Crear mi link'}</button>`}</div>`;
+  if (rl && rl.enabled) b += `<div class="card col"><div class="small" style="line-height:1.45"><b>¿A quién me podrías presentar?</b> Con este otro link tu gente te cuenta a quién conoce que te pueda servir (solo qué hace y qué es suyo). Te llega a Hoy para confirmarlo.</div><div class="row"><code class="grow small" style="word-break:break-all">${esc(xlink)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(xlink)}" aria-label="Compartir link de conocidos">${I.copy}</button></div></div>`;
   // Seguridad
   b += `<div class="section">Seguridad</div><div class="card col"><div class="small">Entrar con Face ID o huella en vez de la contraseña.</div>${A.keys.map((k) => `<div class="row small"><span class="grow">${esc(k.name)} <span class="tiny muted">· ${k.lastUsed ? 'usado ' + fmtDate(k.lastUsed.slice(0, 10)) : 'creado ' + fmtDate(String(k.createdAt).slice(0, 10))}</span></span><button class="btn sm danger" data-act="pkdel" data-id="${k.id}">Quitar</button></div>`).join('')}${passkeysOk() ? `<button class="btn" data-act="pkadd">${A.keys.length ? 'Agregar este dispositivo' : 'Activar Face ID en este dispositivo'}</button>` : '<div class="tiny muted">Este navegador no soporta passkeys.</div>'}</div>`;
   // Backups
@@ -2347,14 +2478,14 @@ async function enablePush() {
 
 // ---------------- acciones ----------------
 // Vínculos en un solo pedido al servidor (antes era uno por par)
-async function ensureRelations(pairs, source) {
+async function ensureRelations(pairs, source, strength = null) {
   const have = new Set(S.data.relations.map((r) => pairKey(r.a, r.b)));
   const todo = []; pairs.forEach(([a, b]) => { if (!a || !b || +a === +b) return; const k = pairKey(a, b); if (have.has(k)) return; have.add(k); todo.push([+a, +b]); });
   if (!todo.length) return;
-  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source }); S.data.relations.push(...(r.created || [])); invalidate();
+  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source, ...(strength ? { strength } : {}) }); S.data.relations.push(...(r.created || [])); invalidate();
 }
 const allPairs = (ids) => { const out = []; for (let x = 0; x < ids.length; x++) for (let y = x + 1; y < ids.length; y++) out.push([ids[x], ids[y]]); return out; };
-const ensureRelation = (a, b, source) => ensureRelations([[a, b]], source);
+const ensureRelation = (a, b, source, strength = null) => ensureRelations([[a, b]], source, strength);
 function appendText(old, add) { if (!add) return old || ''; if (!old) return add; return norm(old).includes(norm(add)) ? old : old + ', ' + add; }
 // Estado de carga: spinner sin que el botón cambie de tamaño; las llamadas a Claude dicen "Pensando…"
 async function busy(btn, fn) {
@@ -2517,6 +2648,13 @@ document.addEventListener('click', async (e) => {
   if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault();
   switch (a) {
     case 'fab': return sheetFab();
+    // red extendida y minuto de la semana
+    case 'extadd': return sheetExt({ via: +d.id });
+    case 'extedit': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) sheetExt(x); return; }
+    case 'extaccept': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) sheetExt(x); return; }
+    case 'extintro': { const x = S.data.exts.find((x) => x.id === +d.id); if (x && C(x.via)) { closeSheet(); sheetReconnect(+x.via, { msg: extIntroMsg(x), why: `Conoce a ${extTitle(x)}.` }); } return; }
+    case 'ckskip': { LS.set(hoyKey(), [...hoyHidden(), d.k]); return render(); }
+    case 'waparse': { const t = document.getElementById('wa-text')?.value || ''; if (!t.trim()) { toast('Pegá el chat o elegí el archivo'); return; } return waParse(t); }
     case 'close': return closeSheet();
     case 'back': if (S.dirty && !confirm('Tenés cambios sin guardar. ¿Salir igual?')) return; S.dirty = false; return history.length > 1 ? history.back() : go('red');
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
@@ -2784,12 +2922,21 @@ document.addEventListener('click', async (e) => {
       }
       case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; toast(`Sugerencias: ${d.v}`); render(); break; }
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
+      case 'extask': { // "¿conocés a alguien que…?": queda pendiente la respuesta y te la pregunto en Hoy
+        const c = C(+d.id); if (!c) break; const r = await save('ext', { via: c.id, role: d.q, status: 'pendiente', source: 'pregunta', date: today() }); S.data.exts.push(r);
+        sheetReconnect(c.id, { msg: `Hola ${firstName(c.name)}! ¿Cómo andás? Te hago una consulta: ¿conocés a alguien que sepa de ${d.q}? Si se te ocurre alguien, ¿me lo presentarías?`, why: `Le preguntás por ${d.q}. Cuando te conteste, anotalo desde Hoy.` }); break; }
+      case 'extdel': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x || (!d.ck && !confirm('¿Borrar este conocido?'))) break; await del('ext', x.id); S.data.exts = S.data.exts.filter((e) => e.id !== x.id); if (d.ck) checkinDone(); closeSheet(); render(); break; }
+      case 'extlater': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x) break; Object.assign(x, await save('ext', { ...x, date: today() })); render(); break; }
+      case 'extkeep': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x) break; Object.assign(x, await save('ext', { ...x, reviewedAt: today() })); checkinDone(); render(); break; }
+      case 'extpromote': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) await extPromote(x); break; }
+      case 'ckseek': { const c = C(+d.id); if (!c) break; Object.assign(c, await save('contact', { ...c, ...(d.v === 'no' ? { seeks: '' } : {}), seeksAt: today(), reviewedAt: today() })); checkinDone(); _sugs = null; render(); toast(d.v === 'no' ? 'Listo: ya no lo busca' : 'Anotado: lo sigue buscando'); break; }
+      case 'wasave': { const ids = (S.wa?.list || []).filter((x) => x.id && x.on).map((x) => x.id); if (ids.length < 2) break; const before = S.data.relations.length; await ensureRelations(allPairs([...new Set(ids)]), 'grupo'); const n = S.data.relations.length - before; S.wa = null; render(); toast(n ? `Listo: ${n} vínculo${n === 1 ? '' : 's'} nuevo${n === 1 ? '' : 's'}` : 'Ya estaban todos anotados'); break; }
       case 'gknow': { // ¿se conocen? sí → vínculo; no → no se vuelve a preguntar; no sé → se saltea por ahora
         const k = pairKey(d.a, d.b);
-        if (d.v === '1') { await ensureRelation(+d.a, +d.b, 'grafo'); toast(`Anotado: ${firstName(cname(+d.a))} y ${firstName(cname(+d.b))} se conocen`); }
+        if (d.v === '1') { await ensureRelation(+d.a, +d.b, 'grafo', +d.s || null); toast(`Anotado: ${firstName(cname(+d.a))} y ${firstName(cname(+d.b))} se conocen${+d.s === 3 ? ' bien' : ''}`); }
         else if (d.v === '0') { const no = [...(S.data.settings.notKnown || []), k]; await api('PUT', '/api/settings', { notKnown: no }); S.data.settings.notKnown = no; }
         else G.skip.add(k);
-        G.asks = null; if (d.v === '1') return refreshMap(); showGraphAsk(); break; }
+        G.asks = null; if (route()[0] === 'hoy') { if (d.v !== 'skip') checkinDone(); render(); break; } if (d.v === '1') return refreshMap(); showGraphAsk(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
       case 'taskdone': { const t = S.data.tasks.find((x) => x.id === +d.id); Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); render(); toast('Hecho', { fn: async () => { Object.assign(t, await save('task', { ...t, done: false, doneAt: null })); render(); } }); break; }
@@ -2828,6 +2975,7 @@ async function saveParsed() {
   for (const i of q('.p-fav')) { const f = favs[i]; S.data.favors.push(await save('favor', { contactId: +f.contactId, dir: f.dir === 'recibi' ? 'recibi' : 'di', desc: f.desc, date: p.date || today() })); }
   for (const i of q('.p-idea')) { const x = p.ideas[i]; S.data.ideas.push(await save('idea', { title: x.title, needs: (x.needs || []).map((l) => ({ label: l })), fromId: null })); }
   const who = (id, name) => (id && C(id) ? +id : name ? newMap[norm(name)] || null : null);
+  for (const i of q('.p-ext')) { const x = p.extended[i]; const via = who(x.viaId, x.viaNewName); if (via && x.role) S.data.exts.push(await save('ext', { via, role: x.role, name: x.name || '', relation: x.relation || '', rubro: x.rubro || '', city: x.city || '', status: 'ok', source: 'nota', date: p.date || today(), reviewedAt: today() })); }
   for (const i of q('.p-task')) { const t = p.tasks[i]; if (t.title) S.data.tasks.push(await save('task', { title: t.title, contactId: who(t.contactId, t.newName), due: /^\d{4}-\d{2}-\d{2}$/.test(t.due || '') ? t.due : '', done: false, source: 'ia' })); }
   for (const i of q('.p-ev')) { const x = p.lifeEvents[i]; const c = C(who(x.contactId, x.newName)); if (c && x.event) Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text: x.event, date: /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? x.date : '', at: today() }] })); }
   await consumePrefill();
@@ -2944,6 +3092,7 @@ document.addEventListener('submit', async (e) => {
       Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text, date: document.getElementById('ev-d').value || '', at: today() }] }));
       closeSheet(); render(); return;
     }
+    if (f.id === 'fext') { await extSaveForm(f); return; }
     if (f.id === 'frel') {
       const ids = cpVal('rel-b'); if (!ids.length) { toast('Elegí al menos una persona'); return; }
       await ensureRelations(ids.map((b) => [+f.dataset.id, b]), 'manual'); closeSheet(); render();

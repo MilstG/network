@@ -399,3 +399,16 @@ test('staleSeeks: cercanos con una búsqueda sin revisar hace 90 días', () => {
   const cs = [{ id: 1, closeness: 4, seeks: 'local', seeksAt: '2025-01-01' }, { id: 2, closeness: 4, seeks: 'socio', seeksAt: '2025-12-20' }, { id: 3, closeness: 2, seeks: 'x', seeksAt: '2024-01-01' }, { id: 4, closeness: 5, seeks: '' }];
   assert.deepEqual(K.staleSeeks(cs, '2026-01-10').map((c) => c.id), [1]);
 });
+
+test('outcomeBoost: los cruces de rubros que funcionaron suben, los que no, bajan', () => {
+  const g = (id) => ({ 1: 'A', 2: 'B', 3: 'A', 4: 'B', 5: 'C', 6: 'D' })[id];
+  const ok = [1, 2, 3, 4].map(() => ({ a: 1, b: 2, status: 'dio_fruto' })); const bad = [1, 2, 3, 4].map(() => ({ a: 5, b: 6, status: 'descartada' }));
+  const f = K.outcomeBoost([...ok, ...bad, { a: 3, b: 4, status: 'consultando' }], g);
+  assert.ok(f('B', 'A') > 1.2); assert.ok(f('C', 'D') < 0.8); assert.equal(f('A', 'C'), 1);
+});
+
+test('likelyPairs: usa el motivo de cada encuentro (mail, reunión)', () => {
+  const contacts = [{ id: 1 }, { id: 2 }];
+  const out = K.likelyPairs({ contacts, interactions: [{ contactIds: [1, 2], why: 'estaban en el mismo mail', pts: 2 }] });
+  assert.deepEqual(out[0].why, ['estaban en el mismo mail']);
+});
