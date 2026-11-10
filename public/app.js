@@ -296,6 +296,7 @@ const I = {
   mic: sv('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0014 0M12 18v3"/>', 20),
   x: sv('<path d="M6 6l12 12M18 6L6 18"/>', 16),
   search: sv('<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>', 20),
+  gear: sv('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06A1.65 1.65 0 004.6 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06A1.65 1.65 0 009 4.6a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>', 20),
   bell: sv('<path d="M6 8a6 6 0 0112 0c0 7 3 8 3 8H3s3-1 3-8"/><path d="M10 20a2 2 0 004 0"/>', 20),
   expand: sv('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>', 18),
   play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>',
@@ -324,7 +325,7 @@ function shell(content, tab) {
   const tabs = [['hoy', 'Hoy', I.today], ['red', 'Red', I.red], ['dinamicas', 'Dinámicas', I.din], ['conectar', 'Conectar', I.con], ['ideas', 'Ideas', I.idea]];
   return `<div class="wrap has-nav">${content}</div>
   <button class="fab" data-act="fab" aria-label="Agregar" title="Agregar (N)">${I.plus}</button>
-  <nav class="nav" aria-label="Secciones"><div class="nav-top"><div class="brand">Red</div><button class="btn primary full nav-add" data-act="fab">${I.plus}Agregar</button></div>${tabs.map(([k, l, ic]) => `<button class="${tab === k ? 'on' : ''}" data-go="${k}"${tab === k ? ' aria-current="page"' : ''}>${ic}${l}</button>`).join('')}<div class="nav-sep"></div><button class="nav-extra" data-go="buscar">${I.search}Buscar</button><button class="nav-extra${tab === 'resumen' ? ' on' : ''}" data-go="resumen">${I.bell}Resumen y ajustes</button></nav>`;
+  <nav class="nav" aria-label="Secciones"><div class="nav-top"><div class="brand">Red</div><button class="btn primary full nav-add" data-act="fab">${I.plus}Agregar</button></div>${tabs.map(([k, l, ic]) => `<button class="${tab === k ? 'on' : ''}" data-go="${k}"${tab === k ? ' aria-current="page"' : ''}>${ic}${l}</button>`).join('')}<div class="nav-sep"></div><button class="nav-extra" data-go="buscar">${I.search}Buscar</button><button class="nav-extra${tab === 'resumen' ? ' on' : ''}" data-go="resumen">${I.gear}Resumen y ajustes</button></nav>`;
 }
 const header = (title, right = '') => `<div class="row" style="justify-content:space-between;margin-bottom:8px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="b">${title}</div>${right || '<span style="width:44px"></span>'}</div>`;
 
@@ -755,7 +756,7 @@ function vRed() {
   const inbox = S.data.inboxs.length;
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end">
       <div><div class="eyebrow">Tu red</div><h1>${cs.length} contacto${cs.length === 1 ? '' : 's'}</h1></div>
-      <div class="row m-only" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.bell}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
+      <div class="row m-only" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
   b += extBanner();
   const fu = followups().length;
   if (fu) b += `<button class="banner" data-go="conectar"><b>${fu}</b> intro${fu > 1 ? 's esperan' : ' espera'} resultado: ¿${fu > 1 ? 'dieron' : 'dio'} fruto? →</button>`;
@@ -2269,7 +2270,7 @@ function hoyCard(x) {
 function vHoy() {
   const d = new Date(); const items = hoyItems(); const inbox = S.data.inboxs.length; const soon = openTasks().filter((t) => t.due > today() && t.due <= addDays(today(), 7)); const undated = openTasks().filter((t) => !t.due);
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>Hoy</h1></div>
-    <div class="row m-only" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.bell}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
+    <div class="row m-only" style="gap:8px"><button class="icon-btn" data-go="resumen" aria-label="Resumen y ajustes">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
   if (!S.data.contacts.length) return shell(b + `<div class="empty" style="margin-top:12px">Cuando cargues gente, acá vas a ver lo que conviene hacer cada día. <button class="btn sm" style="margin-top:10px" data-go="red">Empezar</button></div>`, 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
