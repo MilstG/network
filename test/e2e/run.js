@@ -288,6 +288,50 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
 
+    console.log('Contacto automático y empresas');
+    await api('PUT', '/api/contact/' + ana.id, { ...(await data()).contacts.find((c) => c.id === ana.id), methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }, { type: 'email', value: 'ana@abre.com' }] });
+    await api('PUT', '/api/settings', { myEmails: ['yo@mio.com'] }); const tk = (await api('POST', '/api/tokens', { name: 'mail' })).token;
+    const mr = await fetch(U + 'api/hook/email?token=' + tk, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ From: 'Yo <yo@mio.com>', To: 'Ana <ana@abre.com>', Subject: 'Propuesta', TextBody: 'hola' }) });
+    d = await data(); ok((await mr.json()).logged && d.interactions.some((i) => i.summary === 'Mail: Propuesta' && i.contactIds.includes(ana.id)) && !d.inboxs.some((i) => /Propuesta/.test(i.text || '')), 'mail tuyo en copia oculta: queda anotado sin pasar por la bandeja');
+    const pia = await api('POST', '/api/contact', { name: 'Pía Chat', closeness: 3 });
+    await p.goto(U + '#/importar'); await p.reload(); await wait(800);
+    await p.fill('#wa-text', `[2/1/25, 10:00:00] Pía Chat: hola\n[${new Date(Date.now() - 864e5).toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric', year: '2-digit' })}, 18:00:00] Yo: dale`);
+    await p.click('[data-act=waparse]'); await wait(300);
+    ok(await p.locator('#wa1-res:has-text("Pía Chat")').count() === 1 && await p.locator('[data-act=wa1save]').count() === 1, 'chat 1 a 1: reconoce con quién es');
+    await p.click('[data-act=wa1save]'); await wait(800); d = await data();
+    ok(d.interactions.some((i) => i.source === 'whatsapp' && i.contactIds.includes(pia.id) && i.date === days(-1)), 'queda anotado con la fecha del último mensaje');
+    await p.goto(U + '#/editar/' + edu.id); await wait(500); await p.fill('#f-co', 'Mercado Libre'); await p.fill('#f-pco', 'Globant'); await p.click('#fc button[type=submit]'); await wait(800);
+    d = await data(); ok(d.contacts.find((c) => c.id === edu.id).company === 'Mercado Libre', 'guarda la empresa');
+    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'globant'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(await p.locator('.card:has-text("Edu Busca")').count() >= 1, '¿Quién hace…? encuentra a quien estuvo en una empresa');
+
+    console.log('Objetivos, ronda y lo que te dio tu red');
+    await p.goto(U + '#/objetivos'); await wait(400); await p.click('[data-act=goaladd]'); await wait(300);
+    await p.fill('#g-title', 'Abrir un restaurante'); await p.fill('#g-q', 'cocina, gastronómico'); await p.click('#fgoal button[type=submit]'); await wait(900);
+    d = await data(); const goal = d.goals.find((g) => g.title === 'Abrir un restaurante');
+    ok(goal && /#\/objetivo\//.test(p.url()) && await p.locator('.section:has-text("Lo hacen")').count() === 1, 'objetivo: muestra quién lo hace');
+    await p.fill('#gn-text', 'vi dos locales'); await p.click('#fgoalnote button[type=submit]'); await wait(700);
+    ok((await data()).goals.find((g) => g.id === goal.id).notes?.[0]?.text === 'vi dos locales', 'anota avances');
+    await p.goto(U + '#/hoy'); await wait(600); ok(await p.locator('.section:has-text("Tus objetivos")').count() === 1 && await p.locator('.card:has-text("Abrir un restaurante")').count() >= 1, 'Hoy muestra el próximo paso de cada objetivo');
+    await p.goto(U + '#/ronda'); await wait(500); const nR = await p.locator('[data-act=rondawrite]').count(); const nS = await p.locator('text=escrito ✓').count();
+    ok(nR >= 1, 'la ronda propone gente para escribirle');
+    await p.click('[data-act=rondawrite] >> nth=0'); await wait(300); await p.click('#sheet [data-act=rcdone]'); await wait(900);
+    ok(await p.locator('[data-act=rondawrite]').count() === nR - 1 && await p.locator('text=escrito ✓').count() === nS + 1, 'al escribirle queda marcado en la ronda');
+    await p.goto(U + '#/dinamicas'); await wait(600); ok(await p.locator('.section:has-text("Lo que te dio tu red")').count() === 1, 'Dinámicas: lo que te dio tu red por trimestre');
+
+    console.log('Red de un socio');
+    await p.goto(U + '#/resumen'); await wait(900);
+    const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 8000 }).catch(() => null), p.click('[data-act=sharenet]')]);
+    const sh = dl ? JSON.parse(require('fs').readFileSync(await dl.path(), 'utf8')) : null;
+    ok(sh && sh.kind === 'red-share' && sh.people.length && !JSON.stringify(sh).includes('5555') && !JSON.stringify(sh).includes('ana@abre.com'), 'descarga tu red sin teléfonos ni mails');
+    const anaH = sh?.people.find((x) => x.n === 'Ana Abre')?.h || [];
+    const peerJson = JSON.stringify({ v: 1, kind: 'red-share', from: 'Socio Sur', at: days(0), people: [{ n: 'Lola Pérez', co: 'Fondo Pampa', ro: 'inversora', cl: 4, h: [] }, { n: 'Ana A.', cl: 5, h: anaH }] });
+    await p.setInputFiles('#peer-file', { name: 'red-socio.json', mimeType: 'application/json', buffer: Buffer.from(peerJson) }); await wait(1500);
+    d = await data(); ok(d.peers.length === 1 && d.peers[0].people.length === 2, 'suma la red del socio');
+    await p.goto(U + '#/contacto/' + ana.id); await wait(800); ok(await p.locator('text=También lo conoce Socio Sur').count() === 1, 'en la ficha: a quién conocen los dos');
+    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'inversora'); await p.press('#w-q', 'Enter'); await wait(600);
+    ok(await p.locator('.section:has-text("En la red de Socio Sur")').count() === 1 && await p.locator('[data-act=peerask]').count() === 1, '¿Quién hace…? busca también en la red del socio');
+
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
     d = await data(); ok(d.trash.some((c) => c.id === dani.id) && !d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'borrar manda a la papelera y oculta sus vínculos');

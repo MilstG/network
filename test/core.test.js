@@ -412,3 +412,42 @@ test('likelyPairs: usa el motivo de cada encuentro (mail, reunión)', () => {
   const out = K.likelyPairs({ contacts, interactions: [{ contactIds: [1, 2], why: 'estaban en el mismo mail', pts: 2 }] });
   assert.deepEqual(out[0].why, ['estaban en el mismo mail']);
 });
+
+test('chatSummary: fechas del chat (d/m o m/d), quién habla y cuándo fue el último mensaje', () => {
+  const ar = '[3/11/25, 10:00:00] Diego Paz: hola\n[5/11/25, 09:00:00] Yo: qué tal\n[12/11/25, 18:30:00] Diego Paz: dale, nos vemos\nsigue';
+  const s = K.chatSummary(ar);
+  assert.equal(s.last, '2025-11-12'); assert.equal(s.first, '2025-11-03'); assert.equal(s.count, 3);
+  assert.deepEqual(s.people.map((p) => [p.name, p.count, p.last]), [['Diego Paz', 2, '2025-11-12'], ['Yo', 1, '2025-11-05']]);
+  const us = '3/25/24, 10:00 - Ana: hi\n4/2/24, 10:00 - Ana: bye';
+  assert.equal(K.chatSummary(us).last, '2024-04-02');
+  assert.equal(K.chatSummary('2024-01-05, 10:00 - Bo: x').last, '2024-01-05');
+});
+
+test('empresas: ¿Quién hace…? encuentra a quien está o estuvo en una empresa; la vCard la importa', () => {
+  const cs = [{ id: 1, name: 'Ana', company: 'Mercado Libre' }, { id: 2, name: 'Beto', pastCompanies: 'Globant, Mercado Libre' }, { id: 3, name: 'Caro', rubros: [{ name: 'Legal' }] }];
+  const r = K.whoDoes('mercado libre', cs);
+  assert.deepEqual(r.hace.map((x) => x.id).sort(), [1, 2]); assert.equal(r.hace[0].hits[0].f, 'empresa');
+  assert.equal(K.parseVcf('BEGIN:VCARD\nFN:Ana\nORG:Bodega Sur;Ventas\nEND:VCARD')[0].company, 'Bodega Sur');
+  const m = K.mergeVoice({ name: 'Ana', company: 'Globant' }, { company: 'Mercado Libre' });
+  assert.equal(m.company, 'Mercado Libre'); assert.equal(m.pastCompanies, 'Globant');
+});
+
+test('ledger: lo que mueve tu red por trimestre y quién te abrió puertas', () => {
+  const contacts = [{ id: 1, metAt: '2025-01-10' }, { id: 2, metAt: '2025-11-02', introducedBy: 1 }, { id: 3, metAt: '2025-11-05', introducedBy: 1 }, { id: 4, metAt: '2025-08-01' }];
+  const intros = [{ a: 2, b: 4, status: 'dio_fruto', date: '2025-11-06', fruitAt: '2025-11-20' }, { a: 3, b: 4, status: 'hecha', date: '2025-08-03' }, { a: 3, b: 4, status: 'descartada', date: '2025-11-07' }];
+  const favors = [{ contactId: 4, dir: 'recibi', date: '2025-09-01' }, { contactId: 4, dir: 'di', date: '2025-11-01' }];
+  const requests = [{ status: 'resuelto', resolvedBy: 4, date: '2025-10-15' }];
+  const L = K.ledger({ intros, favors, requests, contacts }, '2025-11-30');
+  assert.deepEqual(L.quarters.map((q) => q.key), ['2025-T1', '2025-T2', '2025-T3', '2025-T4']);
+  const t4 = L.quarters[3], t3 = L.quarters[2];
+  assert.deepEqual([t4.intros, t4.fruits, t4.given, t4.solved, t4.met, t4.referred], [1, 1, 1, 1, 2, 2]);
+  assert.deepEqual([t3.intros, t3.received, t3.met], [1, 1, 1]);
+  assert.deepEqual(L.openers.map((o) => [o.id, o.brought, o.fruits]), [[1, 2, 1], [4, 0, 0]]);
+});
+
+test('peerMatches: busca en la red de un socio por empresa, rubro, rol u oferta', () => {
+  const people = [{ n: 'Ana', co: 'Mercado Libre', r: 'Tecnología', cl: 3 }, { n: 'Beto', r: 'Legal', ro: 'abogado laboral', cl: 5 }, { n: 'Caro', o: 'contactos en Mercado Libre', cl: 2 }];
+  assert.deepEqual(K.peerMatches(people, 'mercado libre').map((p) => p.n), ['Ana', 'Caro']);
+  assert.deepEqual(K.peerMatches(people, 'abogado').map((p) => p.n), ['Beto']);
+  assert.deepEqual(K.peerMatches(people, ''), []);
+});

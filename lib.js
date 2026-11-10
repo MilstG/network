@@ -70,6 +70,7 @@ function mergeContactData(keep, drop) {
     canHelp: txt(keep.canHelp, drop.canHelp), seeks: txt(keep.seeks, drop.seeks), interests: txt(keep.interests, drop.interests),
     notes: [...new Set(notes)].join('\n'),
     birthday: keep.birthday || drop.birthday || '',
+    company: keep.company || drop.company || '', pastCompanies: txt(txt(keep.pastCompanies, drop.pastCompanies), keep.company && drop.company && core.norm(keep.company) !== core.norm(drop.company) ? drop.company : ''),
     ...(keep.city || keep.country ? { city: keep.city || '', country: keep.country || '' } : { city: drop.city || '', country: drop.country || '' }), // el lugar va junto: ciudad y país del mismo
     cadence: keep.cadence || drop.cadence || null,
     introducedBy: keep.introducedBy || drop.introducedBy || null,
@@ -133,6 +134,19 @@ function emailPeople(b = {}) {
   ['FromFull', 'From', 'from', 'sender', 'ToFull', 'To', 'to', 'CcFull', 'Cc', 'cc', 'CC'].forEach((k) => parse(b[k]));
   return out.slice(0, 30);
 }
+// Mail que mandaste vos con Red en copia oculta (CCO): no va a la bandeja, se anota solo como contacto con
+// los destinatarios que son contactos. mine: tus direcciones. Devuelve {contactIds, subject} o null si no aplica
+// (no lo mandaste vos, o no hay destinatarios que sean contactos: por ejemplo, un mail reenviado).
+function bccLog(b = {}, mine = [], contacts = []) {
+  const me = new Set(mine.map((x) => String(x).trim().toLowerCase()).filter(Boolean)); if (!me.size) return null;
+  const from = emailPeople({ FromFull: b.FromFull, From: b.From, from: b.from, sender: b.sender })[0];
+  if (!from || !me.has(from.email)) return null;
+  const to = emailPeople({ ToFull: b.ToFull, To: b.To, to: b.to, CcFull: b.CcFull, Cc: b.Cc, cc: b.cc, CC: b.CC }).filter((p) => !me.has(p.email));
+  const ids = [...new Set(to.map((p) => contacts.find((c) => core.emailsOf(c).includes(p.email))?.id).filter(Boolean))];
+  if (!ids.length) return null;
+  const subject = String(b.Subject || b.subject || '').trim().slice(0, 200);
+  return { contactIds: ids, subject };
+}
 // Vista de los datos sin ciertos contactos (papelera, o privados para Claude): saca al contacto y limpia lo que lo menciona.
 function hideContacts(by, ids) {
   const gone = ids instanceof Set ? ids : new Set([...ids].map(Number));
@@ -166,4 +180,4 @@ function matchEventContacts(e, contacts) {
   return [...ids];
 }
 
-module.exports = { emailPeople, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
