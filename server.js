@@ -20,7 +20,7 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT ?? 'medium'; // low | medium | high | xhigh | max; vacío = no mandarlo
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
-const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering', 'ext'];
+const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering', 'ext', 'goal'];
 
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');

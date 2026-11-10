@@ -346,6 +346,27 @@
     // neutro = 1; se aleja de 1 según la tasa de éxito y cuántas hubo (con 4 o más pesa del todo)
     return (ga, gb) => { const x = m.get(key(ga, gb)); if (!x) return 1; const rate = (x.ok + 1) / (x.n + 2); return Math.round(Math.min(1.4, Math.max(0.7, 1 + (rate - 0.5) * 0.8 * Math.min(1, x.n / 4))) * 100) / 100; };
   }
+  // Lo que mueve tu red, por trimestre (últimos n), y quién te abrió más puertas en el último año.
+  // Una intro cuenta cuando la hiciste (status hecha/dio_fruto); dio fruto, por la fecha en que lo marcaste.
+  function ledger({ intros = [], favors = [], requests = [], contacts = [] }, todayStr, n = 4) {
+    const q = (d) => { const [y, m] = String(d || '').split('-').map(Number); return y && m ? `${y}-T${Math.ceil(m / 3)}` : null; };
+    const keys = []; let [y, t] = q(todayStr).split('-T').map(Number); for (let i = 0; i < n; i++) { keys.unshift(`${y}-T${t}`); t--; if (!t) { t = 4; y--; } }
+    const Q = new Map(keys.map((k) => [k, { key: k, intros: 0, fruits: 0, given: 0, received: 0, solved: 0, met: 0, referred: 0 }]));
+    const bump = (d, f) => { const x = Q.get(q(d)); if (x) x[f]++; };
+    intros.forEach((i) => { if (i.status === 'hecha' || i.status === 'dio_fruto') bump(i.date, 'intros'); if (i.status === 'dio_fruto') bump(i.fruitAt || i.date, 'fruits'); });
+    favors.forEach((f) => bump(f.date, f.dir === 'recibi' ? 'received' : 'given'));
+    requests.forEach((r) => { if (r.status === 'resuelto') bump(r.resolvedAt || r.date, 'solved'); });
+    contacts.forEach((c) => { bump(c.metAt, 'met'); if (c.introducedBy) bump(c.metAt, 'referred'); });
+    // quién te abrió puertas (último año): te presentó gente, esa gente dio fruto, te hizo favores, resolvió pedidos
+    const since = `${+todayStr.slice(0, 4) - 1}${todayStr.slice(4)}`; const O = new Map(); const o = (id) => { if (!O.has(id)) O.set(id, { id, brought: 0, fruits: 0, favors: 0, solved: 0, score: 0 }); return O.get(id); };
+    const by = new Map(contacts.map((c) => [c.id, c]));
+    contacts.forEach((c) => { if (c.introducedBy && by.has(+c.introducedBy) && (c.metAt || '') >= since) o(+c.introducedBy).brought++; });
+    intros.forEach((i) => { if (i.status !== 'dio_fruto' || (i.fruitAt || i.date || '') < since) return; new Set([i.a, i.b].map((x) => by.get(+x)?.introducedBy).filter((x) => x && by.has(+x))).forEach((x) => o(+x).fruits++); });
+    favors.forEach((f) => { if (f.dir === 'recibi' && by.has(+f.contactId) && (f.date || '') >= since) o(+f.contactId).favors++; });
+    requests.forEach((r) => { if (r.status === 'resuelto' && by.has(+r.resolvedBy) && (r.resolvedAt || r.date || '') >= since) o(+r.resolvedBy).solved++; });
+    const openers = [...O.values()].map((x) => ({ ...x, score: x.brought * 2 + x.fruits * 3 + x.favors + x.solved * 2 })).filter((x) => x.score).sort((a, b) => b.score - a.score || a.id - b.id);
+    return { quarters: [...Q.values()], openers };
+  }
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
   // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
@@ -723,5 +744,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

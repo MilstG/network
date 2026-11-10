@@ -431,3 +431,16 @@ test('empresas: ¿Quién hace…? encuentra a quien está o estuvo en una empres
   const m = K.mergeVoice({ name: 'Ana', company: 'Globant' }, { company: 'Mercado Libre' });
   assert.equal(m.company, 'Mercado Libre'); assert.equal(m.pastCompanies, 'Globant');
 });
+
+test('ledger: lo que mueve tu red por trimestre y quién te abrió puertas', () => {
+  const contacts = [{ id: 1, metAt: '2025-01-10' }, { id: 2, metAt: '2025-11-02', introducedBy: 1 }, { id: 3, metAt: '2025-11-05', introducedBy: 1 }, { id: 4, metAt: '2025-08-01' }];
+  const intros = [{ a: 2, b: 4, status: 'dio_fruto', date: '2025-11-06', fruitAt: '2025-11-20' }, { a: 3, b: 4, status: 'hecha', date: '2025-08-03' }, { a: 3, b: 4, status: 'descartada', date: '2025-11-07' }];
+  const favors = [{ contactId: 4, dir: 'recibi', date: '2025-09-01' }, { contactId: 4, dir: 'di', date: '2025-11-01' }];
+  const requests = [{ status: 'resuelto', resolvedBy: 4, date: '2025-10-15' }];
+  const L = K.ledger({ intros, favors, requests, contacts }, '2025-11-30');
+  assert.deepEqual(L.quarters.map((q) => q.key), ['2025-T1', '2025-T2', '2025-T3', '2025-T4']);
+  const t4 = L.quarters[3], t3 = L.quarters[2];
+  assert.deepEqual([t4.intros, t4.fruits, t4.given, t4.solved, t4.met, t4.referred], [1, 1, 1, 1, 2, 2]);
+  assert.deepEqual([t3.intros, t3.received, t3.met], [1, 1, 1]);
+  assert.deepEqual(L.openers.map((o) => [o.id, o.brought, o.fruits]), [[1, 2, 1], [4, 0, 0]]);
+});
