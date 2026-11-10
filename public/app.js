@@ -359,7 +359,7 @@ const extRel = (e) => (e.relation ? `${e.relation} de ${firstName(cname(e.via))}
 const extDot = '<span aria-hidden="true" style="width:28px;height:28px;flex:none;border-radius:50%;border:1.5px dashed var(--mut)"></span>';
 function extMatches(q) {
   const qt = q instanceof Set ? q : tokens(q); if (!qt.size) return [];
-  return S.data.exts.filter(extOk).map((e) => ({ e, s: overlap(qt, tokens([e.role, e.rubro, e.name, e.city].join(' '))).length })).filter((x) => x.s)
+  return S.data.exts.filter(extOk).map((e) => ({ e, s: overlap(qt, tokens([e.role, e.rubro, e.name, e.city, e.company].join(' '))).length })).filter((x) => x.s)
     .sort((a, b) => b.s - a.s || (C(b.e.via).closeness || 2) - (C(a.e.via).closeness || 2)).map((x) => x.e);
 }
 const extCard = (e) => `<div class="card row">${extDot}<div class="grow clickable small" data-act="extedit" data-id="${e.id}"><b>${esc(extTitle(e))}</b><div class="tiny muted">${esc([extRel(e), e.city].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="extintro" data-id="${e.id}">Pedir intro a ${esc(firstName(cname(e.via)))}</button></div>`;
@@ -378,6 +378,7 @@ function sheetExt(o = {}) {
   <label for="x-via-q">Quién lo conoce</label>${cpick('x-via', { value: v, create: true, label: 'Quién lo conoce' })}
   <label for="x-role">A qué se dedica</label><input id="x-role" required value="${esc(o.role || '')}" placeholder="Ej: escribana, tiene una bodega">
   <div class="grid2"><div><label for="x-rel">Qué es de esa persona</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="cuñado, ex socio…"></div><div><label for="x-name">Nombre (opcional)</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
+  <label for="x-co">Empresa (opcional)</label><input id="x-co" value="${esc(o.company || '')}">
   <div class="grid2"><div><label for="x-rub">Rubro (opcional)</label><input id="x-rub" value="${esc(o.rubro || '')}"></div><div><label for="x-city">Dónde está (opcional)</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div>
   ${o.id && o.status === 'ok' ? `<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-act="extpromote" data-id="${o.id}">Ya lo conocí: pasarlo a contacto</button><button type="button" class="btn sm" data-act="extintro" data-id="${o.id}">Pedir intro</button><button type="button" class="btn sm" data-act="extdel" data-id="${o.id}" style="color:var(--red)">Borrar</button></div>` : ''}</form>`);
@@ -386,13 +387,13 @@ async function extSaveForm(f) {
   const via = cpVal('x-via')[0]; const v = (x) => document.getElementById(x).value.trim();
   if (!via) { toast('Elegí quién lo conoce'); return; } if (!v('x-role')) { toast('Contame a qué se dedica'); return; }
   const id = +f.dataset.id || null; const old = id ? S.data.exts.find((e) => e.id === id) || {} : {};
-  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: v('x-rub'), city: v('x-city'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
+  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: v('x-rub'), city: v('x-city'), company: v('x-co'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
   S.data.exts = S.data.exts.filter((e) => e.id !== r.id).concat(r); if (old.status && old.status !== 'ok') checkinDone();
   closeSheet(); render(); toast(`Anotado: ${firstName(cname(via))} conoce a ${extTitle(r)}`);
 }
 async function extPromote(e) {
   const nm = e.name || e.role.charAt(0).toUpperCase() + e.role.slice(1);
-  const c = await save('contact', { name: nm, rubros: e.rubro ? [{ name: e.rubro, role: e.role }] : [], canHelp: e.role, city: e.city || '', closeness: 2, introducedBy: +e.via, metAt: today() });
+  const c = await save('contact', { name: nm, company: e.company || '', rubros: e.rubro ? [{ name: e.rubro, role: e.role }] : [], canHelp: e.role, city: e.city || '', closeness: 2, introducedBy: +e.via, metAt: today() });
   S.data.contacts.push(c); await ensureRelation(c.id, +e.via, 'presentado'); await del('ext', e.id); S.data.exts = S.data.exts.filter((x) => x.id !== e.id);
   closeSheet(); go('contacto/' + c.id); toast(`${nm} ya es contacto: te lo presentó ${firstName(cname(e.via))}`);
 }
@@ -436,6 +437,24 @@ function waResult() {
   ${ok.length ? `<div class="list-check">${ok.map((x) => `<label class="check"><input type="checkbox" class="wa-on" data-id="${x.id}" ${x.on ? 'checked' : ''}><span class="grow">${esc(cname(x.id))}${norm(cname(x.id)) !== norm(x.name) ? `<span class="tiny muted"> · en el chat: ${esc(x.name)}</span>` : ''}</span></label>`).join('')}</div>` : '<div class="small muted">Nadie del grupo está en tu red con el mismo nombre o teléfono.</div>'}
   ${miss.length ? `<div class="tiny muted" style="margin-top:8px;line-height:1.5">No están en tu red: ${esc(miss.slice(0, 20).map((x) => x.name).join(', '))}${miss.length > 20 ? ` y ${miss.length - 20} más` : ''}</div>` : ''}
   ${on.length >= 2 ? `<button class="btn primary full" style="margin-top:12px" data-act="wasave">Anotar que se conocen (${pairs} vínculo${pairs === 1 ? '' : 's'})</button>` : ''}`;
+}
+// Un chat leído: si son dos personas es un 1 a 1 (anota cuándo hablaron); si son más, es un grupo
+function waRead(text, file = '') {
+  const sm = K.chatSummary(text);
+  if (!sm.count) { toast('No encontré mensajes: exportá el chat "sin archivos"'); return; }
+  if (sm.people.length > 2) { const ta = document.getElementById('wa-text'); if (ta) ta.value = text.slice(0, 200000); return waParse(text); }
+  // 1 a 1: de los dos, el que está en tu red (el otro sos vos)
+  const m = K.matchNames(sm.people.map((p) => p.name), S.data.contacts).filter((x) => x.id);
+  const fromFile = !m.length && file ? K.matchNames([file.replace(/^WhatsApp Chat (with|con) |^Chat de WhatsApp con |\.txt$/gi, '').trim()], S.data.contacts).filter((x) => x.id) : [];
+  const hit = m.length === 1 ? m[0] : fromFile[0] || null;
+  S.wa1 = (S.wa1 || []).filter((x) => !(hit && x.id === hit.id)).concat({ name: hit ? cname(hit.id) : sm.people.map((p) => p.name).join(' y '), id: hit?.id || null, last: sm.last, count: sm.count });
+  const el = document.getElementById('wa1-res'); if (el) el.innerHTML = wa1Result();
+}
+function wa1Result() {
+  const L = S.wa1; if (!L || !L.length) return '';
+  const todo = L.filter((x) => x.id && (!lastContact(x.id) || x.last > lastContact(x.id)));
+  return `<div class="section">Chats 1 a 1 · ${L.length}</div>${L.map((x) => { const lc = x.id && lastContact(x.id); return `<div class="row small" style="padding:4px 0"><span class="grow">${x.id ? `<b>${esc(x.name)}</b>` : `<span class="muted">${esc(x.name)}</span>`}<br><span class="tiny muted">último mensaje ${fmtDate(x.last)} · ${x.count} mensaje${x.count === 1 ? '' : 's'}${!x.id ? ' · no está en tu red' : lc && lc >= x.last ? ' · ya estaba al día' : ''}</span></span></div>`; }).join('')}
+  ${todo.length ? `<button class="btn primary full" style="margin-top:8px" data-act="wa1save">Anotar ${todo.length} contacto${todo.length === 1 ? '' : 's'}</button>` : ''}`;
 }
 function waParse(text) {
   const names = K.chatParticipants(text);
@@ -1315,7 +1334,7 @@ function vLlegar() {
 
 // ---------------- ¿QUIÉN HACE…? ----------------
 // "¿Qué contactos tengo que hagan X o algo afín?": quién lo hace, quién hace algo parecido, quién lo busca y quién te los presenta
-const WHO_F = { rubro: 'Rubro', ofrece: 'Ofrece', sector: 'Sector', interes: 'Le interesa', notas: 'Notas', busca: 'Busca' };
+const WHO_F = { empresa: 'Empresa', rubro: 'Rubro', ofrece: 'Ofrece', sector: 'Sector', interes: 'Le interesa', notas: 'Notas', busca: 'Busca' };
 const FIT = { hace: ['Lo hace', 'var(--green)'], afin: ['Afín', 'var(--amber)'], conoce: ['Conoce a alguien', 'var(--teal)'] };
 const whoPlaces = () => [...placeStats('city'), ...placeStats('country')].map((x) => x[0]);
 const whoSearch = (q) => K.whoDoes(q, S.data.contacts, { relations: S.data.relations, places: whoPlaces() });
@@ -1433,7 +1452,7 @@ function vSearch() {
 const incomplete = (c) => !rubrosOf(c).length || (!c.canHelp && !c.seeks && !c.interests);
 function drawResults() {
   const t = norm(S.searchQ || ''); const sf = S.searchF || 'todos', so = S.searchO || 'az';
-  let list = S.data.contacts.filter((c) => !t || norm([c.name, rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), offersText(c), seeksText(c), interestsText(c), c.notes, K.methodsOf(c).map((m) => m.value).join(' '), (c.tags || []).join(' '), c.city, c.country].join(' ')).includes(t) || (K.digits(t).length >= 6 && K.phonesOf(c).some((p) => p.includes(K.digits(t)))));
+  let list = S.data.contacts.filter((c) => !t || norm([c.name, rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), offersText(c), seeksText(c), interestsText(c), c.notes, K.methodsOf(c).map((m) => m.value).join(' '), (c.tags || []).join(' '), c.city, c.country, c.company, c.pastCompanies].join(' ')).includes(t) || (K.digits(t).length >= 6 && K.phonesOf(c).some((p) => p.includes(K.digits(t)))));
   if (sf === 'frios') list = list.filter((c) => (temperature(c) ?? 0) >= 1);
   if (sf === 'cercanos') list = list.filter((c) => (c.closeness || 2) >= 4);
   if (sf === 'incompletos') list = list.filter(incomplete);
@@ -1468,6 +1487,7 @@ function vContact(id) {
   const ai = c.ai || {};
   let b = `<div class="row" style="justify-content:space-between;margin-bottom:14px"><button class="icon-btn" data-act="back" aria-label="Volver">${I.back}</button><div class="row" style="gap:8px">${S.ai && !c.private ? `<button class="btn sm" data-act="brief" data-id="${c.id}">${I.spark} Brief</button>` : ''}<button class="btn sm" data-go="mundo/${c.id}">Su mundo</button><button class="btn sm" data-go="editar/${c.id}">Editar</button></div></div>
   <div class="row" style="gap:14px;align-items:flex-start">${av(c, 'lg')}<div class="grow"><h1 style="font-size:24px;margin:0">${esc(c.name)}</h1>${lockBadge(c)}${quickActions(c)}<div class="tags" style="margin-top:8px">${rubrosOf(c).map((r, i) => `<span class="tag" style="border:1px solid ${rubroColor(r.name)};background:transparent;color:${rubroColor(r.name)}">${esc(r.name)}${r.role ? ' · ' + esc(r.role) : ''}${i === 0 && rubrosOf(c).length > 1 ? ' · principal' : ''}</span>`).join('')}</div>
+  ${c.company || c.pastCompanies ? `<div class="tiny" style="margin-top:6px;color:var(--tx2)">${c.company ? `En <button class="clickable" style="background:none;border:none;padding:0;color:var(--teal);font:inherit" data-act="wq" data-v="${esc(c.company)}" aria-label="Quién más está en ${esc(c.company)}">${esc(c.company)}</button>` : ''}${c.pastCompanies ? `${c.company ? ' · ' : ''}antes: ${esc(c.pastCompanies)}` : ''}</div>` : ''}
   ${(c.tags || []).length ? `<div class="tags" style="margin-top:6px">${c.tags.map((t) => `<button class="tag clickable" style="border:none" data-act="tagsearch" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   ${K.placeOf(c) ? `<div class="tiny" style="margin-top:6px"><button class="clickable" style="background:none;border:none;padding:0;color:var(--tx2);display:inline-flex;gap:4px;align-items:center;font:inherit" data-act="placesearch" data-v="${esc(c.city || c.country)}" aria-label="Ver quién más está en ${esc(c.city || c.country)}">${I.pin}${esc(K.placeOf(c))}</button></div>` : ''}
   ${c.birthday ? `<div class="tiny muted" style="margin-top:6px">Cumple el ${esc(K.fmtBirthday(c.birthday).replace(/\/\d{4}$/, ''))}${bdayNote(c)}</div>` : ''}
@@ -1545,6 +1565,7 @@ function vEdit(id) {
   <datalist id="rubros">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist>
   ${placeInputs(c, 'f')}
   <label>Cuán bien lo conocés</label><div class="seg" id="f-close">${CLOSE.map((l, i) => `<button type="button" class="${(c.closeness || 2) === i + 1 ? 'on' : ''}" data-act="pickclose" data-v="${i + 1}">${l}</button>`).join('')}</div>
+  <div class="grid2"><div><label for="f-co">Empresa donde está</label><input id="f-co" autocomplete="organization" value="${esc(c.company || '')}" placeholder="Ej: Mercado Libre"></div><div><label for="f-pco">Dónde estuvo antes</label><input id="f-pco" value="${esc(c.pastCompanies || '')}" placeholder="separá con comas"></div></div>
   <label for="f-help">Ofrece / puede ayudar con (separá con comas)</label><input id="f-help" placeholder="capital, bancos, médicos del club" value="${esc(c.canHelp || '')}">
   <label for="f-seeks">Ahora busca</label><input id="f-seeks" placeholder="local en Núñez, socio técnico…" value="${esc(c.seeks || '')}">
   <label for="f-int">Le interesa</label><input id="f-int" placeholder="vinos naturales, pádel, deals gastro" value="${esc(c.interests || '')}">
@@ -1627,9 +1648,9 @@ function vImport() {
   <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">Elegir archivo .vcf o .csv<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
   ${picker ? '<button class="btn full" data-act="imppick">Elegir de la agenda del teléfono</button>' : ''}
   <div class="tiny muted" style="line-height:1.5"><b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.</div></div>`;
-  b += `<div class="section">Grupo de WhatsApp</div><div class="card col"><div class="small" style="line-height:1.45">Los que estén en tu red quedan anotados como que se conocen entre sí. En WhatsApp: el grupo → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Subí el .txt o pegá el texto.</div>
-  <label class="btn full" style="margin:0">Elegir el .txt del chat<input id="wa-file" type="file" accept=".txt,text/plain" class="hidden"></label>
-  <textarea id="wa-text" style="min-height:70px" placeholder="…o pegá el chat acá" aria-label="Chat del grupo"></textarea><button class="btn" data-act="waparse">Ver quiénes están</button><div id="wa-res">${waResult()}</div></div>`;
+  b += `<div class="section">Chats de WhatsApp</div><div class="card col"><div class="small" style="line-height:1.45"><b>Chat con una persona:</b> queda anotado cuándo hablaron por última vez (así "se enfría" es real). <b>Grupo:</b> los de tu red quedan como que se conocen entre sí. En WhatsApp: el chat → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Podés subir varios a la vez.</div>
+  <label class="btn full" style="margin:0">Elegir uno o varios .txt<input id="wa-file" type="file" accept=".txt,text/plain" multiple class="hidden"></label>
+  <textarea id="wa-text" style="min-height:70px" placeholder="…o pegá un chat acá" aria-label="Chat de WhatsApp"></textarea><button class="btn" data-act="waparse">Leer el chat</button><div id="wa1-res">${wa1Result()}</div><div id="wa-res">${waResult()}</div></div>`;
   if (L) {
     const n = L.filter((x) => x.on).length;
     b += `<div class="sec-row"><div class="section">${L.length} encontrados · ${n} para importar</div><button class="btn sm" data-act="impall">${n === L.length ? 'Ninguno' : 'Todos'}</button></div>
@@ -1721,7 +1742,7 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = `Importar ${n} contacto${n === 1 ? '' : 's'}`; bt.disabled = !n; return; }
-  if (e.target.id === 'wa-file' && e.target.files[0]) { e.target.files[0].text().then((t) => { const ta = document.getElementById('wa-text'); if (ta) ta.value = t.slice(0, 200000); waParse(t); }).catch(() => toast('No pude leer el archivo')); return; }
+  if (e.target.id === 'wa-file' && e.target.files.length) { Promise.all([...e.target.files].map((f) => f.text().then((t) => ({ t, name: f.name })))).then((fs) => fs.forEach((f) => waRead(f.t, f.name))).catch(() => toast('No pude leer el archivo')); return; }
   if (e.target.classList.contains('wa-on') && S.wa) { const x = S.wa.list.find((y) => y.id === +e.target.dataset.id); if (x) x.on = e.target.checked; const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult(); return; }
   if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast('No pude leer el archivo')); return; }
   if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
@@ -2431,7 +2452,7 @@ function adminCards() {
   b += `<div class="row"><button class="btn sm" data-act="toknew" data-v="Siri">+ Token para Siri</button><button class="btn sm" data-act="toknew" data-v="Mail">+ Token para mail</button></div>
   <details><summary class="small b" style="cursor:pointer">Cómo armar el atajo de Siri (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>Abrí la app <b>Atajos</b> → <b>+</b> → nombre: <i>Anotá en Red</i>.</li><li>Agregá <b>Dictar texto</b>.</li><li>Agregá <b>Obtener contenido de URL</b>: URL <code>${esc(origin)}/api/hook/capture</code>, método <b>POST</b>, encabezado <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = <i>Texto dictado</i>.</li><li>Listo: "Oye Siri, anotá en Red". También lo podés poner en el botón de Acción del iPhone.</li></ol></details>
   <details><summary class="small b" style="cursor:pointer">Compartir a Red desde cualquier app (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>En <b>Atajos</b> creá uno nuevo (nombre: <i>Mandar a Red</i>), tocá la <b>(i)</b> y activá <b>Mostrar en la hoja de compartir</b> (que reciba Texto, URL y Archivos).</li><li>Agregá <b>Obtener texto de</b> <i>Entrada del atajo</i>. Para chats exportados de WhatsApp (vienen en .zip), poné antes <b>Extraer archivo</b>.</li><li>Agregá <b>Obtener contenido de URL</b>, igual que en el atajo de Siri: <code>${esc(origin)}/api/hook/capture</code>, <b>POST</b>, <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = el texto del paso anterior.</li><li>Listo: en WhatsApp, Mail, Notas o Safari → Compartir → <i>Mandar a Red</i>. Cae en la bandeja.</li></ol></details>
-  <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details></div>`;
+  <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details><div class="small" style="line-height:1.45;color:var(--tx2)"><b style="color:var(--tx)">Contacto automático:</b> poné esa dirección en copia oculta (CCO) cuando le escribís a alguien y queda anotado que hablaron, sin pasar por la bandeja. Para reconocer que el mail es tuyo, decime tus direcciones:</div><div class="row"><input id="s-myemails" class="grow" placeholder="vos@mail.com, vos@trabajo.com" value="${esc((st.myEmails || []).join(', '))}" aria-label="Tus direcciones de mail"><button class="btn sm" data-act="savemyemails">Guardar</button></div></div>`;
   // Link de pedidos
   const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : ''; const xlink = rl ? `${origin}/conocidos/${rl.token}` : '';
   b += `<div class="section">Link para que te pidan intros</div><div class="card col"><div class="small" style="line-height:1.45">Pasale este link a quien quieras: completa qué necesita y el pedido te cae en Conectar.</div>${rl && rl.enabled ? `<div class="row"><code class="grow small" style="word-break:break-all">${esc(link)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(link)}" aria-label="Compartir link">${I.copy}</button></div><div class="row"><button class="btn sm" data-act="reqlink" data-v="new">Generar otro (el anterior deja de andar)</button><button class="btn sm danger" data-act="reqlink" data-v="off">Desactivar</button></div>` : `<button class="btn" data-act="reqlink" data-v="${rl ? 'on' : 'new'}">${rl ? 'Activar el link' : 'Crear mi link'}</button>`}</div>`;
@@ -2622,7 +2643,7 @@ function readTableOpts() {
 function reachTargets(q) {
   const exact = S.data.contacts.find((c) => norm(c.name) === norm(q)); if (exact) return [exact.id];
   const t = tokens(q); if (!t.size) return [];
-  return S.data.contacts.map((c) => ({ c, s: overlap(t, tokens(c.name + ' ' + rubrosOf(c).map((r) => r.name + ' ' + r.role).join(' ') + ' ' + offersText(c) + ' ' + (c.ai?.sectors || []).join(' ') + ' ' + (c.notes || '') + ' ' + K.placeOf(c))).length })).filter((x) => x.s).sort((a, b) => b.s - a.s).slice(0, 4).map((x) => x.c.id);
+  return S.data.contacts.map((c) => ({ c, s: overlap(t, tokens(c.name + ' ' + (c.company || '') + ' ' + (c.pastCompanies || '') + ' ' + rubrosOf(c).map((r) => r.name + ' ' + r.role).join(' ') + ' ' + offersText(c) + ' ' + (c.ai?.sectors || []).join(' ') + ' ' + (c.notes || '') + ' ' + K.placeOf(c))).length })).filter((x) => x.s).sort((a, b) => b.s - a.s).slice(0, 4).map((x) => x.c.id);
 }
 
 // Anillos: con el mouse sobre una persona se encienden sus vínculos y sus conocidos
@@ -2654,7 +2675,7 @@ document.addEventListener('click', async (e) => {
     case 'extaccept': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) sheetExt(x); return; }
     case 'extintro': { const x = S.data.exts.find((x) => x.id === +d.id); if (x && C(x.via)) { closeSheet(); sheetReconnect(+x.via, { msg: extIntroMsg(x), why: `Conoce a ${extTitle(x)}.` }); } return; }
     case 'ckskip': { LS.set(hoyKey(), [...hoyHidden(), d.k]); return render(); }
-    case 'waparse': { const t = document.getElementById('wa-text')?.value || ''; if (!t.trim()) { toast('Pegá el chat o elegí el archivo'); return; } return waParse(t); }
+    case 'waparse': { const t = document.getElementById('wa-text')?.value || ''; if (!t.trim()) { toast('Pegá el chat o elegí el archivo'); return; } return waRead(t); }
     case 'close': return closeSheet();
     case 'back': if (S.dirty && !confirm('Tenés cambios sin guardar. ¿Salir igual?')) return; S.dirty = false; return history.length > 1 ? history.back() : go('red');
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
@@ -2820,6 +2841,7 @@ document.addEventListener('click', async (e) => {
         const ta = document.getElementById('ia-' + d.side); const url = location.origin + r.path; if (ta && !ta.value.includes(url)) ta.value = ta.value.trim() + `\n\nSi te copa, decime acá con un toque: ${url}`;
         sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }); toast('Link agregado al mensaje'); break;
       }
+      case 'savemyemails': { const v = document.getElementById('s-myemails').value.split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter((x) => x.includes('@')); await api('PUT', '/api/settings', { myEmails: v }); S.data.settings.myEmails = v; toast(v.length ? 'Guardado' : 'Sin direcciones: no se anota solo'); break; }
       case 'savename': { const v = document.getElementById('s-name').value.trim(); await api('PUT', '/api/settings', { myName: v }); S.data.settings.myName = v; toast('Guardado'); break; }
       case 'tripseen': { const t = S.data.trips.find((x) => x.id === +d.trip); const c = C(+d.id); if (!t || !c) return;
         Object.assign(t, await save('trip', { ...t, seen: [...new Set([...(t.seen || []), c.id])] }));
@@ -2930,6 +2952,7 @@ document.addEventListener('click', async (e) => {
       case 'extkeep': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x) break; Object.assign(x, await save('ext', { ...x, reviewedAt: today() })); checkinDone(); render(); break; }
       case 'extpromote': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) await extPromote(x); break; }
       case 'ckseek': { const c = C(+d.id); if (!c) break; Object.assign(c, await save('contact', { ...c, ...(d.v === 'no' ? { seeks: '' } : {}), seeksAt: today(), reviewedAt: today() })); checkinDone(); _sugs = null; render(); toast(d.v === 'no' ? 'Listo: ya no lo busca' : 'Anotado: lo sigue buscando'); break; }
+      case 'wa1save': { let n = 0; for (const x of (S.wa1 || []).filter((y) => y.id && y.last && (!lastContact(y.id) || y.last > lastContact(y.id)))) { S.data.interactions.push(await save('interaction', { date: x.last, contactIds: [x.id], summary: `WhatsApp · ${x.count} mensaje${x.count === 1 ? '' : 's'}`, source: 'whatsapp' })); n++; } S.wa1 = null; render(); toast(n ? `Listo: ${n} contacto${n === 1 ? '' : 's'} al día` : 'Ya estaba todo al día'); break; }
       case 'wasave': { const ids = (S.wa?.list || []).filter((x) => x.id && x.on).map((x) => x.id); if (ids.length < 2) break; const before = S.data.relations.length; await ensureRelations(allPairs([...new Set(ids)]), 'grupo'); const n = S.data.relations.length - before; S.wa = null; render(); toast(n ? `Listo: ${n} vínculo${n === 1 ? '' : 's'} nuevo${n === 1 ? '' : 's'}` : 'Ya estaban todos anotados'); break; }
       case 'gknow': { // ¿se conocen? sí → vínculo; no → no se vuelve a preguntar; no sé → se saltea por ahora
         const k = pairKey(d.a, d.b);
@@ -2962,7 +2985,7 @@ async function saveParsed() {
   for (const i of q('.p-new')) {
     const n = p.newContacts[i];
     const methods = [n.phone && { type: 'phone', value: n.phone }, n.email && { type: 'email', value: n.email }, n.web && { type: /linkedin/i.test(n.web) ? 'linkedin' : 'web', value: n.web }].filter(Boolean);
-    const c = await save('contact', { name: n.name, rubros: (n.rubros || []).filter((r) => r.name), closeness: Math.min(5, Math.max(1, +n.closeness || 2)), city: n.city || '', country: n.country || '', canHelp: n.canHelp || '', seeks: n.seeks || '', interests: n.interests || '', introducedBy: n.introducedById && C(n.introducedById) ? +n.introducedById : null, metAt: p.date || today(), methods, ...K.legacyFields(methods) });
+    const c = await save('contact', { name: n.name, company: n.company || '', rubros: (n.rubros || []).filter((r) => r.name), closeness: Math.min(5, Math.max(1, +n.closeness || 2)), city: n.city || '', country: n.country || '', canHelp: n.canHelp || '', seeks: n.seeks || '', interests: n.interests || '', introducedBy: n.introducedById && C(n.introducedById) ? +n.introducedById : null, metAt: p.date || today(), methods, ...K.legacyFields(methods) });
     S.data.contacts.push(c); ids.push(c.id); newMap[norm(n.name)] = c.id;
     if (c.introducedBy) await ensureRelation(c.id, c.introducedBy, 'presentado');
   }
@@ -3011,7 +3034,7 @@ document.addEventListener('submit', async (e) => {
       const methods = [...document.querySelectorAll('#methods .m-row')].map((r) => ({ type: r.querySelector('.m-t').value, value: r.querySelector('.m-v').value.trim(), ...(r.querySelector('.m-v').dataset.label ? { label: r.querySelector('.m-v').dataset.label } : {}) })).filter((m) => m.value);
       const bday = K.parseBirthday(v('f-bday')); if (bday === null) { toast('Cumpleaños: usá dd/mm o dd/mm/aaaa'); document.getElementById('f-bday').focus(); return; }
       const tags = [...new Set(v('f-tags').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))];
-      const obj = { ...old, id: id || undefined, name: v('f-name'), rubros, closeness: on ? +on.dataset.v : 2, canHelp: v('f-help'), seeks: v('f-seeks'), interests: v('f-int'), introducedBy: +v('f-by') || null, metAt: v('f-met') || (id ? old.metAt || '' : today()), cadence: +v('f-cad') || null, methods, ...K.legacyFields(methods), birthday: bday, tags, notes: v('f-notes'), city: v('f-city'), country: v('f-country'), private: document.getElementById('f-priv') ? document.getElementById('f-priv').checked : !!old.private };
+      const obj = { ...old, id: id || undefined, name: v('f-name'), rubros, closeness: on ? +on.dataset.v : 2, canHelp: v('f-help'), seeks: v('f-seeks'), interests: v('f-int'), introducedBy: +v('f-by') || null, metAt: v('f-met') || (id ? old.metAt || '' : today()), cadence: +v('f-cad') || null, methods, ...K.legacyFields(methods), birthday: bday, tags, notes: v('f-notes'), city: v('f-city'), country: v('f-country'), company: v('f-co'), pastCompanies: v('f-pco'), private: document.getElementById('f-priv') ? document.getElementById('f-priv').checked : !!old.private };
       if (!id) { const d = K.findDuplicates(S.data.contacts, [obj])[0]; if (d && !confirm(`Ya tenés a ${d[1].name} (${d[2]}). ¿Crear igual?`)) return; }
       const r = await save('contact', obj); S.dirty = false;
       if (id) Object.assign(old, r); else S.data.contacts.push(r);

@@ -412,3 +412,22 @@ test('likelyPairs: usa el motivo de cada encuentro (mail, reunión)', () => {
   const out = K.likelyPairs({ contacts, interactions: [{ contactIds: [1, 2], why: 'estaban en el mismo mail', pts: 2 }] });
   assert.deepEqual(out[0].why, ['estaban en el mismo mail']);
 });
+
+test('chatSummary: fechas del chat (d/m o m/d), quién habla y cuándo fue el último mensaje', () => {
+  const ar = '[3/11/25, 10:00:00] Diego Paz: hola\n[5/11/25, 09:00:00] Yo: qué tal\n[12/11/25, 18:30:00] Diego Paz: dale, nos vemos\nsigue';
+  const s = K.chatSummary(ar);
+  assert.equal(s.last, '2025-11-12'); assert.equal(s.first, '2025-11-03'); assert.equal(s.count, 3);
+  assert.deepEqual(s.people.map((p) => [p.name, p.count, p.last]), [['Diego Paz', 2, '2025-11-12'], ['Yo', 1, '2025-11-05']]);
+  const us = '3/25/24, 10:00 - Ana: hi\n4/2/24, 10:00 - Ana: bye';
+  assert.equal(K.chatSummary(us).last, '2024-04-02');
+  assert.equal(K.chatSummary('2024-01-05, 10:00 - Bo: x').last, '2024-01-05');
+});
+
+test('empresas: ¿Quién hace…? encuentra a quien está o estuvo en una empresa; la vCard la importa', () => {
+  const cs = [{ id: 1, name: 'Ana', company: 'Mercado Libre' }, { id: 2, name: 'Beto', pastCompanies: 'Globant, Mercado Libre' }, { id: 3, name: 'Caro', rubros: [{ name: 'Legal' }] }];
+  const r = K.whoDoes('mercado libre', cs);
+  assert.deepEqual(r.hace.map((x) => x.id).sort(), [1, 2]); assert.equal(r.hace[0].hits[0].f, 'empresa');
+  assert.equal(K.parseVcf('BEGIN:VCARD\nFN:Ana\nORG:Bodega Sur;Ventas\nEND:VCARD')[0].company, 'Bodega Sur');
+  const m = K.mergeVoice({ name: 'Ana', company: 'Globant' }, { company: 'Mercado Libre' });
+  assert.equal(m.company, 'Mercado Libre'); assert.equal(m.pastCompanies, 'Globant');
+});

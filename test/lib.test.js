@@ -119,3 +119,11 @@ test('emailPeople: De, Para y CC de distintos proveedores, sin repetir', () => {
   assert.equal(out[1].name, 'Paz, Beto');
   assert.deepEqual(lib.emailPeople({ To: 'no es un mail' }), []);
 });
+
+test('bccLog: un mail tuyo con Red en copia oculta se anota con los contactos destinatarios', () => {
+  const contacts = [{ id: 7, methods: [{ type: 'email', value: 'ana@x.com' }] }, { id: 8, methods: [{ type: 'email', value: 'beto@y.com' }] }];
+  assert.deepEqual(lib.bccLog({ From: 'Yo <yo@me.com>', To: 'Ana <ana@x.com>', Cc: 'beto@y.com, otro@z.com', Subject: 'Propuesta' }, ['yo@me.com'], contacts), { contactIds: [7, 8], subject: 'Propuesta' });
+  assert.equal(lib.bccLog({ From: 'ana@x.com', To: 'yo@me.com' }, ['yo@me.com'], contacts), null); // no lo mandaste vos
+  assert.equal(lib.bccLog({ From: 'yo@me.com', To: 'red@hook.com' }, ['yo@me.com'], contacts), null); // reenviado: va a la bandeja
+  assert.equal(lib.bccLog({ From: 'yo@me.com', To: 'ana@x.com' }, [], contacts), null);
+});

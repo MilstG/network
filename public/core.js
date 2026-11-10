@@ -143,7 +143,7 @@
         const v = vUnesc(val); const t = /linkedin/i.test(v + params) ? 'linkedin' : /instagram/i.test(v + params) ? 'instagram' : /t\.me|telegram/i.test(v + params) ? 'telegram' : /twitter|x\.com/i.test(v + params) ? 'x' : 'web';
         cur.methods.push({ type: t, value: v });
       }
-      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) cur.rubros.push({ name: o, role: '' }); }
+      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { cur.rubros.push({ name: o, role: '' }); cur.company = o; } }
       else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
       else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
       else if (key === 'ADR' && !cur.city && !cur.country) { const a = val.split(';').map(vUnesc); cur.city = (a[3] || '').trim(); cur.country = (a[6] || '').trim(); }
@@ -184,7 +184,7 @@
       get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
       get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
+      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
     }).filter((c) => c.name);
   }
 
@@ -298,6 +298,20 @@
       if (!name || /^(tú|tu|you|vos)$/i.test(name) || seen.has(norm(name))) return; seen.add(norm(name)); out.push(name);
     });
     return out;
+  }
+  // Resumen de un chat exportado: quiénes hablan, cuántos mensajes y la fecha del último de cada uno.
+  // Fechas d/m/a (las de Argentina) salvo que alguna línea solo tenga sentido como m/d/a. → {people:[{name,count,last}], first, last, count}
+  function chatSummary(text) {
+    const re = /^\[?(\d{1,4})[\/.-](\d{1,2})[\/.-](\d{1,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?\]?\s*(?:-\s*)?([^:]{1,60}?):\s/i;
+    const rows = []; String(text || '').split(/\r?\n/).forEach((line) => { const m = line.replace(/^[‎‏﻿]+/, '').match(re); if (m) rows.push(m); });
+    const md = rows.some((m) => +m[2] > 12 && +m[1] <= 12); // "3/25/24": mes primero
+    const day = (m) => { let [a, b, y] = [+m[1], +m[2], +m[3]]; if (a > 31) [y, b, a] = [a, b, y]; else if (md) [a, b] = [b, a]; if (y < 100) y += 2000;
+      return y > 1990 && b >= 1 && b <= 12 && a >= 1 && a <= 31 ? `${y}-${String(b).padStart(2, '0')}-${String(a).padStart(2, '0')}` : null; };
+    const by = new Map(); let first = null, last = null, count = 0;
+    rows.forEach((m) => { const d = day(m); if (!d) return; const name = m[4].replace(/[‎‏‪-‮~]/g, '').trim(); if (!name) return;
+      count++; if (!first || d < first) first = d; if (!last || d > last) last = d;
+      const k = norm(name); const x = by.get(k) || { name, count: 0, last: null }; x.count++; if (!x.last || d > x.last) x.last = d; by.set(k, x); });
+    return { people: [...by.values()].sort((a, b) => b.count - a.count), first, last, count };
   }
   // Empareja nombres sueltos con contactos: exacto, o nombre + inicial del apellido, o un solo contacto con ese nombre.
   // También reconoce teléfonos (+54 9 11 …) contra los teléfonos guardados. → [{name, id|null}]
@@ -527,7 +541,7 @@
     const last = parts.length > 1 ? parts.slice(-1)[0] : ''; const first = parts.length > 1 ? parts.slice(0, -1).join(' ') : name;
     const L = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + e(name), `N:${e(last)};${e(first)};;;`];
     const r = (c.rubros || []).find((x) => x && x.name);
-    if (r) { L.push('ORG:' + e(r.name)); if (r.role) L.push('TITLE:' + e(r.role)); }
+    if (c.company || r) { L.push('ORG:' + e(c.company || r.name)); if (r && r.role) L.push('TITLE:' + e(r.role)); }
     methodsOf(c).forEach((m) => {
       if (m.type === 'phone' || m.type === 'whatsapp') L.push(`TEL;TYPE=${m.type === 'whatsapp' ? 'CELL' : 'VOICE'}:${e(m.value)}`);
       else if (m.type === 'email') L.push('EMAIL;TYPE=INTERNET:' + e(m.value));
@@ -602,13 +616,14 @@
     return { terms, short, place };
   }
   // Qué dice cada contacto de sí, por campo. "hace": a qué se dedica; "afín": lo que le interesa o se menciona en notas.
-  const WHO_FIELDS = [['rubro', 3, 'hace'], ['ofrece', 2.5, 'hace'], ['sector', 1.5, 'hace'], ['interes', 1, 'afin'], ['notas', 0.7, 'afin']];
+  const WHO_FIELDS = [['rubro', 3, 'hace'], ['empresa', 3, 'hace'], ['ofrece', 2.5, 'hace'], ['sector', 1.5, 'hace'], ['interes', 1, 'afin'], ['notas', 0.7, 'afin']];
   function whoText(c) {
     const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', ');
     return {
       rubro: (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '),
       ofrece: j(c.canHelp, ai.offers || []), sector: j(ai.sectors || []), interes: j(c.interests, ai.interests || []),
       notas: j(c.notes, (c.events || []).map((e) => e && e.text)), busca: j(c.seeks, ai.seeks || []),
+      empresa: j(c.company, c.pastCompanies), // dónde trabaja y dónde trabajó: "¿quién me mete en X?"
     };
   }
   // Quién de tu red hace algo (o algo afín), y lo que rodea a esa búsqueda: quién lo busca y quién te puede presentar a alguien.
@@ -689,7 +704,7 @@
     return {
       name: s(p.name), rubros: (p.rubros || []).filter((r) => r && s(r.name)).map((r) => ({ name: s(r.name), role: s(r.role) })),
       closeness: Math.min(5, Math.max(1, +p.closeness || 2)), canHelp: s(p.canHelp), seeks: s(p.seeks), interests: s(p.interests),
-      city: s(p.city), country: s(p.country), introducedBy: +p.introducedById || null, metAt: /^\d{4}-\d{2}-\d{2}$/.test(p.metAt || '') ? p.metAt : todayStr,
+      city: s(p.city), country: s(p.country), company: s(p.company), pastCompanies: s(p.pastCompanies), introducedBy: +p.introducedById || null, metAt: /^\d{4}-\d{2}-\d{2}$/.test(p.metAt || '') ? p.metAt : todayStr,
       methods: mergeMethods(methods, []), ...legacyFields(methods), birthday: bday || '', notes: s(p.notes), source: 'voz',
     };
   }
@@ -703,9 +718,10 @@
       canHelp: add(old.canHelp, n.canHelp), seeks: add(old.seeks, n.seeks), interests: add(old.interests, n.interests),
       notes: [old.notes, n.notes].filter(Boolean).join(old.notes && n.notes ? '\n' : ''),
       city: old.city || n.city || '', country: old.country || n.country || '', birthday: old.birthday || n.birthday || '',
+      company: n.company || old.company || '', pastCompanies: add(add(old.pastCompanies, n.pastCompanies), n.company && old.company && norm(n.company) !== norm(old.company) ? old.company : ''), // cambió de trabajo: la anterior pasa a 'antes'
       introducedBy: old.introducedBy || n.introducedBy || null, methods, ...legacyFields(methods),
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, linkCost, chatParticipants, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

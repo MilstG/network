@@ -214,6 +214,10 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
   try {
     if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
+    // copia oculta de un mail tuyo a un contacto: queda anotado que hablaron, sin pasar por la bandeja
+    const mine = [...((await getSetting('myEmails')) || []), process.env.BACKUP_EMAIL].filter(Boolean);
+    const bcc = lib.bccLog(req.body || {}, mine, (await loadAll()).contact);
+    if (bcc) { const it = await insert('interaction', { date: localDate(), contactIds: bcc.contactIds, summary: bcc.subject ? `Mail: ${bcc.subject}` : 'Mail', source: 'mail' }); return res.json({ ok: true, logged: it.id }); }
     const text = lib.emailToText(req.body || {});
     if (!text.trim()) return res.json({ ok: true, skipped: true });
     // quiénes estaban en el mail: los que son contactos quedan anotados (sirve para "¿se conocen?")
@@ -485,7 +489,7 @@ app.get('/api/all', async (req, res, next) => {
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -592,6 +596,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
+    if (Array.isArray(req.body.myEmails)) await setSetting('myEmails', req.body.myEmails.map((x) => String(x).trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+$/.test(x)).slice(0, 10));
     if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
@@ -610,7 +615,7 @@ const cleanContact = (c) => {
   return {
     name: String(c.name || '').trim().slice(0, 200), rubros: (c.rubros || []).filter((r) => r && r.name).slice(0, 8).map((r) => ({ name: String(r.name).slice(0, 80), role: String(r.role || '').slice(0, 80) })),
     methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
-    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80),
+    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
     notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
   };
 };
@@ -864,7 +869,7 @@ Devolvé:
   "summary": "resumen breve",
   "pending": "qué quedó pendiente, o vacío",
   "existingIds": [ids de contactos existentes con los que estuvo o habló],
-  "newContacts": [{"name":"...","rubros":[{"name":"Rubro","role":"rol corto"}],"city":"ciudad donde vive si se dice, si no vacío","country":"país, si se dice o se deduce de la ciudad, si no vacío","canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null,"phone":"","email":"","web":""}],
+  "newContacts": [{"name":"...","company":"empresa donde trabaja, si se dice","rubros":[{"name":"Rubro","role":"rol corto"}],"city":"ciudad donde vive si se dice, si no vacío","country":"país, si se dice o se deduce de la ciudad, si no vacío","canHelp":"...","seeks":"qué busca ahora","interests":"...","closeness":1-5,"introducedById": id existente que se lo presentó o null,"phone":"","email":"","web":""}],
   "togetherKnow": true si las personas mencionadas estaban juntas o se conocen entre sí,
   "updates": [{"id": id existente, "canHelp":"lo nuevo que se supo","seeks":"...","interests":"...","city":"si se supo dónde vive ahora","country":"..."}],
   "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName":"nombre si es nuevo", "need":"qué necesita"}],
@@ -911,7 +916,9 @@ ${list || '(ninguno)'}
 Devolvé:
 {
   "name": "nombre y apellido tal como se dijo, con mayúsculas bien puestas",
-  "rubros": [{"name":"Rubro o empresa (ej: Legal, Gastronomía, Mercado Libre)","role":"rol corto (ej: abogada societaria, dueño, CFO)"}],
+  "company": "empresa donde trabaja ahora, si se dice (ej: Mercado Libre), si no vacío",
+  "pastCompanies": "dónde trabajó antes, separado por comas, si se dice",
+  "rubros": [{"name":"Rubro (ej: Legal, Gastronomía, Tecnología)","role":"rol corto (ej: abogada societaria, dueño, CFO)"}],
   "canHelp": "qué hace o puede ofrecer, en frases cortas separadas por coma",
   "seeks": "qué busca ahora, si se dijo",
   "interests": "qué le interesa o le gusta, si se dijo",
@@ -930,7 +937,7 @@ Teléfonos: solo dígitos y + (números dichos en palabras pasalos a dígitos; s
     res.json({
       name: s(out.name, 120),
       rubros: (Array.isArray(out.rubros) ? out.rubros : []).map((r) => ({ name: s(r?.name, 80), role: s(r?.role, 80) })).filter((r) => r.name).slice(0, 4),
-      canHelp: s(out.canHelp), seeks: s(out.seeks), interests: s(out.interests), city: s(out.city, 80), country: s(out.country, 80),
+      canHelp: s(out.canHelp), seeks: s(out.seeks), interests: s(out.interests), city: s(out.city, 80), country: s(out.country, 80), company: s(out.company, 120), pastCompanies: s(out.pastCompanies, 300),
       methods: (Array.isArray(out.methods) ? out.methods : []).map((m) => ({ type: TYPES.includes(m?.type) ? m.type : 'other', value: s(m?.value, 200) })).filter((m) => m.value).slice(0, 8),
       birthday: s(out.birthday, 10), closeness: Math.min(5, Math.max(1, Math.round(+out.closeness) || 2)),
       introducedById: ids.has(+out.introducedById) ? +out.introducedById : null,
