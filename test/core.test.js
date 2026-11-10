@@ -444,3 +444,10 @@ test('ledger: lo que mueve tu red por trimestre y quién te abrió puertas', () 
   assert.deepEqual([t3.intros, t3.received, t3.met], [1, 1, 1]);
   assert.deepEqual(L.openers.map((o) => [o.id, o.brought, o.fruits]), [[1, 2, 1], [4, 0, 0]]);
 });
+
+test('peerMatches: busca en la red de un socio por empresa, rubro, rol u oferta', () => {
+  const people = [{ n: 'Ana', co: 'Mercado Libre', r: 'Tecnología', cl: 3 }, { n: 'Beto', r: 'Legal', ro: 'abogado laboral', cl: 5 }, { n: 'Caro', o: 'contactos en Mercado Libre', cl: 2 }];
+  assert.deepEqual(K.peerMatches(people, 'mercado libre').map((p) => p.n), ['Ana', 'Caro']);
+  assert.deepEqual(K.peerMatches(people, 'abogado').map((p) => p.n), ['Beto']);
+  assert.deepEqual(K.peerMatches(people, ''), []);
+});

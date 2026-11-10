@@ -367,6 +367,13 @@
     const openers = [...O.values()].map((x) => ({ ...x, score: x.brought * 2 + x.fruits * 3 + x.favors + x.solved * 2 })).filter((x) => x.score).sort((a, b) => b.score - a.score || a.id - b.id);
     return { quarters: [...Q.values()], openers };
   }
+  // Red de un socio (archivo compartido): quiénes de su red sirven para una búsqueda. people: [{n, co, r, ro, o, ci, cl}]
+  // Pesa más la empresa, el rubro y el rol que lo que ofrece; a igual coincidencia, primero los que tu socio conoce mejor.
+  function peerMatches(people, q) {
+    const qt = q instanceof Set ? q : tokens(q); if (!qt.size) return [];
+    return (people || []).map((p) => { const f = (v, w) => overlap(qt, tokens(v || '')).length * w; const s = f(p.co, 3) + f(p.r, 2.5) + f(p.ro, 2.5) + f(p.o, 1.5) + f(p.ci, 1) + f(p.n, 3);
+      return { p, s: s ? s + (+p.cl || 2) / 10 : 0 }; }).filter((x) => x.s).sort((a, b) => b.s - a.s).map((x) => x.p);
+  }
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
   // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
@@ -744,5 +751,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });
