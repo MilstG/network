@@ -538,20 +538,23 @@ function nodeSvg(c, x, y, op = 1, opts = {}) {
   let s = `<g class="clickable" data-nid="${c.id}" opacity="${op}"${opts.go ? ` data-go="${opts.go}"` : ''}><title>${esc(c.name)} · ${TEMP[t]}</title><g${pop}>`;
   if (cold && by !== 'cercania') s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${by === 'temp' ? TC.frost : fill}" fill-opacity=".22" stroke="${TC.frost}" stroke-width="1.5" stroke-dasharray="2 2"/>`;
   else { s += `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"/>`; if (by === 'rubro' && rb[1]) s += `<path d="M${x} ${y - r} A${r} ${r} 0 0 1 ${x} ${y + r} Z" fill="${rubroColor(rb[1].name)}"/>`; }
-  if (isBridge(c)) s += `<circle cx="${x}" cy="${y}" r="${r + 3.5}" fill="none" stroke="${TC.tx}" stroke-opacity=".35"/>`;
   if (opts.tag) s += `<circle cx="${x}" cy="${y}" r="${r + 4}" fill="none" stroke="${TC.amber}" stroke-width="2"/>`;
   if (r >= 9) s += `<text x="${x}" y="${y + 3.2}" font-size="${r >= 12 ? 8.5 : 7.5}" font-weight="600" text-anchor="middle" fill="${cold && by !== 'cercania' ? TC.frost : '#0F1115'}" pointer-events="none">${esc(initials(c.name))}</text>`;
   s += '</g>';
-  if (opts.label) s += `<text x="${opts.label.x}" y="${opts.label.y}" font-size="8.5" text-anchor="${opts.label.anchor}" fill="${opts.strong ? TC.tx : TC.mut}" pointer-events="none">${esc(firstName(c.name))}</text>`;
+  if (opts.label) s += nodeLabel(c, opts.label, opts.strong);
   if (opts.tag) s += `<text x="${x}" y="${y + r + 20}" font-size="8" font-weight="600" text-anchor="middle" fill="${TC.amber}" pointer-events="none">${esc(opts.tag.length > 22 ? opts.tag.slice(0, 21) + '…' : opts.tag)}</text>`;
-  if (isNew(c) && !timeCut()) s += `<circle class="ping" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${TC.green}" stroke-width="1.5"/>`;
+  if (isNew(c) && !timeCut()) { // nuevo: un puntito verde fijo; el pulso se ve solo al entrar al mapa y se apaga
+    const k = Math.SQRT1_2 * r; s += `<circle cx="${(x + k).toFixed(1)}" cy="${(y - k).toFixed(1)}" r="2.6" fill="${TC.green}" stroke="${TC.bg}" stroke-width="1.2" pointer-events="none"/>`;
+    if (!S.mapAnimated) s += `<circle class="ping once" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${TC.green}" stroke-width="1.5"/>`; }
   else if (S.playing && timeCut() && metAt(c).slice(0, 7) === timeCut()) s += `<circle class="ping" cx="${x}" cy="${y}" r="${r}" fill="none" stroke="${TC.green}" stroke-width="1.5"/>`;
   return s + '</g>';
 }
-const glowSvg = (x, y, r) => `<circle class="glow" cx="${x}" cy="${y}" r="${r + 6}" fill="${TC.amber}" filter="url(#mblur)"/>`;
+const glowSvg = (x, y, r) => `<circle class="glow" cx="${x}" cy="${y}" r="${r + 4}" fill="${TC.amber}" filter="url(#mblur)"/>`;
+// Nombre con contorno del color del fondo: se lee aunque lo crucen líneas
+const nodeLabel = (c, l, strong) => `<text x="${l.x}" y="${l.y}" font-size="8.5" text-anchor="${l.anchor}" fill="${strong ? TC.tx : TC.mut}" stroke="${TC.bg}" stroke-width="3" stroke-linejoin="round" paint-order="stroke" pointer-events="none">${esc(firstName(c.name))}</text>`;
 const DEFS = `<defs><filter id="mblur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="5"/></filter></defs>`;
 function labelsFor(list, pos, strong, bounds, reserved) {
-  const items = list.map((c) => { const [x, y] = pos.get(c.id); return { id: c.id, x, y, r: nodeR(c), text: firstName(c.name), size: 8.5, force: strong(c), prio: (strong(c) ? 10 : 0) + bridgeScore(c.id) * 3 + (c.closeness || 2) }; }).sort((a, b) => b.prio - a.prio);
+  const items = list.map((c) => { const [x, y] = pos.get(c.id); return { id: c.id, x, y, r: nodeR(c) + 1.5, text: firstName(c.name), size: 8.5, force: strong(c), prio: (strong(c) ? 10 : 0) + bridgeScore(c.id) * 3 + (c.closeness || 2) }; }).sort((a, b) => b.prio - a.prio);
   return K.placeLabels(items, bounds, reserved);
 }
 
@@ -576,7 +579,7 @@ const RC = 200, RR = { 5: 46, 4: 78, 3: 110, 2: 140, 1: 164 };
 function ringPositions(cs) {
   const by = new Map(); cs.forEach((c) => { const k = groupOf(c) || 'Sin rubro'; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
   const keys = [...by.keys()].sort((a, b) => by.get(b).length - by.get(a).length);
-  const pos = new Map(); const sectors = []; let ang = -Math.PI / 2;
+  const nodes = []; const sectors = []; let ang = -Math.PI / 2;
   keys.forEach((k) => {
     const g = by.get(k).sort((a, b) => (b.closeness || 1) - (a.closeness || 1)); const span = (2 * Math.PI * g.length) / cs.length;
     sectors.push({ k, a1: ang, a2: ang + span, n: g.length });
@@ -584,11 +587,13 @@ function ringPositions(cs) {
     const seen = {};
     g.forEach((c) => {
       const cl = c.closeness || 2; const i = (seen[cl] = (seen[cl] || 0) + 1) - 1; const n = perRing[cl];
-      const a = ang + span * (i + 0.5) / n; const r = (RR[cl] || 140) + (n > 3 ? (i % 2 ? 8 : -8) : 0);
-      pos.set(c.id, [Math.round((RC + r * Math.cos(a)) * 10) / 10, Math.round((RC + r * Math.sin(a)) * 10) / 10]);
+      const a = ang + span * (i + 0.5) / n; const r = (RR[cl] || 140) + (n > 3 ? (i % 2 ? 7 : -7) : 0);
+      nodes.push({ id: c.id, a, r, size: nodeR(c) + 1.5, a1: ang, a2: ang + span });
     });
     ang += span;
   });
+  // que nadie se pise: se acomodan dentro de su sector y cerca de su anillo
+  const pos = K.relaxPolar(nodes, RC, RC, { gap: 2.5, slack: 13, minR: 19 });
   return { pos, sectors };
 }
 function ringSvg() {
@@ -596,7 +601,7 @@ function ringSvg() {
   const cs = lensContacts(all); if (!cs.length) return '<div class="empty">Nadie en este filtro por ahora.</div>';
   const { pos, sectors } = ringPositions(cs);
   const F = ideaFocus(); const on = (c) => (F ? F.ids.has(c.id) : inFilter(c));
-  let s = `<svg viewBox="-36 -8 472 416" width="100%" role="img" aria-label="Mapa de tu red: anillos por cercanía y sectores por rubro">${DEFS}`;
+  let s = `<svg class="ringmap" viewBox="-36 -8 472 416" width="100%" role="img" aria-label="Mapa de tu red: anillos por cercanía y sectores por rubro">${DEFS}`;
   if (colorBy() === 'rubro') sectors.forEach((x) => { if (x.a2 - x.a1 > 0.02) s += `<path d="${K.annular(RC, RC, 24, 172, x.a1 + 0.008, x.a2 - 0.008)}" fill="${groupColor(x.k)}" opacity=".08"/>`; });
   else sectors.forEach((x) => { s += `<line x1="${RC + 24 * Math.cos(x.a1)}" y1="${RC + 24 * Math.sin(x.a1)}" x2="${RC + 172 * Math.cos(x.a1)}" y2="${RC + 172 * Math.sin(x.a1)}" stroke="${TC.line}"/>`; });
   [46, 78, 110, 140, 164].forEach((r) => (s += `<circle cx="${RC}" cy="${RC}" r="${r}" fill="none" stroke="${TC.line}"/>`));
@@ -604,24 +609,40 @@ function ringSvg() {
     .filter((b) => !cs.some((c) => { const [x, y] = pos.get(c.id); const rr = nodeR(c) + 1; const dx = x - Math.max(b.x, Math.min(x, b.x + b.w)), dy = y - Math.max(b.y, Math.min(y, b.y + b.h)); return dx * dx + dy * dy < rr * rr; }));
   s += `<g font-size="7" fill="${TC.dim}" text-anchor="end">${ringBoxes.map((b) => `<text x="196" y="${b.y + 7}">${b.l}</text>`).join('')}</g>`;
   const secBoxes = []; // los nombres de personas esquivan también las etiquetas de rubro
-  sectors.forEach((x) => { if (x.a2 - x.a1 < 0.32) return; const m = (x.a1 + x.a2) / 2; const lx = RC + 186 * Math.cos(m), ly = RC + 186 * Math.sin(m) + 3; const anchor = lx < 150 ? 'end' : lx > 250 ? 'start' : 'middle';
+  sectors.forEach((x) => { if (x.a2 - x.a1 < 0.32) return; const m = (x.a1 + x.a2) / 2; const lx = RC + 192 * Math.cos(m), ly = RC + 192 * Math.sin(m) + 3; const anchor = lx < 150 ? 'end' : lx > 250 ? 'start' : 'middle';
     // que el nombre entre entero en el dibujo (viewBox de -36 a 436): si se pasa del borde, se corre hacia adentro
     const label = x.k.length > 14 ? x.k.slice(0, 13) + '…' : x.k; const w = label.length * 5.6 + 2;
     const tx = anchor === 'end' ? Math.max(lx, -34 + w) : anchor === 'start' ? Math.min(lx, 434 - w) : Math.min(Math.max(lx, -34 + w / 2), 434 - w / 2);
-    const ty = Math.max(2, Math.min(404, ly)); secBoxes.push({ x: anchor === 'end' ? tx - w : anchor === 'start' ? tx : tx - w / 2, y: ty - 9, w, h: 11 });
-    s += `<text x="${tx.toFixed(1)}" y="${Math.max(2, Math.min(404, ly)).toFixed(1)}" font-size="9" font-weight="600" text-anchor="${anchor}" fill="${colorBy() === 'rubro' ? labelCol(groupColor(x.k)) : TC.dim}">${esc(label)}</text>`; });
+    // si pisa a alguien (pasa cuando se corre hacia adentro), se mueve arriba o abajo
+    const bx = anchor === 'end' ? tx - w : anchor === 'start' ? tx : tx - w / 2;
+    const hits = (y) => cs.some((c) => { const [nx, ny] = pos.get(c.id); const rr = nodeR(c) + 2; const dx = nx - Math.max(bx, Math.min(nx, bx + w)), dy = ny - Math.max(y - 9, Math.min(ny, y + 2)); return dx * dx + dy * dy < rr * rr; });
+    const ty = [0, -12, 12, -24, 24, -36, 36].map((d) => Math.max(2, Math.min(404, ly + d))).find((y) => !hits(y)) ?? Math.max(2, Math.min(404, ly));
+    secBoxes.push({ x: bx, y: ty - 9, w, h: 11 });
+    s += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" font-size="9" font-weight="600" text-anchor="${anchor}" fill="${colorBy() === 'rubro' ? labelCol(groupColor(x.k)) : TC.dim}">${esc(label)}</text>`; });
   const rels = visibleRelations(cs);
-  s += `<g fill="none" stroke="${TC['map-edge']}" stroke-width="1">`;
-  rels.forEach((r) => { const p = pos.get(r.a), q = pos.get(r.b); if (!p || !q) return; const vis = F ? on(C(r.a)) && on(C(r.b)) : inFilter(C(r.a)) || inFilter(C(r.b)); s += `<path d="${K.quad(p[0], p[1], q[0], q[1], RC, RC).d}" opacity="${vis ? 0.5 : 0.06}"/>`; });
+  // Vínculos tenues: con muchos se vuelve una maraña. Al pasar por una persona (o con un filtro) se ven los suyos.
+  const base = F || S.mapFilter ? 0.5 : rels.length > 25 ? 0.16 : 0.3;
+  s += `<g class="edges" fill="none" stroke="${TC['map-edge']}" stroke-width="1">`;
+  rels.forEach((r) => { const p = pos.get(r.a), q = pos.get(r.b); if (!p || !q) return; const vis = F ? on(C(r.a)) && on(C(r.b)) : inFilter(C(r.a)) || inFilter(C(r.b)); s += `<path class="e${r.a} e${r.b}" d="${K.quad(p[0], p[1], q[0], q[1], RC, RC).d}" opacity="${vis ? base : 0.05}"/>`; });
   s += '</g>';
   const intros = !timeCut() && !F ? suggestions().filter((g) => pos.has(g.a) && pos.has(g.b)).slice(0, 4) : [];
-  intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); s += `<path class="flow" d="${K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3).d}" fill="none" stroke="${TC.amber}" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" opacity="${S.mapFilter ? 0.3 : 0.95}"/>`; });
+  // El "+" de cada intro va sobre su curva, en el primer punto libre (no encima de VOS, de una persona ni de otro "+")
+  const obst = [[RC, RC, 18], ...cs.map((c) => [...pos.get(c.id), nodeR(c) + 1])]; const plus = [];
+  intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); const cv = K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3);
+    const free = ([x, y]) => obst.every(([ox, oy, or]) => Math.hypot(x - ox, y - oy) >= or + 9.5);
+    const pt = [0.5, 0.4, 0.6, 0.32, 0.68, 0.25, 0.75].map(cv.at).find(free) || cv.at(0.5);
+    obst.push([pt[0], pt[1], 8]); plus.push({ g, d: cv.d, x: pt[0], y: pt[1] }); });
+  plus.forEach(({ d }) => { s += `<path class="flow" d="${d}" fill="none" stroke="${TC.amber}" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" opacity="${S.mapFilter ? 0.3 : 0.95}"/>`; });
   if (F) s += focusLines((id) => (id === 0 ? [RC, RC] : pos.get(id)), F);
   if (colorBy() !== 'cercania') cs.forEach((c) => { if (tempClass(c) === 'warm' && on(c)) { const [x, y] = pos.get(c.id); s += glowSvg(x, y, nodeR(c)); } });
   s += `<circle cx="${RC}" cy="${RC}" r="18" fill="${TC.tx}"/><text x="${RC}" y="${RC + 3.5}" font-size="10" font-weight="600" text-anchor="middle" fill="${TC.bg}">VOS</text>`;
-  const labels = labelsFor(cs, pos, (c) => (F ? F.ids.has(c.id) : S.mapFilter ? inFilter(c) : false), [-36, -8, 436, 408], [...ringBoxes, ...secBoxes]);
-  cs.forEach((c) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, on(c) ? 1 : 0.12, { label: labels.get(c.id), tag: F?.tags.get(c.id), ring: 6 - (c.closeness || 2), go: 'mundo/' + c.id, strong: (c.closeness || 2) >= 4 }); });
-  intros.forEach((g) => { const p = pos.get(g.a), q = pos.get(g.b); const m = K.quad(p[0], p[1], q[0], q[1], RC, RC, 0.3); s += `<g class="clickable" data-act="intro" data-a="${g.a}" data-b="${g.b}" data-t="${g.type}" data-why="${esc(g.reason)}" role="button" aria-label="Presentar a ${esc(cname(g.a))} y ${esc(cname(g.b))}"><circle cx="${m.mx}" cy="${m.my}" r="8" fill="${TC.bg}" stroke="${TC.amber}" stroke-width="1.4"/><text x="${m.mx}" y="${m.my + 4}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.amber}" pointer-events="none">+</text></g>`; });
+  const avoid = [{ x: RC - 19, y: RC - 19, w: 38, h: 38 }, ...plus.map((p) => ({ x: p.x - 9, y: p.y - 9, w: 18, h: 18 }))];
+  const labels = labelsFor(cs, pos, (c) => (F ? F.ids.has(c.id) : S.mapFilter ? inFilter(c) : false), [-36, -8, 436, 408], [...ringBoxes, ...secBoxes, ...avoid]);
+  const strong = (c) => (c.closeness || 2) >= 4;
+  cs.forEach((c) => { const [x, y] = pos.get(c.id); s += nodeSvg(c, x, y, on(c) ? 1 : 0.12, { tag: F?.tags.get(c.id), ring: 6 - (c.closeness || 2), go: 'mundo/' + c.id }); });
+  // los nombres van arriba de todos los nodos, para que ninguno los tape
+  s += `<g class="names">${cs.filter((c) => labels.has(c.id)).map((c) => `<g opacity="${on(c) ? 1 : 0.15}">${nodeLabel(c, labels.get(c.id), strong(c))}</g>`).join('')}</g>`;
+  plus.forEach(({ g, x, y }) => { s += `<g class="clickable" data-act="intro" data-a="${g.a}" data-b="${g.b}" data-t="${g.type}" data-why="${esc(g.reason)}" role="button" aria-label="Presentar a ${esc(cname(g.a))} y ${esc(cname(g.b))}"><circle cx="${x}" cy="${y}" r="8" fill="${TC.bg}" stroke="${TC.amber}" stroke-width="1.4"/><text x="${x}" y="${y + 4}" font-size="12" font-weight="700" text-anchor="middle" fill="${TC.amber}" pointer-events="none">+</text></g>`; });
   return s + '</svg>';
 }
 
@@ -2358,6 +2379,19 @@ function reachTargets(q) {
   const t = tokens(q); if (!t.size) return [];
   return S.data.contacts.map((c) => ({ c, s: overlap(t, tokens(c.name + ' ' + rubrosOf(c).map((r) => r.name + ' ' + r.role).join(' ') + ' ' + offersText(c) + ' ' + (c.ai?.sectors || []).join(' ') + ' ' + (c.notes || '') + ' ' + K.placeOf(c))).length })).filter((x) => x.s).sort((a, b) => b.s - a.s).slice(0, 4).map((x) => x.c.id);
 }
+
+// Anillos: con el mouse sobre una persona se encienden sus vínculos y sus conocidos
+function ringHover(e, enter) {
+  if (e.pointerType && e.pointerType !== 'mouse') return;
+  const nd = e.target.closest?.('.ringmap [data-nid]'); if (!nd) return;
+  const svg = nd.closest('.ringmap'); svg.querySelectorAll('.on').forEach((x) => x.classList.remove('on')); svg.classList.toggle('hl', enter);
+  if (!enter) return;
+  const id = +nd.dataset.nid; const near = adjacency().get(id) || new Set(); nd.classList.add('on');
+  svg.querySelectorAll(`.edges .e${id}`).forEach((x) => x.classList.add('on'));
+  svg.querySelectorAll('[data-nid]').forEach((x) => { if (near.has(+x.dataset.nid)) x.classList.add('on'); });
+}
+document.addEventListener('pointerover', (e) => ringHover(e, true));
+document.addEventListener('pointerout', (e) => ringHover(e, false));
 
 document.addEventListener('click', async (e) => {
   const nd = e.target.closest('[data-nid]');

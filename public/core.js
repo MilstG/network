@@ -245,7 +245,37 @@
   function quad(x1, y1, x2, y2, cx, cy, fmax = 0.55) {
     const mx = (x1 + x2) / 2, my = (y1 + y2) / 2; const f = Math.min(fmax, Math.hypot(x2 - x1, y2 - y1) / 420);
     const qx = mx + (cx - mx) * f, qy = my + (cy - my) * f;
-    return { d: `M${r1(x1)} ${r1(y1)} Q${r1(qx)} ${r1(qy)} ${r1(x2)} ${r1(y2)}`, mx: r1(0.25 * x1 + 0.5 * qx + 0.25 * x2), my: r1(0.25 * y1 + 0.5 * qy + 0.25 * y2) };
+    const at = (t) => { const u = 1 - t; return [r1(u * u * x1 + 2 * u * t * qx + t * t * x2), r1(u * u * y1 + 2 * u * t * qy + t * t * y2)]; };
+    return { d: `M${r1(x1)} ${r1(y1)} Q${r1(qx)} ${r1(qy)} ${r1(x2)} ${r1(y2)}`, mx: r1(0.25 * x1 + 0.5 * qx + 0.25 * x2), my: r1(0.25 * y1 + 0.5 * qy + 0.25 * y2), at };
+  }
+  // Separa nodos que se pisan sin sacarlos de su anillo (±slack) ni de su sector [a1, a2].
+  // nodes: [{id, a, r, size, a1, a2}] (ángulo, radio del anillo, radio del nodo) → Map id → [x, y]
+  // Si el sector es angosto y no hay lugar al costado, el empujón se pasa a la dirección radial.
+  function relaxPolar(nodes, cx, cy, opt = {}) {
+    const gap = opt.gap ?? 3, slack = opt.slack ?? 12, minR = opt.minR ?? 0;
+    const iters = opt.iters ?? (nodes.length > 150 ? 30 : 120);
+    const P = nodes.map((n) => ({ id: n.id, a: n.a, r: n.r, r0: n.r, s: n.size, a1: n.a1 ?? -Infinity, a2: n.a2 ?? Infinity }));
+    const xy = (p) => [cx + p.r * Math.cos(p.a), cy + p.r * Math.sin(p.a)];
+    const move = (p, dx, dy, side) => {
+      let dr = dx * Math.cos(p.a) + dy * Math.sin(p.a); const dt = -dx * Math.sin(p.a) + dy * Math.cos(p.a);
+      const pad = Math.min((p.s + gap / 2) / p.r, (p.a2 - p.a1) / 2);
+      const na = Math.min(p.a2 - pad, Math.max(p.a1 + pad, p.a + dt / p.r));
+      const lost = Math.abs(dt) - Math.abs((na - p.a) * p.r);
+      if (lost > 0.01) dr += (Math.abs(dr) > 0.01 ? Math.sign(dr) : side) * lost;
+      p.a = na; p.r = Math.min(p.r0 + slack, Math.max(Math.max(p.r0 - slack, minR + p.s + gap), p.r + dr));
+    };
+    for (let k = 0; k < iters; k++) {
+      let worst = 0;
+      for (let i = 0; i < P.length; i++) for (let j = i + 1; j < P.length; j++) {
+        const pi = P[i], pj = P[j]; const [xi, yi] = xy(pi), [xj, yj] = xy(pj);
+        let dx = xj - xi, dy = yj - yi, d = Math.hypot(dx, dy); const need = pi.s + pj.s + gap; if (d >= need) continue;
+        worst = Math.max(worst, need - d);
+        if (d < 1e-6) { dx = -Math.sin(pi.a); dy = Math.cos(pi.a); d = 1; }
+        const f = (need - d) / 2 / d; move(pi, -dx * f, -dy * f, -1); move(pj, dx * f, dy * f, 1);
+      }
+      if (worst < 0.1) break;
+    }
+    return new Map(P.map((p) => [p.id, xy(p).map(r1)]));
   }
   // Sector de corona circular (para teñir cada rubro en los anillos)
   function annular(cx, cy, ri, ro, a1, a2) {
@@ -526,5 +556,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });
