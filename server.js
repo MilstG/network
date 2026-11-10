@@ -374,7 +374,7 @@ async function exportData() {
   const d = await loadAll({ raw: true });
   const out = { app: 'red', version: 2, exportedAt: new Date().toISOString(), data: {} };
   KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
-  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes'), myName: await getSetting('myName') };
+  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), notKnown: await getSetting('notKnown'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes'), myName: await getSetting('myName') };
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
@@ -427,7 +427,7 @@ app.post('/api/restore', async (req, res, next) => {
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     const st = b.settings || {};
     for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
-    await setSetting('aiMatch', null); await setSetting('notDup', []);
+    await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); // los ids cambian al restaurar
     scheduleTagging();
     res.json({ ok: true, counts: countsOf(b) });
   } catch (e) { next(e); }
@@ -461,7 +461,7 @@ app.get('/api/all', async (req, res, next) => {
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -567,6 +567,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
+    if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
     if ('myName' in req.body) await setSetting('myName', String(req.body.myName || '').trim().slice(0, 80));

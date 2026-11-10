@@ -474,6 +474,7 @@ function vRed() {
 function mapLegend() {
   const mode = mapMode(), by = colorBy(), cs = S.data.contacts;
   if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return `<div class="legend"><span><span style="width:16px;border-top:2.5px solid var(--frost)"></span>se enfrían</span><span><span style="width:16px;border-top:2.5px solid var(--amber)"></span>relación cálida</span><span><span style="width:16px;border-top:4px solid var(--map-edge)"></span>grosor = vínculos entre grupos</span><span>tocá un grupo para abrirlo</span></div>`;
+  if (mode === 'grafo' && by === 'rubro') return `<div class="legend"><span><span class="dot" style="background:var(--mut);width:12px;height:12px;border-radius:6px"></span>más grande = une más grupos</span><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>cálida</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>se enfría</span><span><span style="width:16px;height:10px;border-radius:5px;background:var(--line2)"></span>contorno = círculo que se conoce entre sí</span><span><span style="width:16px;border-top:2px dashed var(--amber)"></span>tu camino</span></div>`;
   if (by === 'temp') { const n = (k) => cs.filter((c) => tempClass(c) === k).length; return `<div class="legend"><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>Cálida ${n('warm')}</span><span><span class="dot" style="background:var(--t-ok)"></span>Bien ${n('ok')}</span><span><span class="dot" style="background:var(--t-look)"></span>Mirar ${n('look')}</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>Fría ${n('cold')}</span><span><span class="dot" style="background:var(--map-edge)"></span>Sin registro ${n('none')}</span></div>`; }
   if (by === 'pais') { const ps = placeStats('country'); const none = cs.filter((c) => !c.country).length; return `<div class="legend">${ps.slice(0, 8).map(([n, k], i) => `<span><span class="dot" style="background:${PALETTE[i % PALETTE.length]}"></span>${esc(n)} ${k}</span>`).join('')}${none ? `<span><span class="dot" style="background:#6B7383"></span>Sin país ${none}</span>` : ''}</div>`; }
   if (by === 'cercania') return `<div class="legend">${CLOSE.map((l, i) => `<span><span class="dot" style="background:${CLOSE_RAMP[i]}"></span>${l}</span>`).join('')}</div>`;
@@ -500,7 +501,8 @@ function focusCard() {
 function timeLabel() { const cut = timeCut(); const n = visibleContacts().length; if (!cut) return `Hoy · ${n}`; const [y, m] = cut.split('-'); return `${MES[+m - 1]} ${y} · ${n} contactos`; }
 function mapInner() {
   const mode = mapMode();
-  if (mode === 'grafo') return `<div id="gwrap"><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo interactivo de tu red, agrupado por rubro"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Arrastrá, hacé zoom con dos dedos y tocá un nodo.</div><div id="gcard"></div></div>`;
+  if (mode === 'grafo') { const names = [...new Set(lensContacts(visibleContacts()).map((c) => c.name))].sort((a, b) => a.localeCompare(b));
+    return `<div id="gwrap"><div class="row" style="gap:8px;margin:0 44px 6px 0"><input id="gsearch" list="gnames" placeholder="Buscar a alguien en el grafo" autocomplete="off" aria-label="Buscar a alguien en el grafo" style="flex:1;min-width:0"><button class="btn sm" data-act="greset" title="Volver a ordenar el dibujo">Reordenar</button></div><datalist id="gnames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo de tu red: cerca quiere decir que se conocen; los contornos son tus círculos"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Cerca = se conocen. Tocá a alguien para ver tu camino, o el nombre de un círculo para ver quién te abre la puerta.</div><div id="gcard"></div><div id="gask"></div></div>`; }
   if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return groupsSvg();
   return ringSvg();
 }
@@ -764,86 +766,205 @@ function vMundo(id) {
   return shell(b, 'form');
 }
 
-// --- grafo interactivo (fuerzas + grupos + arrastre + zoom) ---
-const G = { nodes: [], edges: [], k: 1, tx: 0, ty: 0, sel: null };
+// --- grafo: tus círculos reales (quién conoce a quién), dibujo estable, camino desde vos ---
+// Los rubros solo dan el color; la posición la decide con quién se conoce cada uno. VOS no entra al dibujo
+// (conocés a todos: tiraría a todos al centro). Las posiciones se guardan en el dispositivo para que el mapa no cambie.
+// Con más de GBIG personas, cada círculo arranca cerrado como una burbuja; se abre al tocarlo.
+const G = { nodes: [], edges: [], k: 1, tx: 0, ty: 0, sel: null, comm: null, open: new Set(), comms: new Map(), cof: new Map(), big: false, asks: null, skip: new Set() };
+const GBIG = 80, GPOS = 'red.gpos';
+function gSaved() { if (!G.saved) { G.saved = new Map(); try { Object.entries(JSON.parse(localStorage.getItem(GPOS) || '{}')).forEach(([k, v]) => G.saved.set(k, v)); } catch { /* sin almacenamiento */ } } return G.saved; }
+function gSave() { const s = gSaved(); G.nodes.forEach((n) => s.set(String(n.id), [n.x, n.y])); try { localStorage.setItem(GPOS, JSON.stringify(Object.fromEntries(s))); } catch { /* lleno o bloqueado */ } }
+function commName(mem, used) {
+  const ids = new Set(mem.map((c) => c.id)); const adj = adjacency();
+  const hub = mem.slice().sort((a, b) => [...(adj.get(b.id) || [])].filter((x) => ids.has(x)).length - [...(adj.get(a.id) || [])].filter((x) => ids.has(x)).length || (b.closeness || 2) - (a.closeness || 2))[0];
+  const cnt = new Map(); mem.forEach((c) => { const k = groupOf(c); if (k && k !== 'Sin rubro' && k !== 'Otros') cnt.set(k, (cnt.get(k) || 0) + 1); });
+  const top = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0];
+  let name = top && mem.length >= 3 && top[1] / mem.length >= 0.6 ? top[0] : `Círculo de ${firstName(hub.name)}`;
+  if (used.has(name)) name = `Círculo de ${hub.name}`; if (used.has(name)) name += ` (${mem.length})`; used.add(name); return name;
+}
+function graphComms(cs) {
+  const m = K.communities(cs.map((c) => c.id), visibleRelations(cs).map((r) => [r.a, r.b]));
+  const by = new Map(); cs.forEach((c) => { const g = m.get(c.id); const k = g < 0 ? 'z' : g; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+  const comms = new Map(), used = new Set();
+  [...by.entries()].sort((a, b) => (a[0] === 'z') - (b[0] === 'z') || a[0] - b[0]).forEach(([g, mem]) => {
+    const key = g === 'z' ? 'sueltos' : 'c' + Math.min(...mem.map((c) => c.id));
+    comms.set(key, { key, members: mem, name: g === 'z' ? 'Sin vínculos cargados' : commName(mem, used) });
+  });
+  return comms;
+}
+// ¿Este círculo se ve como burbuja? (solo en redes grandes, y nunca si adentro está lo que estás mirando)
+function gCollapsed(cm) {
+  if (!G.big || G.open.has(cm.key) || cm.members.length <= 2) return false;
+  const F = ideaFocus(); return !cm.members.some((c) => c.id === G.sel || F?.ids.has(c.id));
+}
 function initGraph() {
-  const cs = lensContacts(visibleContacts()); const { pos } = ringPositions(cs);
-  const prev = new Map(G.nodes.map((n) => [n.id, n]));
-  // centro de cada grupo, para que el mismo rubro quede junto
-  const keys = [...new Set(cs.map((c) => groupOf(c) || 'Sin rubro'))]; G.centers = new Map(keys.map((k, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / keys.length; return [k, [180 + 150 * Math.cos(a), 200 + 165 * Math.sin(a)]]; }));
-  G.nodes = [{ id: 0, x: 180, y: 200, vx: 0, vy: 0, fixed: true }, ...cs.map((c) => { const p = prev.get(c.id); const [x, y] = pos.get(c.id); return { id: c.id, c, g: groupOf(c) || 'Sin rubro', x: p ? p.x : (x - 200) * 0.9 + 180, y: p ? p.y : (y - 200) * 0.9 + 200, vx: 0, vy: 0 }; })];
-  const idx = new Map(G.nodes.map((n, i) => [n.id, i]));
-  G.edges = visibleRelations(cs).map((r) => ({ s: idx.get(r.a), t: idx.get(r.b), w: 1 }));
-  cs.filter((c) => (c.closeness || 0) >= 3).forEach((c) => G.edges.push({ s: 0, t: idx.get(c.id), w: 0.25, me: true }));
-  if (!prev.size || prev.size !== G.nodes.length) { simulate(300); fitGraph(); } else simulate(60);
-  drawGraph(); bindGraph();
+  const cs = lensContacts(visibleContacts()); const saved = gSaved();
+  G.comms = graphComms(cs); G.cof = new Map(); G.comms.forEach((cm) => cm.members.forEach((c) => G.cof.set(c.id, cm.key)));
+  G.big = cs.length > GBIG; if (G.sel && !G.cof.has(G.sel)) G.sel = null; if (G.comm && !G.comms.has(G.comm)) G.comm = null;
+  // centro de cada círculo: alrededor del medio, con lugar según su tamaño
+  const L = [...G.comms.values()]; const ring = L.length > 1 ? K.bubbleRing(L.map((cm) => 10 + 9 * Math.sqrt(cm.members.length)), 180, 200, Math.min(150, 30 + 22 * L.length), 10) : [{ x: 180, y: 200 }];
+  const center = new Map(L.map((cm, i) => [cm.key, [ring[i].x, ring[i].y]]));
+  const prev = new Map(G.nodes.map((n) => [String(n.id), n])); const N = []; const at = new Map(); let fresh = 0;
+  const jit = (id, k) => (((id * 9301 + 49297 * k) % 233280) / 233280 - 0.5) * 30;
+  L.forEach((cm) => {
+    // un círculo que se abre se despliega donde estaba su burbuja
+    const mp = prev.get('m:' + cm.key) || (saved.get('m:' + cm.key) && { x: saved.get('m:' + cm.key)[0], y: saved.get('m:' + cm.key)[1] });
+    const [cx, cy] = !gCollapsed(cm) && mp ? [mp.x, mp.y] : center.get(cm.key);
+    if (gCollapsed(cm)) { const id = 'm:' + cm.key; const p = prev.get(id) || (saved.get(id) && { x: saved.get(id)[0], y: saved.get(id)[1] }); if (!p) fresh++; N.push({ id, meta: true, key: cm.key, n: cm.members.length, r: bubbleR(cm.members.length) + 4, cx, cy, x: p ? p.x : cx, y: p ? p.y : cy }); cm.members.forEach((c) => at.set(c.id, N.length - 1)); return; }
+    cm.members.forEach((c) => {
+      const p = prev.get(String(c.id)) || (saved.get(String(c.id)) && { x: saved.get(String(c.id))[0], y: saved.get(String(c.id))[1] });
+      let x = p?.x, y = p?.y;
+      if (!p) { fresh++; const nb = [...(adjacency().get(c.id) || [])].map((v) => saved.get(String(v))).filter(Boolean); x = (nb.length ? nb.reduce((s, q) => s + q[0], 0) / nb.length : cx) + jit(c.id, 1); y = (nb.length ? nb.reduce((s, q) => s + q[1], 0) / nb.length : cy) + jit(c.id, 2); }
+      N.push({ id: c.id, c, key: cm.key, r: nodeR(c), cx, cy, x, y }); at.set(c.id, N.length - 1);
+    });
+  });
+  const ew = new Map(); visibleRelations(cs).forEach((r) => { const s = at.get(r.a), t = at.get(r.b); if (s == null || t == null || s === t) return; const k = s < t ? s + '-' + t : t + '-' + s; ew.set(k, (ew.get(k) || 0) + 1); });
+  G.edges = [...ew.entries()].map(([k, n]) => { const [s, t] = k.split('-').map(Number); return { s, t, n, w: N[s].meta || N[t].meta ? Math.min(1.2, 0.3 + 0.15 * n) : 1 }; });
+  G.nodes = N; G.at = at;
+  // con todo ya ubicado, apenas se acomoda; si hay gente nueva, se reacomoda más (pero los de siempre quedan cerca de donde estaban)
+  let sig = 5381; G.edges.map((e) => N[e.s].id + '-' + N[e.t].id).sort().join(',').split('').forEach((ch) => (sig = (sig * 33) ^ ch.charCodeAt(0)) | 0); sig = String(sig >>> 0); const same = saved.get('_sig') === sig; saved.set('_sig', sig);
+  const opt = { gap: 9 }; if (!fresh) { if (!same) K.forceStep(N, G.edges, 30, { ...opt, alpha0: 0.12 }); } else K.forceStep(N, G.edges, fresh === N.length ? 320 : 160, { ...opt, alpha0: fresh === N.length ? 1 : 0.45 });
+  gSave(); if (!prev.size || fresh) fitGraph();
+  drawGraph(); bindGraph(); showGraphCard();
+  const inp = document.getElementById('gsearch'); if (inp && !inp._b) { inp._b = true; const go2 = () => graphFind(inp.value); inp.addEventListener('change', go2); inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go2(); } }); }
 }
-// Encuadre inicial: que entre toda la red, sin agrandar las redes chicas
+// Buscar: centra y selecciona (si está dentro de una burbuja, la abre)
+function graphFind(q) {
+  q = norm(q).trim(); if (!q) return; const cs = lensContacts(visibleContacts());
+  const c = cs.find((x) => norm(x.name) === q) || cs.find((x) => norm(x.name).startsWith(q)) || cs.find((x) => norm(x.name).includes(q));
+  if (!c) { toast('No está en el grafo'); return; }
+  G.sel = c.id; G.comm = null; const key = G.cof.get(c.id); if (key) G.open.add(key);
+  if (!G.at?.has(c.id) || G.nodes[G.at.get(c.id)].meta) initGraph();
+  const n = G.nodes[G.at.get(c.id)]; if (!n) return; G.k = Math.max(G.k, 1.25); G.tx = 180 - G.k * n.x; G.ty = 200 - G.k * n.y;
+  drawGraph(); showGraphCard(); const inp = document.getElementById('gsearch'); if (inp) { inp.value = ''; inp.blur(); }
+}
+// Encuadre: que entre toda la red, sin agrandar las redes chicas
 function fitGraph() {
-  const N = G.nodes; if (N.length < 2) return;
-  const xs = N.map((n) => n.x), ys = N.map((n) => n.y); const x0 = Math.min(...xs) - 24, x1 = Math.max(...xs) + 24, y0 = Math.min(...ys) - 24, y1 = Math.max(...ys) + 28;
-  const k = Math.max(0.3, Math.min(1, 360 / (x1 - x0), 400 / (y1 - y0)));
-  G.k = k; G.tx = 180 - k * (x0 + x1) / 2; G.ty = 200 - k * (y0 + y1) / 2;
+  const N = G.nodes; if (!N.length) return;
+  const x0 = Math.min(...N.map((n) => n.x - n.r)) - 20, x1 = Math.max(...N.map((n) => n.x + n.r)) + 20, y0 = Math.min(...N.map((n) => n.y - n.r)) - 26, y1 = Math.max(...N.map((n) => n.y + n.r)) + 24;
+  const k = Math.max(0.3, Math.min(1.15, 360 / (x1 - x0), 400 / (y1 - y0)));
+  G.k = k; G.tx = 180 - (k * (x0 + x1)) / 2; G.ty = 200 - (k * (y0 + y1)) / 2;
 }
-function simulate(steps) {
-  const N = G.nodes; G.rep = 700 * Math.min(1, Math.sqrt(60 / Math.max(N.length, 1)));
-  for (let it = 0; it < steps; it++) {
-    const alpha = 1 - it / steps;
-    for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
-      const a = N[i], b = N[j]; let dx = a.x - b.x, dy = a.y - b.y; let d2 = dx * dx + dy * dy || 0.01; if (d2 > 40000) continue;
-      if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
-      const f = G.rep / d2; const d = Math.sqrt(d2); dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
-    }
-    G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const dx = b.x - a.x, dy = b.y - a.y; const d = Math.sqrt(dx * dx + dy * dy) || 1; const L = e.me ? 110 : 55; const f = (d - L) * 0.04 * e.w; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; });
-    N.forEach((n) => { if (n.fixed || n.drag) { n.vx = n.vy = 0; return; } const gc = G.centers?.get(n.g); if (gc) { n.vx += (gc[0] - n.x) * 0.03; n.vy += (gc[1] - n.y) * 0.03; } n.vx += (180 - n.x) * 0.004; n.vy += (200 - n.y) * 0.004; n.x += Math.max(-12, Math.min(12, n.vx * alpha)); n.y += Math.max(-12, Math.min(12, n.vy * alpha)); n.vx *= 0.6; n.vy *= 0.6; });
-  }
-}
+// Camino más cálido desde vos hasta la persona elegida
+const gPath = () => (G.sel && C(G.sel) ? warmPath(G.sel) : null);
 function drawGraph() {
   const v = document.getElementById('gview'); if (!v) return;
-  const N = G.nodes; const sel = G.sel; const nb = sel ? adjacency().get(sel) || new Set() : null;
-  const F = ideaFocus();
-  const on = (id) => (F ? F.ids.has(id) : (!sel || id === sel || id === 0 || nb.has(id)));
-  let s = `${DEFS}<g transform="translate(${G.tx} ${G.ty}) scale(${G.k})">`;
-  // contorno suave de cada grupo
-  // contorno suave de cada grupo; sus nombres no se pisan entre sí y las etiquetas de personas los esquivan
-  const blobBoxes = [];
-  if (!F && !sel && N.length <= 61) { const by = new Map(); N.slice(1).forEach((n) => { if (!by.has(n.g)) by.set(n.g, []); by.get(n.g).push(n); }); by.forEach((ns, g) => { if (ns.length < 2 || g === 'Sin rubro') return; const mx = ns.reduce((a, n) => a + n.x, 0) / ns.length, my = ns.reduce((a, n) => a + n.y, 0) / ns.length; const ds = ns.map((n) => Math.hypot(n.x - mx, n.y - my)).sort((a, b) => a - b); const r = ds[Math.floor((ds.length - 1) * 0.6)] + 12; const col = groupColor(g); s += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity=".06" stroke="${col}" stroke-opacity=".22"/>`; const w = g.length * 4.8 + 4, box = { x: mx - w / 2, y: my - r - 13, w, h: 11 }; if (blobBoxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) return; blobBoxes.push(box); s += `<text x="${mx.toFixed(1)}" y="${(my - r - 4).toFixed(1)}" font-size="8.5" font-weight="600" text-anchor="middle" fill="${labelCol(col)}" opacity=".9">${esc(g)}</text>`; }); }
-  G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const lit = !F && sel && (a.id === sel || b.id === sel); const dim = F ? !(on(a.id) && on(b.id)) : sel && !lit; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.12, qy = my - (b.x - a.x) * 0.12; s += `<path d="M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}" fill="none" stroke="${lit ? TC['map-edge-lit'] : e.me ? TC['map-edge-me'] : TC['map-edge']}" stroke-width="${lit ? 1.6 : 1}" opacity="${dim ? 0.08 : e.me ? 0.5 : 0.6}"/>`; });
-  if (F) { const at = new Map(N.map((n) => [n.id, [n.x, n.y]])); s += focusLines((id) => at.get(id), F); }
-  if (colorBy() !== 'cercania') N.slice(1).forEach((n) => { if (tempClass(n.c) === 'warm' && on(n.id)) s += glowSvg(n.x.toFixed(1), n.y.toFixed(1), nodeR(n.c)); });
-  s += `<circle cx="${N[0].x}" cy="${N[0].y}" r="16" fill="${TC.tx}"/><text x="${N[0].x}" y="${N[0].y + 4}" font-size="9" font-weight="600" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
-  const pos = new Map(N.slice(1).map((n) => [n.id, [+n.x.toFixed(1), +n.y.toFixed(1)]]));
-  const labels = G.k >= 1.4 ? null : labelsFor(N.slice(1).map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : sel ? on(c.id) : false), null, blobBoxes);
-  N.slice(1).forEach((n) => { const [x, y] = pos.get(n.id); s += nodeSvg(n.c, x, y, on(n.id) && (F || inFilter(n.c)) ? 1 : 0.12, { label: labels ? labels.get(n.id) : { x, y: +(y + nodeR(n.c) + 10).toFixed(1), anchor: 'middle' }, tag: F?.tags.get(n.id), noPop: true }); });
-  v.innerHTML = s + '</g>';
+  const N = G.nodes; const sel = G.sel; const F = ideaFocus(); const P = !F && gPath();
+  const pathSet = new Set(P ? P.path : []); const nb = sel ? adjacency().get(sel) || new Set() : new Set();
+  const onId = (id) => (F ? F.ids.has(id) : sel ? id === sel || nb.has(id) || pathSet.has(id) : G.comm ? G.cof.get(id) === G.comm : true);
+  const onN = (n) => (n.meta ? (F || sel ? false : !G.comm || G.comm === n.key) : onId(n.id));
+  const vos = [(26 - G.tx) / G.k, (26 - G.ty) / G.k]; // VOS vive fijo en la esquina; en coordenadas del dibujo está acá
+  const posOf = (id) => (id === 0 ? vos : G.at.has(id) ? [N[G.at.get(id)].x, N[G.at.get(id)].y] : null);
+  let s = `${DEFS}<g transform="translate(${G.tx.toFixed(1)} ${G.ty.toFixed(1)}) scale(${G.k.toFixed(3)})">`;
+  // contorno de cada círculo (su nombre se toca para ver quién te abre la puerta)
+  const boxes = []; let hl = '';
+  G.comms.forEach((cm) => {
+    if (gCollapsed(cm)) return; const pts = cm.members.map((c) => N[G.at.get(c.id)]).filter(Boolean); if (pts.length < 2) return;
+    const h = K.hull(pts.map((n) => [n.x, n.y])); const d = 'M' + h.map((p) => p.join(' ')).join('L') + (h.length > 2 ? 'Z' : '');
+    const lit = G.comm === cm.key, dim = (G.comm && !lit) || sel || F; const pad = 14 + Math.max(...pts.map((n) => n.r)) * 0.4;
+    s += `<g opacity="${lit ? 0.16 : dim ? 0.035 : 0.075}" pointer-events="none"><path d="${d}" fill="${TC.tx}" stroke="${TC.tx}" stroke-width="${(2 * pad).toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/></g>`;
+    const top = Math.min(...pts.map((n) => n.y - n.r)) - pad + 2; const xs = pts.map((n) => n.x); const mx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const label = cm.name.length > 24 ? cm.name.slice(0, 23) + '…' : cm.name; const w = label.length * 4.6 + 8, box = { x: mx - w / 2, y: top - 9, w, h: 12 };
+    if (dim && !lit) return; if (boxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) return; boxes.push(box);
+    hl += `<g class="clickable" data-comm="${cm.key}" role="button" aria-label="Círculo ${esc(cm.name)}: ${cm.members.length} personas"><rect x="${box.x.toFixed(1)}" y="${box.y.toFixed(1)}" width="${w.toFixed(1)}" height="12" fill="transparent"/>${haloText(mx, top, label, lit ? TC.tx : TC.tx2, 8, lit ? 700 : 600)}</g>`;
+  });
+  G.edges.forEach((e) => {
+    const a = N[e.s], b = N[e.t]; const onPath = P && !a.meta && !b.meta && P.path.some((x, i) => i && ((x === a.id && P.path[i - 1] === b.id) || (x === b.id && P.path[i - 1] === a.id)));
+    const lit = !F && sel && (a.id === sel || b.id === sel); const vis = onN(a) && onN(b) && (!sel || lit || onPath); const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.1, qy = my - (b.x - a.x) * 0.1;
+    if (onPath) return;
+    s += `<path d="M${a.x} ${a.y} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x} ${b.y}" fill="none" stroke="${lit ? TC['map-edge-lit'] : TC['map-edge']}" stroke-width="${a.meta || b.meta ? Math.min(5, 0.8 + Math.log2(e.n)).toFixed(1) : lit ? 1.6 : 1}" opacity="${vis ? (lit ? 0.9 : 0.45) : 0.06}"/>`;
+  });
+  if (P) for (let i = 1; i < P.path.length; i++) { const p = posOf(P.path[i - 1]), q = posOf(P.path[i]); if (p && q) s += `<line class="flow" x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" stroke="${TC.amber}" stroke-width="${(2.4 / Math.max(G.k, 0.6)).toFixed(2)}" stroke-dasharray="6 4" stroke-linecap="round"/>`; }
+  if (F) s += focusLines(posOf, F);
+  if (colorBy() !== 'cercania') N.forEach((n) => { if (!n.meta && tempClass(n.c) === 'warm' && onN(n)) s += glowSvg(n.x, n.y, n.r); });
+  const people = N.filter((n) => !n.meta); const pos = new Map(people.map((n) => [n.id, [n.x, n.y]]));
+  // círculos cerrados (redes grandes): burbuja con la cantidad; el nombre se acomoda como el de las personas
+  const metas = N.filter((n) => n.meta);
+  const vb = [-G.tx / G.k, -G.ty / G.k, (360 - G.tx) / G.k, (400 - G.ty) / G.k];
+  const mlab = K.placeLabels(metas.slice().sort((a, b) => b.n - a.n).map((n) => { const t = G.comms.get(n.key).name; return { id: n.id, x: n.x, y: n.y, r: n.r + 5, text: t.length > 22 ? t.slice(0, 21) + '…' : t, size: 8.5 }; }), vb, boxes);
+  metas.forEach((n) => { const cm = G.comms.get(n.key); const l = mlab.get(n.id); const t = cm.name.length > 22 ? cm.name.slice(0, 21) + '…' : cm.name;
+    s += `<g class="clickable" data-meta="${n.key}" role="button" aria-label="Abrir ${esc(cm.name)}: ${n.n} personas" opacity="${onN(n) ? 1 : 0.25}"><circle cx="${n.x}" cy="${n.y}" r="${n.r - 4}" fill="${TC.tx}" fill-opacity=".07" stroke="${TC['map-edge']}" stroke-width="1.2"/>${tempRing(n.x, n.y, n.r - 4, cm.members)}<text x="${n.x}" y="${n.y + 4.5}" font-size="${n.r > 32 ? 14 : 12}" font-weight="700" text-anchor="middle" fill="${TC.tx}" pointer-events="none">${n.n}</text>${l ? `<text x="${l.x}" y="${l.y}" font-size="8.5" font-weight="600" text-anchor="${l.anchor}" fill="${TC.tx2}" stroke="${TC.bg}" stroke-width="3" stroke-linejoin="round" paint-order="stroke" pointer-events="none">${esc(t)}</text>` : ''}</g>`;
+    boxes.push({ x: n.x - n.r - 5, y: n.y - n.r - 5, w: 2 * n.r + 10, h: 2 * n.r + 10 }); if (l) boxes.push(l.box); });
+  people.forEach((n) => { s += nodeSvg(n.c, n.x, n.y, onN(n) && (F || inFilter(n.c)) ? 1 : 0.12, { tag: F?.tags.get(n.id), noPop: true }); });
+  const labels = G.k >= 1.4 ? null : labelsFor(people.map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : c.id === sel), vb, boxes);
+  s += `<g class="names">${people.map((n) => { const l = labels ? labels.get(n.id) : { x: n.x, y: +(n.y + n.r + 10).toFixed(1), anchor: 'middle' }; return l ? `<g opacity="${onN(n) ? 1 : 0.15}">${nodeLabel(n.c, l, (n.c.closeness || 2) >= 4 || n.id === sel)}</g>` : ''; }).join('')}</g>`;
+  s += hl + '</g>';
+  if (P || F) s += `<circle cx="26" cy="26" r="15" fill="${TC.tx}"/><text x="26" y="29.5" font-size="9" font-weight="700" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
+  v.innerHTML = s;
 }
 function bindGraph() {
   const svg = document.getElementById('gsvg'); if (!svg || svg._bound) return; svg._bound = true;
   const ptrs = new Map(); let drag = null, moved = 0, pinch = null, raf = 0;
   const scale = () => 360 / svg.clientWidth;
   const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawGraph(); }); };
+  const zoomTo = (nk) => { G.tx = 180 - ((180 - G.tx) * nk) / G.k; G.ty = 200 - ((200 - G.ty) * nk) / G.k; G.k = nk; };
   svg.addEventListener('pointerdown', (e) => {
     svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
     if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y), k: G.k }; drag = null; return; }
-    const g = e.target.closest('[data-nid]'); const n = g ? G.nodes.find((x) => x.id === +g.dataset.nid) : null;
+    const cm = e.target.closest('[data-comm]'); if (cm) { drag = { comm: cm.dataset.comm }; return; }
+    const g = e.target.closest('[data-nid],[data-meta]'); const n = g ? G.nodes.find((x) => String(x.id) === (g.dataset.nid || 'm:' + g.dataset.meta)) : null;
     drag = n ? { node: n } : { pan: true }; if (n) n.drag = true;
   });
   svg.addEventListener('pointermove', (e) => {
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = (e.clientX - p.x) * scale(), dy = (e.clientY - p.y) * scale(); moved += Math.abs(dx) + Math.abs(dy); p.x = e.clientX; p.y = e.clientY;
-    if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); const nk = Math.max(0.4, Math.min(4, pinch.k * d / pinch.d)); G.tx = 180 - (180 - G.tx) * nk / G.k; G.ty = 200 - (200 - G.ty) * nk / G.k; G.k = nk; redraw(); return; }
-    if (!drag) return;
-    if (drag.node) { drag.node.x += dx / G.k; drag.node.y += dy / G.k; if (moved > 6) simulate(2); } else { G.tx += dx; G.ty += dy; }
+    if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); zoomTo(Math.max(0.3, Math.min(4, (pinch.k * d) / pinch.d))); redraw(); return; }
+    if (!drag || drag.comm) return;
+    if (drag.node) { drag.node.x += dx / G.k; drag.node.y += dy / G.k; if (moved > 6) K.forceStep(G.nodes, G.edges, 1, { alpha0: 0.08, gap: 9 }); } else { G.tx += dx; G.ty += dy; }
     redraw();
   });
   const up = (e) => {
-    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
-    if (drag?.node) { drag.node.drag = false; if (moved < 6) { G.sel = G.sel === drag.node.id ? null : drag.node.id; showGraphCard(); drawGraph(); } }
-    else if (drag?.pan && moved < 6) { G.sel = null; showGraphCard(); drawGraph(); }
+    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; const tap = moved < 6;
+    if (drag?.node) {
+      const n = drag.node; n.drag = false;
+      if (!tap) gSave();
+      else if (n.meta) { G.open.add(n.key); G.comm = n.key; G.sel = null; initGraph(); }
+      else { G.sel = G.sel === n.id ? null : n.id; G.comm = null; showGraphCard(); drawGraph(); }
+    } else if (drag?.comm && tap) { G.comm = G.comm === drag.comm ? null : drag.comm; G.sel = null; showGraphCard(); drawGraph(); }
+    else if (drag?.pan && tap) { G.sel = null; G.comm = null; showGraphCard(); drawGraph(); }
     drag = null;
   };
   svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-  svg.addEventListener('wheel', (e) => { e.preventDefault(); const nk = Math.max(0.4, Math.min(4, G.k * (e.deltaY < 0 ? 1.12 : 0.89))); G.tx = 180 - (180 - G.tx) * nk / G.k; G.ty = 200 - (200 - G.ty) * nk / G.k; G.k = nk; redraw(); }, { passive: false });
+  svg.addEventListener('wheel', (e) => { e.preventDefault(); zoomTo(Math.max(0.3, Math.min(4, G.k * (e.deltaY < 0 ? 1.12 : 0.89)))); redraw(); }, { passive: false });
+}
+// Tarjeta bajo el grafo: la persona elegida y tu camino hasta ella, o el círculo elegido y quién te abre la puerta
+function showGraphCard() {
+  const el = document.getElementById('gcard'); if (!el) return;
+  const c = G.sel ? C(G.sel) : null; const cm = !c && G.comm ? G.comms.get(G.comm) : null;
+  if (c) {
+    const n = (adjacency().get(c.id) || new Set()).size; const p = warmPath(c.id); const chain = p ? p.path.slice(1) : [];
+    const route = !p ? '<span style="color:var(--amber)">Nadie de tu red te acerca: cargá a quién conoce.</span>' : chain.length === 1 ? 'Lo conocés directo.' : `Tu camino: <b style="color:var(--tx)">Vos → ${chain.map((x) => esc(firstName(cname(x)))).join(' → ')}</b>`;
+    const act = p && chain.length > 1 ? `<button class="btn sm primary" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir intro a ${esc(firstName(cname(p.path[1])))}</button>` : `<button class="btn sm primary" data-act="reconnect" data-id="${c.id}">Escribirle</button>`;
+    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · ') || 'Sin rubro')} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div><div class="row small" style="color:var(--tx2);justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="grow">${route}</span>${act}</div></div>`;
+  } else if (cm) {
+    const ids = new Set(cm.members.map((x) => x.id)); const adj = adjacency();
+    const warmth = (x) => { const t = temperature(x); return t == null ? 2 : t; };
+    const doors = cm.members.slice().sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || warmth(a) - warmth(b)).slice(0, 3);
+    const out = new Map(); cm.members.forEach((x) => (adj.get(x.id) || new Set()).forEach((y) => { if (!ids.has(y) && C(y)) out.set(y, (out.get(y) || 0) + 1); }));
+    const bridges = [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const rub = [...new Set(cm.members.map((x) => groupOf(x)).filter((k) => k && k !== 'Sin rubro'))].slice(0, 4);
+    const cold = cm.members.filter((x) => tempClass(x) === 'cold').length;
+    const person = (x, sub) => `<span class="person clickable" data-go="contacto/${x.id}">${av(x, 'sm')}${esc(firstName(x.name))}${sub ? ` <span class="muted">· ${sub}</span>` : ''}</span>`;
+    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row" style="justify-content:space-between;gap:8px"><div><div class="b">${esc(cm.name)}</div><div class="tiny muted">${cm.members.length} persona${cm.members.length > 1 ? 's' : ''}${rub.length ? ' · ' + esc(rub.join(', ')) : ''}${cold ? ` · ${cold} se enfría${cold > 1 ? 'n' : ''}` : ''}</div></div>${G.big && G.open.has(cm.key) ? `<button class="btn sm" data-act="gclose" data-v="${cm.key}">Cerrar</button>` : ''}</div>
+      ${cm.key === 'sueltos' ? '<div class="small" style="color:var(--tx2);line-height:1.4">No cargaste a quién conocen. Abrí a alguno y tocá <b>+ Vínculo</b>, o respondé las preguntas de abajo.</div>' : `<div class="tiny muted">Tu mejor puerta de entrada</div><div class="tags">${doors.map((x) => person(x, CLOSE[(x.closeness || 2) - 1].toLowerCase())).join('')}</div>
+      <div class="tiny muted">Te conectan desde afuera</div>${bridges.length ? `<div class="tags">${bridges.map(([y, k]) => person(C(y), `conoce a ${k}`)).join('')}</div>` : '<div class="small" style="color:var(--amber)">Nadie más de tu red los conoce: sos el único puente.</div>'}`}</div>`;
+  } else el.innerHTML = '';
+  showGraphAsk();
+}
+// "¿Se conocen?": el grafo vale lo que valen los vínculos cargados; preguntamos por las parejas más probables
+function graphAsks() {
+  const key = `${S.data.contacts.length}|${S.data.relations.length}|${(S.data.settings?.notKnown || []).length}|${S.data.interactions.length}|${S.data.gatherings.length}`; if (G.asksKey !== key) { G.asks = null; G.asksKey = key; }
+  if (!G.asks) G.asks = K.likelyPairs({ contacts: S.data.contacts, relations: S.data.relations, gatherings: S.data.gatherings, interactions: S.data.interactions, no: S.data.settings?.notKnown || [] });
+  return G.asks.filter((p) => !G.skip.has(pairKey(p.a, p.b)) && C(p.a) && C(p.b));
+}
+function showGraphAsk() {
+  const el = document.getElementById('gask'); if (!el) return; const L = graphAsks(); const p = L[0];
+  if (!p) { const lone = G.comms.get('sueltos')?.members.length || 0; el.innerHTML = lone ? `<div class="tiny muted" style="text-align:center;margin-top:8px">${lone} persona${lone > 1 ? 's' : ''} sin vínculos cargados: tocá el círculo «Sin vínculos cargados» para verlas.</div>` : ''; return; }
+  const a = C(p.a), b = C(p.b);
+  el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row" style="justify-content:space-between"><span class="tiny muted">¿Se conocen? Así el grafo y las intros mejoran</span><span class="tiny muted">${L.length > 1 ? `quedan ${L.length}` : ''}</span></div>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><span class="person">${av(a, 'sm')}${esc(a.name)}</span><span class="muted">y</span><span class="person">${av(b, 'sm')}${esc(b.name)}</span></div>
+    <div class="tiny" style="color:var(--tx2)">${esc(p.why.join(' · '))}</div>
+    <div class="row" style="gap:8px"><button class="btn sm primary" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1">Sí, se conocen</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="0">No</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="skip">No sé</button></div></div>`;
 }
 // Zoom en mapas y gráficos (el grafo tiene el suyo): rueda del mouse o pellizco para acercar/alejar,
 // arrastrar para moverse cuando está ampliado y doble toque para volver a ver todo. Se recuerda por pantalla.
@@ -889,13 +1010,6 @@ function bindZoom(root = $app) {
     svg.addEventListener('click', (e) => { if (moved > 6) { e.stopPropagation(); e.preventDefault(); } moved = 0; }, true);
   });
 }
-function showGraphCard() {
-  const el = document.getElementById('gcard'); if (!el) return;
-  const c = G.sel ? C(G.sel) : null; if (!c) { el.innerHTML = ''; return; }
-  const n = (adjacency().get(c.id) || new Set()).size;
-  el.innerHTML = `<div class="card row" style="margin-top:8px">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · '))} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div>`;
-}
-
 // ---------------- DINÁMICAS ----------------
 function vDin() {
   const cs = S.data.contacts;
@@ -2446,6 +2560,8 @@ document.addEventListener('click', async (e) => {
     case 'ideaclose': S.ideaFocus = null; return render();
     case 'searchf': S.searchF = d.v; document.querySelectorAll('[data-act=searchf]').forEach((b) => b.classList.toggle('on', b === el)); return drawResults();
     case 'newfromsearch': S.newName = S.searchQ; return go('editar/nuevo');
+    case 'gclose': G.open.delete(d.v); G.comm = null; return initGraph();
+    case 'greset': { G.saved = new Map(); try { localStorage.removeItem(GPOS); } catch { /* sin almacenamiento */ } G.nodes = []; G.sel = null; G.comm = null; return initGraph(); }
     case 'mapf': S.mapFilter = d.v || null; S.lens = 'todo'; if (mapMode() === 'grupos') S.mapMode = 'anillos'; return render();
     case 'mapmode': stopPlay(); S.mapMode = d.v; G.sel = null; return render();
     case 'lens': S.lens = d.v; S.mapFilter = null; return render();
@@ -2668,6 +2784,12 @@ document.addEventListener('click', async (e) => {
       }
       case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; toast(`Sugerencias: ${d.v}`); render(); break; }
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
+      case 'gknow': { // ¿se conocen? sí → vínculo; no → no se vuelve a preguntar; no sé → se saltea por ahora
+        const k = pairKey(d.a, d.b);
+        if (d.v === '1') { await ensureRelation(+d.a, +d.b, 'grafo'); toast(`Anotado: ${firstName(cname(+d.a))} y ${firstName(cname(+d.b))} se conocen`); }
+        else if (d.v === '0') { const no = [...(S.data.settings.notKnown || []), k]; await api('PUT', '/api/settings', { notKnown: no }); S.data.settings.notKnown = no; }
+        else G.skip.add(k);
+        G.asks = null; if (d.v === '1') return refreshMap(); showGraphAsk(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
       case 'taskdone': { const t = S.data.tasks.find((x) => x.id === +d.id); Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); render(); toast('Hecho', { fn: async () => { Object.assign(t, await save('task', { ...t, done: false, doneAt: null })); render(); } }); break; }
