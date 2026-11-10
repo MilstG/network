@@ -176,7 +176,9 @@ input[type=range],input[type=checkbox]{accent-color:var(--teal)}
 body::before{content:'';position:fixed;top:0;left:0;right:0;height:var(--safe-t);background:var(--bg);z-index:12;pointer-events:none}
 
 /* --- Hoy, pendientes, atajos --- */
-.capture{margin:12px 0 4px;grid-template-columns:repeat(auto-fit,minmax(0,1fr))}
+.capture{margin:12px 0 4px}
+.capture.grid3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.capture.grid4{grid-template-columns:repeat(4,minmax(0,1fr))}
 .cap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:72px;margin:0;color:var(--tx);font-size:13px;font-family:inherit;text-align:center}
 .cap span{font-weight:500}
 .cap small{margin-top:-4px;color:var(--mut);font-size:11px;font-weight:400;line-height:1.25}
