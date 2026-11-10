@@ -1,9 +1,13 @@
 // Red — tu red de contactos para ser superconector
-// Express + Postgres. Un solo usuario (login con APP_PASSWORD).
+// Express + Postgres. El dueño entra con APP_PASSWORD; cada invitado tiene su cuenta y su red aparte.
+// Aislamiento: la red del dueño vive en el esquema `public` y la de cada invitado en el suyo (`u<id>`).
+// Todas las consultas pasan por `pool`, que elige el esquema según de quién es el pedido (AsyncLocalStorage),
+// así ninguna consulta puede leer la red de otro por olvidarse un filtro.
 
 const express = require('express');
 const cookieParser = require('cookie-parser');
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const path = require('path');
 const multer = require('multer');
 const webpush = require('web-push');
@@ -25,10 +29,34 @@ const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro',
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');
 
-const pool = new Pool({
+const pg = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : undefined,
 });
+// ---------- de quién es cada pedido ----------
+// uid 0 = el dueño (esquema public); uid N = el invitado N (esquema uN).
+const als = new AsyncLocalStorage();
+const uidNow = () => als.getStore()?.uid || 0;
+const isAdmin = () => uidNow() === 0;
+const schemaOf = (uid) => (+uid ? 'u' + Math.trunc(+uid) : 'public');
+const runAs = (uid, fn) => als.run({ uid: Math.trunc(+uid) || 0 }, fn);
+// Estado en memoria que es de cada usuario (calendario, etiquetado en curso…)
+const tstates = new Map();
+const tstate = () => { const u = uidNow(); if (!tstates.has(u)) tstates.set(u, { calCache: { at: 0, events: [] }, calPolling: null, lastCal: 0, tagTimer: null, tagging: false }); return tstates.get(u); };
+// Una conexión con el esquema del usuario ya elegido. Cada conexión recuerda el último que usó para no repetir el SET.
+async function tclient() {
+  const schema = schemaOf(uidNow()); const c = await pg.connect();
+  if (c.__schema !== schema) {
+    try { await c.query(`SET search_path TO ${schema}`); c.__schema = schema; } catch (e) { c.__schema = null; c.release(e); throw e; }
+  }
+  return c;
+}
+const pool = {
+  async query(sql, params) { const c = await tclient(); try { return await c.query(sql, params); } finally { c.release(); } },
+  connect: tclient,
+};
+// Lo que es de la instalación y no de una red (usuarios, invitaciones, sesiones, uso de IA) vive en public
+const gq = (sql, params) => runAs(0, () => pool.query(sql, params));
 
 async function migrate() {
   await pool.query(`
@@ -41,6 +69,7 @@ async function migrate() {
     );
     CREATE INDEX IF NOT EXISTS items_kind ON items(kind);
     CREATE INDEX IF NOT EXISTS items_session_hash ON items((data->>'hash')) WHERE kind='session';
+    CREATE UNIQUE INDEX IF NOT EXISTS items_user_email ON items((data->>'email')) WHERE kind='user';
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS items_kind_updated ON items(kind, updated_at)`);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
@@ -109,13 +138,18 @@ const SESSION_DAYS = 180;
 const SESSION_MS = 1000 * 60 * 60 * 24 * SESSION_DAYS;
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 function safeEq(a, b) { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); }
+// Devuelve de quién es la sesión ({ uid }) o null. Las sesiones de antes (sin uid) son del dueño.
 async function authed(req) {
   const sid = req.cookies.sid;
-  if (!APP_PASSWORD || typeof sid !== 'string' || !/^[0-9a-f]{64}$/.test(sid)) return false;
-  const { rows } = await pool.query(
-    `SELECT 1 FROM items WHERE kind='session' AND data->>'hash'=$1 AND created_at > now() - make_interval(days => $2) LIMIT 1`,
+  if (typeof sid !== 'string' || !/^[0-9a-f]{64}$/.test(sid)) return null;
+  const { rows } = await gq(
+    `SELECT data FROM items WHERE kind='session' AND data->>'hash'=$1 AND created_at > now() - make_interval(days => $2) LIMIT 1`,
     [sha256(sid), SESSION_DAYS]);
-  return rows.length > 0;
+  if (!rows[0]) return null;
+  const uid = +rows[0].data.uid || 0;
+  if (!uid) return APP_PASSWORD ? { uid: 0 } : null;
+  const u = await userById(uid); if (!u || u.status !== 'active') return null;
+  return { uid, user: u };
 }
 const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secure });
 
@@ -135,46 +169,53 @@ function loginFailed(ip) {
 }
 setInterval(() => { const now = Date.now(); for (const [ip, f] of loginFails) if (now - f.first > LOGIN_WINDOW_MS) loginFails.delete(ip); }, LOGIN_WINDOW_MS).unref();
 
-async function startSession(req, res) {
+async function startSession(req, res, uid = 0) {
   const sid = crypto.randomBytes(32).toString('hex');
-  await pool.query(`INSERT INTO items(kind,data) VALUES ('session',$1)`, [{ hash: sha256(sid), createdAt: new Date().toISOString() }]);
-  pool.query(`DELETE FROM items WHERE kind='session' AND created_at <= now() - make_interval(days => $1)`, [SESSION_DAYS]).catch((e) => console.error('limpiar sesiones', e.message));
+  await gq(`INSERT INTO items(kind,data) VALUES ('session',$1)`, [{ hash: sha256(sid), uid: +uid || 0, createdAt: new Date().toISOString() }]);
+  gq(`DELETE FROM items WHERE kind='session' AND created_at <= now() - make_interval(days => $1)`, [SESSION_DAYS]).catch((e) => console.error('limpiar sesiones', e.message));
   res.cookie('sid', sid, { ...cookieOpts(req), maxAge: SESSION_MS });
 }
 app.post('/api/login', async (req, res, next) => {
   try {
     const ip = req.ip || 'unknown';
     if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
-    if (!APP_PASSWORD || !safeEq((req.body && req.body.password) || '', APP_PASSWORD)) {
+    const email = String(req.body?.email || '').trim().toLowerCase(), pw = String(req.body?.password || '');
+    let uid = 0;
+    if (email) { // invitado: mail y contraseña
+      const u = await userByEmail(email);
+      const good = !!u && (await checkPassword(pw, u)); // el aviso de pausa, solo a quien puso bien su contraseña
+      if (!good || u.status !== 'active') { loginFailed(ip); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
+      uid = u.id;
+    } else if (!APP_PASSWORD || !safeEq(pw, APP_PASSWORD)) {
       loginFailed(ip);
       return res.status(401).json({ error: 'Contraseña incorrecta' });
     }
     loginFails.delete(ip);
-    await startSession(req, res);
+    await startSession(req, res, uid);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
 app.post('/api/logout', async (req, res, next) => {
   try {
     const sid = req.cookies.sid;
-    if (typeof sid === 'string' && sid) await pool.query(`DELETE FROM items WHERE kind='session' AND data->>'hash'=$1`, [sha256(sid)]);
+    if (typeof sid === 'string' && sid) await gq(`DELETE FROM items WHERE kind='session' AND data->>'hash'=$1`, [sha256(sid)]);
     res.clearCookie('sid', cookieOpts(req));
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/me', async (req, res, next) => { try { res.json({ authed: await authed(req), ai: !!ANTHROPIC_API_KEY }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '' }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
 app.post('/share-target', upload.any(), async (req, res, next) => {
   try {
-    if (!(await authed(req))) return res.redirect(303, '/');
+    const who = await authed(req); if (!who) return res.redirect(303, '/');
     let text = [req.body.title, req.body.text, req.body.url].filter(Boolean).join('\n');
     (req.files || []).forEach((f) => { if (/text|plain|octet/.test(f.mimetype) || /\.txt$/i.test(f.originalname)) text += '\n' + f.buffer.toString('utf8'); });
     text = text.trim();
     if (text.length > 15000) text = '…' + text.slice(-15000); // chats exportados: lo más reciente
     if (!text) return res.redirect(303, '/');
-    const it = await insert('inbox', { type: 'share', text, date: localDate() });
+    const it = await runAs(who.uid, () => insert('inbox', { type: 'share', text, date: localDate() }));
     res.redirect(303, '/#/bandeja/' + it.id);
   } catch (e) { next(e); }
 });
@@ -188,6 +229,19 @@ async function tokenOk(tok) {
   pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text) WHERE id=$1`, [rows[0].id, new Date().toISOString()]).catch(() => {});
   return true;
 }
+// Lo que llega sin sesión (atajos con token, links públicos) puede ser de cualquiera de las redes: se busca de quién es
+// y el pedido sigue como esa persona. Si no es de nadie, sigue como el dueño y la ruta responde su error de siempre.
+async function tenantIds() { const { rows } = await gq(`SELECT id FROM items WHERE kind='user' AND data->>'status'='active' ORDER BY id`); return [0, ...rows.map((r) => r.id)]; }
+async function findTenant(check) {
+  for (const uid of await tenantIds()) { try { if (await runAs(uid, check)) return uid; } catch (e) { console.error('buscar red', uid, e.message); } }
+  return null;
+}
+const asTenant = (check, handler) => async (req, res, next) => {
+  try { const uid = await findTenant(() => check(req)); return runAs(uid || 0, () => handler(req, res, next)); } catch (e) { next(e); }
+};
+const byApiToken = async (req) => { const tok = bearer(req); if (typeof tok !== 'string' || !/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 LIMIT 1`, [sha256(tok)])).rows.length > 0; };
+const byOptin = async (req) => !!(await optinByToken(req.params.token));
+const byRequestLink = async (req) => { const l = await requestLink(); return !!(l && l.enabled && safeEq(req.params.token, l.token)); };
 const bearer = (req) => (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || req.query.token;
 // Límite simple por IP para lo público (atajos, link de pedidos)
 const hits = new Map();
@@ -195,7 +249,7 @@ function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); con
 setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (!h.some((t) => now - t < 3600e3)) hits.delete(k); }, 600e3).unref();
 
 // Atajo de Siri / cualquier app: POST /api/hook/capture  (Authorization: Bearer red_…)  {"text": "…"} o texto plano
-app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), async (req, res, next) => {
+app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), asTenant(byApiToken, async (req, res, next) => {
   try {
     if (limited(req, 'capture', 60, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
@@ -205,17 +259,17 @@ app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), as
     const it = await insert('inbox', { type: 'share', source: 'atajo', text, date: localDate() });
     res.json({ ok: true, id: it.id, message: 'Anotado en Red' });
   } catch (e) { next(e); }
-});
+}));
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
 const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024 } });
-app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: false, limit: '10mb' }), async (req, res, next) => {
+app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: false, limit: '10mb' }), asTenant(byApiToken, async (req, res, next) => {
   try {
     if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
     // copia oculta de un mail tuyo a un contacto: queda anotado que hablaron, sin pasar por la bandeja
-    const mine = [...((await getSetting('myEmails')) || []), process.env.BACKUP_EMAIL].filter(Boolean);
+    const mine = [...((await getSetting('myEmails')) || []), isAdmin() ? process.env.BACKUP_EMAIL : ''].filter(Boolean);
     const bcc = lib.bccLog(req.body || {}, mine, (await loadAll()).contact);
     if (bcc) { const it = await insert('interaction', { date: localDate(), contactIds: bcc.contactIds, summary: bcc.subject ? `Mail: ${bcc.subject}` : 'Mail', source: 'mail' }); return res.json({ ok: true, logged: it.id }); }
     const text = lib.emailToText(req.body || {});
@@ -227,7 +281,7 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
     pushAll({ title: 'Mail en la bandeja', body: text.split('\n').slice(0, 2).join(' · ').slice(0, 140), url: '/#/bandeja/' + it.id }).catch(() => {});
     res.json({ ok: true, id: it.id });
   } catch (e) { next(e); }
-});
+}));
 
 // ---------- link público para que te pidan una intro ----------
 async function requestLink() { return (await getSetting('requestLink')) || null; }
@@ -238,8 +292,8 @@ async function optinByToken(token) {
   if (Date.now() - Date.parse(d.optin[side].createdAt || 0) > 45 * 864e5) return null; // los links duran 45 días
   return { id: rows[0].id, d, side, other: side === 'a' ? 'b' : 'a' };
 }
-app.get('/si/:token', async (req, res, next) => { try { if (!(await optinByToken(req.params.token))) return res.status(404).send('Este link ya no existe.'); res.sendFile(path.join(__dirname, 'public', 'si.html')); } catch (e) { next(e); } });
-app.get('/api/public/optin/:token', async (req, res, next) => {
+app.get('/si/:token', asTenant(byOptin, async (req, res, next) => { try { if (!(await optinByToken(req.params.token))) return res.status(404).send('Este link ya no existe.'); res.sendFile(path.join(__dirname, 'public', 'si.html')); } catch (e) { next(e); } }));
+app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
   try {
     const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1)`, [[+o.d[o.side], +o.d[o.other]]]);
@@ -249,8 +303,8 @@ app.get('/api/public/optin/:token', async (req, res, next) => {
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
     res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status });
   } catch (e) { next(e); }
-});
-app.post('/api/public/optin/:token', async (req, res, next) => {
+}));
+app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
   try {
     if (limited(req, 'optin', 30, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
     const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
@@ -268,13 +322,13 @@ app.post('/api/public/optin/:token', async (req, res, next) => {
     pushAll({ title: both ? `¡Los dos dijeron que sí!` : answer === 'si' ? `${who} dijo que sí` : `${who} prefiere no`, body: both ? `Ya podés presentar a ${nm[+d.a] || ''} y ${nm[+d.b] || ''}.` : `A conocer a ${with_}.${note ? ' "' + note.slice(0, 100) + '"' : ''}`, url: '/#/conectar', tag: 'optin-' + o.id }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
-});
+}));
 // ---------- link público: "¿a quién me podrías presentar?" (mismo link activado que /pedir) ----------
 // Solo se guarda qué hace cada persona y qué es de quien la cuenta: nada de teléfonos ni mails de terceros.
-app.get('/conocidos/:token', async (req, res, next) => {
+app.get('/conocidos/:token', asTenant(byRequestLink, async (req, res, next) => {
   try { const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).send('Este link no existe o fue desactivado.'); res.sendFile(path.join(__dirname, 'public', 'conocidos.html')); } catch (e) { next(e); }
-});
-app.post('/api/public/ext/:token', async (req, res, next) => {
+}));
+app.post('/api/public/ext/:token', asTenant(byRequestLink, async (req, res, next) => {
   try {
     if (limited(req, 'conocidos', 6, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
     const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
@@ -289,11 +343,11 @@ app.post('/api/public/ext/:token', async (req, res, next) => {
     pushAll({ title: `${name} te contó a quién conoce`, body: people.map((x) => x.role).join(' · ').slice(0, 140), url: '/#/hoy' }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
-});
-app.get('/pedir/:token', async (req, res, next) => {
+}));
+app.get('/pedir/:token', asTenant(byRequestLink, async (req, res, next) => {
   try { const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).send('Este link no existe o fue desactivado.'); res.sendFile(path.join(__dirname, 'public', 'pedir.html')); } catch (e) { next(e); }
-});
-app.post('/api/public/request/:token', async (req, res, next) => {
+}));
+app.post('/api/public/request/:token', asTenant(byRequestLink, async (req, res, next) => {
   try {
     if (limited(req, 'pedir', 8, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
     const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
@@ -308,7 +362,111 @@ app.post('/api/public/request/:token', async (req, res, next) => {
     pushAll({ title: `Pedido de ${name}`, body: need.slice(0, 140), url: '/#/conectar' }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
+}));
+
+
+// ---------- usuarios e invitaciones ----------
+// Cada invitado es una fila kind='user' en public (nombre, mail, contraseña con scrypt, estado) y tiene su red en el esquema u<id>.
+const NOTICE_VERSION = 1; // versión del aviso que aceptan al crear la cuenta (qué ve de su red quien los invitó)
+const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
+async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
+async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
+async function userByEmail(email) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND data->>'email'=$1 LIMIT 1`, [String(email).trim().toLowerCase()]); return userRow(rows[0]); }
+const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(String(pw), String(salt), 32, (e, k) => (e ? no(e) : ok(k.toString('hex')))));
+async function checkPassword(pw, u) { return !!(u && u.salt && u.hash) && safeEq(await scrypt(pw, u.salt), u.hash); }
+async function ensureSchema(uid) { await gq(`CREATE SCHEMA IF NOT EXISTS ${schemaOf(uid)}`); await runAs(uid, migrate); }
+const seenAt = new Map();
+function touchSeen(u) { // última vez que entró (como mucho una escritura por hora)
+  if (!u || Date.now() - (seenAt.get(u.id) || 0) < 3600e3) return; seenAt.set(u.id, Date.now());
+  gq(`UPDATE items SET data = data || jsonb_build_object('lastSeen', $2::text) WHERE id=$1 AND kind='user'`, [u.id, new Date().toISOString()]).catch(() => {});
+}
+const adminSetting = (key) => runAs(0, () => getSetting(key));
+const hostName = async () => (await adminSetting('myName')) || 'Quien te invitó';
+
+async function inviteByToken(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
+  const { rows } = await gq(`SELECT id, data FROM items WHERE kind='invite' AND data->>'hash'=$1 LIMIT 1`, [sha256(token)]);
+  const d = rows[0]?.data; if (!d || d.usedAt || Date.parse(d.expiresAt) < Date.now()) return null;
+  return { id: rows[0].id, ...d };
+}
+app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteByToken(req.params.token))) return res.status(404).send('Esta invitación ya no sirve. Pedile otra a quien te invitó.'); res.sendFile(path.join(__dirname, 'public', 'sumate.html')); } catch (e) { next(e); } });
+app.get('/api/public/invite/:token', async (req, res, next) => {
+  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.name || '' }); } catch (e) { next(e); }
 });
+// En la red del dueño: el invitado queda como contacto Cercano (o sigue Íntimo si ya lo era), atado a su cuenta
+async function linkMember(uid, contactId, name, email) {
+  if (contactId) {
+    const { rows } = await pool.query(`UPDATE items SET data = data || jsonb_build_object('memberId', $2::int, 'closeness', GREATEST(COALESCE((data->>'closeness')::int, 2), 4)), updated_at = now()
+      WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt') RETURNING id`, [+contactId, uid]);
+    if (rows[0]) return rows[0].id;
+  }
+  return (await insert('contact', { name, closeness: 4, memberId: uid, methods: [{ type: 'email', value: email }], metAt: localDate() })).id;
+}
+app.post('/api/public/invite/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'sumate', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve. Pedile otra a quien te invitó.' });
+    const b = req.body || {}; const name = String(b.name || '').trim().slice(0, 120), email = String(b.email || '').trim().toLowerCase().slice(0, 160), pw = String(b.password || '');
+    if (b.accept !== true) return res.status(400).json({ error: 'Para crear tu cuenta tenés que aceptar el aviso' });
+    if (!name) return res.status(400).json({ error: 'Poné tu nombre' });
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Ese mail no parece válido' });
+    if (pw.length < 8) return res.status(400).json({ error: 'La contraseña tiene que tener al menos 8 caracteres' });
+    if (await userByEmail(email)) return res.status(409).json({ error: 'Ya hay una cuenta con ese mail' });
+    const now = new Date().toISOString();
+    // la invitación sirve una sola vez: se toma antes de crear nada
+    const claim = await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, now]);
+    if (!claim.rows[0]) return res.status(409).json({ error: 'Esta invitación ya se usó' });
+    let uid = null;
+    try {
+      const salt = crypto.randomBytes(16).toString('hex');
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now } }])).rows[0].id;
+      await ensureSchema(uid);
+      const host = await hostName();
+      await runAs(uid, async () => { await insert('contact', { name: host, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
+      const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email));
+      await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]);
+      await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
+    } catch (e) {
+      if (uid) { await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
+      await gq(`UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
+      throw e;
+    }
+    await startSession(req, res, uid);
+    runAs(0, async () => { scheduleTagging(); await pushAll({ title: `${name} ya usa Red`, body: 'Aceptó tu invitación. Ya ves su red extendida.', url: '/#/extendida' }); }).catch(() => {});
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+// ---------- red extendida: lo que el dueño ve de la red de cada invitado ----------
+// De cada contacto: nombre, empresa, rubro, rol, qué ofrece, ciudad y cercanía, más una huella (hash) de teléfonos y mails
+// para encontrar a los que conocen los dos. Nunca teléfonos, mails, notas ni contactos privados. Es lo que dice el aviso.
+const fingerprint = (x) => crypto.createHash('sha256').update('red-v1:' + x).digest('hex').slice(0, 24);
+const netCache = new Map(); // uid → { key, people, total, privates }
+async function memberNetwork(uid) {
+  return runAs(uid, async () => {
+    const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
+    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '');
+    const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
+    const { rows } = await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
+    const cs = rows.map((r) => r.data).filter((c) => !c.host); // quien lo invitó no cuenta como "su red"
+    const people = cs.filter((c) => !c.private && c.name).map((c) => {
+      const rub = (c.rubros || []).filter((r) => r && r.name);
+      const fps = [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
+      return { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)), h: fps.map(fingerprint) };
+    });
+    const out = { key, people, total: cs.length, privates: cs.filter((c) => c.private).length };
+    netCache.set(uid, out); return out;
+  });
+}
+// Las redes que ve quien pide: el dueño, las de todos sus invitados; un invitado, ninguna (o las de los otros si el dueño lo habilitó)
+async function membersFor() {
+  const me = uidNow(); const users = await allUsers();
+  const share = !!(await adminSetting('shareOthers'));
+  const vis = me === 0 ? users : share ? users.filter((u) => u.id !== me && u.status === 'active') : [];
+  const list = [];
+  for (const u of vis) { const net = await memberNetwork(u.id); list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people: net.people, key: net.key }); }
+  return { key: list.length ? sha256(list.map((x) => [x.member, x.key, x.status, x.from].join(':')).join('|')).slice(0, 16) : '', list, share };
+}
 
 // ---------- passkeys (Face ID / huella) ----------
 const challenges = new Map(); // id -> { challenge, exp }
@@ -319,11 +477,12 @@ setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if 
 const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
-app.get('/api/passkey/available', async (req, res, next) => { try { res.json({ count: (await passkeys()).length }); } catch (e) { next(e); } });
+async function passkeysAll() { const out = []; for (const uid of await tenantIds()) for (const r of await runAs(uid, passkeys)) out.push({ ...r, uid }); return out; }
+app.get('/api/passkey/available', async (req, res, next) => { try { res.json({ count: (await passkeysAll()).length }); } catch (e) { next(e); } });
 app.post('/api/passkey/login/options', async (req, res, next) => {
   try {
     if (loginBlocked(req.ip || 'unknown')) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
-    const opts = await webauthn.generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: 'required', allowCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })) });
+    const opts = await webauthn.generateAuthenticationOptions({ rpID: rp(req).rpID, userVerification: 'required', allowCredentials: (await passkeysAll()).map((r) => ({ id: r.data.credId, transports: r.data.transports })) });
     res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
   } catch (e) { next(e); }
 });
@@ -332,17 +491,22 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
   try {
     if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
     const expected = takeChallenge(String(req.body.challengeId || '')); const resp = req.body.response || {};
-    const row = (await passkeys()).find((r) => r.data.credId === resp.id);
+    const row = (await passkeysAll()).find((r) => r.data.credId === resp.id);
     if (!expected || !row) { loginFailed(ip); return res.status(401).json({ error: 'No reconocí ese Face ID. Entrá con la contraseña.' }); }
     const { rpID, origin } = rp(req);
     const v = await webauthn.verifyAuthenticationResponse({ response: resp, expectedChallenge: expected, expectedOrigin: origin, expectedRPID: rpID, requireUserVerification: true, credential: { id: row.data.credId, publicKey: Buffer.from(row.data.publicKey, 'base64url'), counter: row.data.counter || 0, transports: row.data.transports } });
     if (!v.verified) { loginFailed(ip); return res.status(401).json({ error: 'No se pudo verificar' }); }
-    await pool.query(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [row.id, { counter: v.authenticationInfo.newCounter, lastUsed: new Date().toISOString() }]);
-    loginFails.delete(ip); await startSession(req, res); res.json({ ok: true });
+    await runAs(row.uid, () => pool.query(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [row.id, { counter: v.authenticationInfo.newCounter, lastUsed: new Date().toISOString() }]));
+    loginFails.delete(ip); await startSession(req, res, row.uid); res.json({ ok: true });
   } catch (e) { loginFailed(ip); next(Object.assign(e, { status: 400 })); }
 });
 
-app.use('/api', (req, res, next) => authed(req).then((ok) => (ok ? next() : res.status(401).json({ error: 'No autorizado' })), next));
+app.use('/api', (req, res, next) => authed(req).then((who) => {
+  if (!who) return res.status(401).json({ error: 'No autorizado' });
+  if (who.uid) touchSeen(who.user);
+  als.run({ uid: who.uid, user: who.user || null, route: req.path.replace(/^\//, '') }, next);
+}, next));
+const adminOnly = (req, res, next) => (isAdmin() ? next() : res.status(403).json({ error: 'Solo quien administra esta Red puede hacer eso' }));
 
 // ---------- pedidos a Claude en segundo plano ----------
 // Con el header "x-job: 1", un pedido a Claude contesta al toque con un id y sigue corriendo acá; el cliente
@@ -353,7 +517,7 @@ const JOB_RE = /^\/api\/(ai\/[a-z-]+|digest)$/;
 app.use((req, res, next) => {
   if (req.method !== 'POST' || req.get('x-job') !== '1' || !JOB_RE.test(req.path)) return next();
   const now = Date.now(); for (const [k, j] of jobs) if (now - j.at > JOB_TTL) jobs.delete(k);
-  const id = crypto.randomUUID(); const job = { status: 'running', at: now }; jobs.set(id, job);
+  const id = crypto.randomUUID(); const job = { status: 'running', at: now, uid: uidNow() }; jobs.set(id, job);
   res.status(202).json({ jobId: id });
   let code = 200;
   res.status = (c) => { code = c; return res; };
@@ -365,8 +529,109 @@ app.use((req, res, next) => {
 });
 app.get('/api/jobs/:id', (req, res) => {
   const j = jobs.get(req.params.id);
-  if (!j) return res.status(404).json({ error: 'Se perdió el pedido a Claude (se reinició el servidor). Probá de nuevo.' });
+  if (!j || j.uid !== uidNow()) return res.status(404).json({ error: 'Se perdió el pedido a Claude (se reinició el servidor). Probá de nuevo.' });
   res.json(j.status === 'done' ? { status: 'done', result: j.result } : j.status === 'error' ? { status: 'error', error: j.error } : { status: 'running' });
+});
+
+
+// ---------- administración (solo el dueño): invitados, invitaciones, privacidad y uso de IA ----------
+// Precio estimado por millón de tokens: [entrada, salida, lectura de cache]. La escritura de cache cuesta 1,25× la entrada.
+const PRICES = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
+const costOf = (model, u) => { const p = PRICES[model]; return p ? ((+u.tin || 0) * p[0] + (+u.tout || 0) * p[1] + (+u.cr || 0) * p[2] + (+u.cw || 0) * p[0] * 1.25) / 1e6 : null; };
+const DEFAULT_AI_CAP = 300; // consultas a Claude por invitado y por mes
+const aiCapOf = async (u) => (Number.isFinite(+u?.aiCap) && u.aiCap != null && u.aiCap !== '' ? +u.aiCap : +(await adminSetting('aiCap')) || DEFAULT_AI_CAP);
+async function usageMonth() {
+  const { rows } = await gq(`SELECT COALESCE((data->>'uid')::int, 0) AS uid, COALESCE(data->>'route', '') AS route, COALESCE(data->>'model', '') AS model, (data ? 'bg') AS bg, count(*)::int AS calls,
+    COALESCE(sum((data->>'in')::bigint), 0)::float8 AS tin, COALESCE(sum((data->>'out')::bigint), 0)::float8 AS tout, COALESCE(sum((data->>'cr')::bigint), 0)::float8 AS cr, COALESCE(sum((data->>'cw')::bigint), 0)::float8 AS cw
+    FROM items WHERE kind='usage' AND created_at >= date_trunc('month', now()) GROUP BY 1, 2, 3, 4`);
+  return rows.map((r) => ({ ...r, cost: costOf(r.model, r) }));
+}
+// counted: las consultas que cuentan para el tope (las tareas automáticas no)
+const sumUsage = (rows) => rows.reduce((a, r) => ({ calls: a.calls + r.calls, counted: a.counted + (r.bg ? 0 : r.calls), tokens: a.tokens + r.tin + r.tout + r.cr + r.cw, cost: a.cost + (r.cost || 0), unpriced: a.unpriced || r.cost == null }), { calls: 0, counted: 0, tokens: 0, cost: 0, unpriced: false });
+app.get('/api/admin', adminOnly, async (req, res, next) => {
+  try {
+    const users = await allUsers(); const usage = await usageMonth(); const cap = +(await getSetting('aiCap')) || DEFAULT_AI_CAP;
+    const out = [];
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
+    const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
+    res.json({
+      users: out,
+      invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')) },
+      usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
+      noticeVersion: NOTICE_VERSION,
+    });
+  } catch (e) { next(e); }
+});
+app.post('/api/admin/invites', adminOnly, async (req, res, next) => {
+  try {
+    const contactId = +req.body.contactId || null; let name = String(req.body.name || '').trim().slice(0, 120);
+    if (contactId) {
+      const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [contactId]);
+      if (!rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
+      if (rows[0].data.memberId) return res.status(409).json({ error: 'Esa persona ya usa Red' });
+      name = name || rows[0].data.name;
+      await pool.query(`DELETE FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') AND (data->>'contactId')::int = $1`, [contactId]); // una invitación viva por persona
+    }
+    const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
+    const r = await insert('invite', { hash: sha256(token), contactId, name, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 7 * 864e5).toISOString() });
+    res.json({ id: r.id, token, path: '/sumate/' + token, expiresAt: r.expiresAt, name });
+  } catch (e) { next(e); }
+});
+app.delete('/api/admin/invites/:id', adminOnly, async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt')`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
+app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
+  try {
+    const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' });
+    const patch = {};
+    if (['active', 'paused'].includes(req.body.status)) patch.status = req.body.status;
+    if ('aiCap' in req.body) patch.aiCap = req.body.aiCap === null || req.body.aiCap === '' ? null : Math.max(0, Math.min(100000, Math.round(+req.body.aiCap) || 0));
+    await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at = now() WHERE id=$1 AND kind='user'`, [u.id, patch]);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+// Borra la cuenta de un invitado y toda su red. En la red del dueño sigue como contacto, ya sin cuenta.
+async function deleteUser(uid) {
+  await gq(`DELETE FROM items WHERE kind='session' AND (data->>'uid')::int = $1`, [uid]);
+  await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]);
+  await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`);
+  await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]);
+  netCache.delete(uid); tstates.delete(uid); seenAt.delete(uid);
+}
+app.delete('/api/admin/users/:id', adminOnly, async (req, res, next) => {
+  try { const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' }); await deleteUser(u.id); res.json({ ok: true }); } catch (e) { next(e); }
+});
+// A propósito no hay forma de bajar la red completa de un invitado desde acá: el aviso que aceptó dice que el dueño
+// no ve sus teléfonos, mails ni notas. Cada invitado baja sus datos desde su propio Resumen › Backups.
+app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
+  try {
+    if ('aiCap' in req.body) await setSetting('aiCap', Math.max(0, Math.min(100000, Math.round(+req.body.aiCap) || 0)));
+    if ('shareOthers' in req.body) {
+      const on = !!req.body.shareOthers, was = !!(await getSetting('shareOthers'));
+      await setSetting('shareOthers', on);
+      if (on && !was) { // cambia lo que aceptaron al crear la cuenta: se les avisa
+        const host = await hostName();
+        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Resumen.`, url: '/#/resumen' })).catch(() => {});
+      }
+    }
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+// La cuenta de un invitado: qué se comparte de su red, y borrarla
+app.get('/api/account', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.json({ admin: true });
+    const u = als.getStore().user; const net = await memberNetwork(u.id);
+    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt });
+  } catch (e) { next(e); }
+});
+app.post('/api/account/delete', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'La cuenta de quien administra no se borra desde acá' });
+    const u = await userById(uidNow());
+    if (!(await checkPassword(String(req.body.password || ''), u))) return res.status(401).json({ error: 'Contraseña incorrecta' });
+    await deleteUser(u.id); res.clearCookie('sid', cookieOpts(req)); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // ---------- con sesión: tokens, passkeys, backups (antes del CRUD genérico, que responde 404 a tipos que no conoce) ----------
@@ -381,7 +646,7 @@ app.delete('/api/passkeys/:id', async (req, res, next) => { try { await pool.que
 app.post('/api/passkey/register/options', async (req, res, next) => {
   try {
     let uid = await getSetting('passkeyUser'); if (!uid) { uid = b64u(crypto.randomBytes(16)); await setSetting('passkeyUser', uid); }
-    const opts = await webauthn.generateRegistrationOptions({ rpName: 'Red', rpID: rp(req).rpID, userName: 'red', userDisplayName: 'Red', userID: Buffer.from(uid, 'base64url'), attestationType: 'none', excludeCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })), authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' } });
+    const opts = await webauthn.generateRegistrationOptions({ rpName: 'Red', rpID: rp(req).rpID, userName: als.getStore()?.user?.email || 'red', userDisplayName: als.getStore()?.user?.name || 'Red', userID: Buffer.from(uid, 'base64url'), attestationType: 'none', excludeCredentials: (await passkeys()).map((r) => ({ id: r.data.credId, transports: r.data.transports })), authenticatorSelection: { residentKey: 'preferred', userVerification: 'required' } });
     res.json({ options: opts, challengeId: putChallenge(opts.challenge) });
   } catch (e) { next(e); }
 });
@@ -413,7 +678,7 @@ async function snapshot(reason) {
   return { id: r.id, data };
 }
 async function mailBackup(data) {
-  if (!process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false;
+  if (!isAdmin() || !process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false; // el mail de backups es del dueño: la red de un invitado no se le manda
   const t = nodemailer.createTransport(process.env.SMTP_URL);
   await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Resumen → Tus datos → Restaurar.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
   return true;
@@ -453,6 +718,8 @@ app.post('/api/restore', async (req, res, next) => {
       for (const [nid, k, data] of created) { const nd = lib.remapAll(k, data, map); if (JSON.stringify(nd) !== JSON.stringify(data)) await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, nid]); }
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+    // los ids cambiaron: cada invitado vuelve a quedar atado a su contacto en la red del dueño
+    if (isAdmin()) for (const r of (await pool.query(`SELECT id, (data->>'memberId')::int AS uid FROM items WHERE kind='contact' AND data ? 'memberId'`)).rows) await pool.query(`UPDATE items SET data = data || jsonb_build_object('contactId', $2::int) WHERE id=$1 AND kind='user'`, [r.uid, r.id]);
     const st = b.settings || {};
     for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
     await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); // los ids cambian al restaurar
@@ -487,9 +754,10 @@ app.get('/api/all', async (req, res, next) => {
     } else d = await loadAll();
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
+    const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -528,7 +796,7 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
     // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
     if (req.params.kind === 'intro') await keepOptinAnswers(Number(req.params.id), data);
-    const own = { contact: ['ai', 'deletedAt'], intro: ['followupPushed', 'optin'] }[req.params.kind];
+    const own = { contact: ['ai', 'deletedAt', 'memberId'], intro: ['followupPushed', 'optin'] }[req.params.kind];
     const sql = own
       ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
@@ -717,17 +985,52 @@ app.get('/api/export', async (req, res, next) => {
 // con un tope chico se quedaban sin lugar y la respuesta llegaba cortada o vacía ("Claude no devolvió JSON").
 // Por eso el tope real tiene margen de sobra; la extensión de cada respuesta la marca el prompt.
 const MIN_MAX_TOKENS = 16000;
-async function claude(system, user, maxTokens = 1500) {
+// Tareas de extracción simples (etiquetar, ordenar un perfil, armar una ficha dictada) van a un modelo más barato.
+// Si preferís el principal para todo: CLAUDE_MODEL_FAST=<el mismo que CLAUDE_MODEL>.
+const CLAUDE_MODEL_FAST = process.env.CLAUDE_MODEL_FAST || 'claude-haiku-5-5';
+// Lo que va antes de esta marca en el mensaje es el contexto de la red: se manda como bloque de sistema con cache,
+// así las consultas seguidas (cualquiera sea la pantalla) lo pagan una vez y después a ~5%.
+const CTX_SPLIT = '\n\u0000\n';
+// Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
+async function aiGate() {
+  const uid = uidNow(); if (!uid) return;
+  const u = await userById(uid); const cap = await aiCapOf(u);
+  const { rows } = await gq(`SELECT count(*)::int AS n FROM items WHERE kind='usage' AND (data->>'uid')::int = $1 AND NOT (data ? 'bg') AND created_at >= date_trunc('month', now())`, [uid]);
+  if (rows[0].n >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
+}
+function logUsage(model, usage, opts) {
+  const u = usage || {}; const st = als.getStore() || {};
+  const row = { uid: st.uid || 0, route: opts.route || st.route || 'tarea', model, in: +u.input_tokens || 0, out: +u.output_tokens || 0, cr: +u.cache_read_input_tokens || 0, cw: +u.cache_creation_input_tokens || 0 };
+  if (opts.bg) row.bg = true;
+  gq(`INSERT INTO items(kind,data) VALUES ('usage',$1)`, [row]).catch((e) => console.error('uso', e.message));
+}
+// opts: fast (modelo barato), effort (por esta llamada), route (nombre para el registro de uso), bg (tarea automática)
+async function claude(system, user, maxTokens = 1500, opts = {}) {
   if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
-  const body = { model: CLAUDE_MODEL, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system, messages: [{ role: 'user', content: user }] };
-  if (CLAUDE_EFFORT) body.output_config = { effort: CLAUDE_EFFORT };
-  const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify(body),
-  });
-  const j = await r.json().catch(() => ({}));
+  if (!opts.bg) await aiGate();
+  let sys = system;
+  if (typeof user === 'string' && user.includes(CTX_SPLIT)) {
+    const at = user.indexOf(CTX_SPLIT);
+    sys = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + user.slice(0, at), cache_control: { type: 'ephemeral' } }, { type: 'text', text: system }];
+    user = user.slice(at + CTX_SPLIT.length).trim();
+  }
+  const effort = CLAUDE_EFFORT ? opts.effort || CLAUDE_EFFORT : '';
+  const call = async (model) => {
+    const body = { model, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system: sys, messages: [{ role: 'user', content: user }] };
+    if (effort) body.output_config = { effort };
+    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify(body),
+    });
+    return { r, j: await r.json().catch(() => ({})), model };
+  };
+  let out = await call(opts.fast ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
+  // si la cuenta no tiene el modelo barato (o no acepta algún parámetro), se usa el principal
+  if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('claude: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); }
+  const { r, j } = out;
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
+  logUsage(out.model, j.usage, opts);
   const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
   if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
   if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
@@ -744,7 +1047,7 @@ function extractJson(text) {
     throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
   }
 }
-const claudeJson = async (system, user, max) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max));
+const claudeJson = async (system, user, max, opts) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max, opts));
 
 const localDate = (d) => lib.localDate(d); // zona: APP_TZ (por defecto Buenos Aires)
 const daysSince = (d) => Math.floor((new Date(localDate() + 'T12:00:00Z').getTime() - new Date(String(d).slice(0, 10) + 'T12:00:00Z').getTime()) / 864e5);
@@ -786,20 +1089,65 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
   if (skip.length) lines.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
   const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
   if (nonsense.length) lines.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
+  // lo de arriba es igual para todas las consultas (va a cache); los encuentros cambian seguido y van aparte
+  let tail = '';
   if (withInteractions) {
     const last = d.interaction.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 40);
-    lines.push('ÚLTIMOS ENCUENTROS:', ...last.map((i) => `- ${i.date} con ${(i.contactIds || []).map((x) => names[x]).filter(Boolean).join(', ')}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`));
+    tail = ['ÚLTIMOS ENCUENTROS:', ...last.map((i) => `- ${i.date} con ${(i.contactIds || []).map((x) => names[x]).filter(Boolean).join(', ')}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`)].join('\n');
   }
-  return lines.join('\n');
+  return lines.join('\n') + CTX_SPLIT + tail;
+}
+// Contexto con foco: de toda la red va un renglón corto por persona (alcanza para ubicarla y va a cache);
+// la ficha completa, solo de quienes tienen que ver con la consulta. Mucho más liviano que mandar todas las fichas.
+function brief1(c) {
+  const ai = c.ai || {}; const parts = [`#${c.id} ${c.name}`];
+  const rub = (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', '); if (rub) parts.push(rub);
+  const place = core.placeOf(c); if (place) parts.push(place);
+  parts.push('c' + (c.closeness || 2));
+  if ((ai.offers || []).length) parts.push('ofrece: ' + ai.offers.slice(0, 4).join(', ')); else if (c.canHelp) parts.push('ofrece: ' + String(c.canHelp).slice(0, 60));
+  if ((ai.seeks || []).length) parts.push('busca: ' + ai.seeks.slice(0, 3).join(', ')); else if (c.seeks) parts.push('busca: ' + String(c.seeks).slice(0, 60));
+  return parts.join(' · ');
+}
+async function focusContext(d, focus, { maxContacts = 350, maxFocus = 60 } = {}) {
+  const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name]));
+  const want = [...new Set([...focus].map(Number))].filter((id) => names[id]).slice(0, maxFocus); const wset = new Set(want);
+  const cs = d.contact.slice().sort((a, b) => (wset.has(b.id) - wset.has(a.id)) || (b.closeness || 0) - (a.closeness || 0)).slice(0, maxContacts).sort((a, b) => a.id - b.id);
+  const about = await getSetting('about'); const lines = [];
+  if (about) lines.push('SOBRE EL USUARIO: ' + about);
+  lines.push('TODA LA RED, RESUMIDA (#id nombre · rubros · dónde vive · c = cercanía de 1 a 5 · etiquetas):', ...cs.map((c) => '- ' + brief1(c)));
+  lines.push('SE CONOCEN ENTRE SÍ (pares de ids): ' + (d.relation.map((r) => `${r.a}-${r.b}`).join(', ') || 'ninguno'));
+  const open = d.request.filter((r) => r.status !== 'resuelto');
+  if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
+  const byId = new Map(d.contact.map((c) => [c.id, c]));
+  const detail = want.length ? ['FICHAS COMPLETAS DE QUIENES MÁS TIENEN QUE VER CON ESTA CONSULTA (del resto tenés el resumen de arriba):', ...want.map((id) => '- ' + profile(byId.get(id), names))].join('\n') : '';
+  return lines.join('\n') + CTX_SPLIT + detail;
+}
+// A quiénes mirar de cerca para una consulta: los que encuentra la búsqueda local (con sinónimos), quienes los presentan y los más cercanos
+function shortlistQuery(d, texts, extra = []) {
+  const ids = new Set(extra.filter((x) => x != null).map(Number));
+  const places = [...new Set(d.contact.flatMap((c) => [c.city, c.country]).filter(Boolean))];
+  for (const t of [].concat(texts).map((x) => String(x || '').trim()).filter(Boolean).slice(0, 10)) {
+    try { const r = core.whoDoes(t, d.contact, { relations: d.relation, places }); [...r.hace, ...r.afines, ...r.seekers, ...r.connectors].slice(0, 30).forEach((x) => { if (x && x.id != null) ids.add(+x.id); if (x && x.via != null) ids.add(+x.via); }); } catch (e) { console.error('shortlist', e.message); }
+  }
+  d.contact.slice().sort((a, b) => (b.closeness || 0) - (a.closeness || 0)).slice(0, 15).forEach((c) => ids.add(c.id));
+  return ids;
+}
+// Para una persona: ella, quienes conoce, quien la presentó y quienes calzan con lo que busca, ofrece o le interesa
+function shortlistPerson(d, id) {
+  const c = d.contact.find((x) => x.id === id); if (!c) return new Set([id]);
+  const near = d.relation.filter((r) => r.a === id || r.b === id).map((r) => (r.a === id ? r.b : r.a)).slice(0, 25);
+  const phrases = [c.seeks, c.canHelp, c.interests].flatMap((v) => String(v || '').split(/[,;\n]+/)).map((x) => x.trim()).filter(Boolean).slice(0, 8);
+  return shortlistQuery(d, [...phrases, ...(c.rubros || []).filter((r) => r && r.name).map((r) => r.name).slice(0, 2)], [id, c.introducedBy, ...near]);
 }
 
 // --- etiquetado automático de contactos (normaliza ofrece/busca/intereses) ---
-const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes, c.tags])).digest('hex');
-let tagTimer = null, tagging = false;
-function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; clearTimeout(tagTimer); tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
+// de las notas solo cuenta lo que se le manda a Claude (los primeros 300 caracteres): editar el resto no re-etiqueta
+const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes == null ? c.notes : String(c.notes).slice(0, 300), c.tags])).digest('hex');
+function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
 async function tagContacts(force = false) {
-  if (!ANTHROPIC_API_KEY || tagging) return 0;
-  tagging = true;
+  const ts = tstate();
+  if (!ANTHROPIC_API_KEY || ts.tagging) return 0;
+  ts.tagging = true;
   try {
     const { contact } = await aiData();
     const todo = contact.filter((c) => force || !c.ai || c.ai.hash !== hashContact(c));
@@ -811,7 +1159,7 @@ async function tagContacts(force = false) {
         `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
 ${list}
 
-Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000);
+Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000, { fast: true, effort: 'low', route: 'etiquetado', bg: true });
       for (const c of batch) {
         const t = out[String(c.id)] || out['#' + c.id]; if (!t) continue;
         const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash: hashContact(c) };
@@ -820,16 +1168,19 @@ Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors
       }
     }
     return n;
-  } finally { tagging = false; }
+  } finally { ts.tagging = false; }
 }
 app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force) }); } catch (e) { next(e); } });
 
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---
-async function runMatch() {
+async function runMatch({ auto = false } = {}) {
   await tagContacts();
   const d = await aiData();
   if (d.contact.length < 2) return { intros: [], ideas: [], at: new Date().toISOString() };
   const ctx = await networkContext(d);
+  // el de todas las semanas: si nada cambió desde la última vez, Claude diría lo mismo; se deja lo que había
+  const ctxHash = sha256(ctx).slice(0, 16); const prev = await getSetting('aiMatch');
+  if (auto && prev && prev.ctxHash === ctxHash) { const same = { ...prev, at: new Date().toISOString() }; await setSetting('aiMatch', same); return same; }
   const out = await claudeJson(SYS_BASE,
     `${ctx}
 
@@ -839,7 +1190,7 @@ Pensá como el mejor conector de Buenos Aires. Proponé:
 2) "ideas": hasta 5 ideas o proyectos que podrían nacer juntando a 2-4 personas de la red (y al usuario si encaja). Cada una con quiénes y qué rol cumple cada uno.
 3) "gaps": hasta 3 tipos de persona que le faltan a la red para lo que el usuario y sus contactos buscan.
 
-Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000);
+Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000, { route: 'matchmaker', bg: auto });
   const ids = new Set(d.contact.map((c) => c.id));
   const today = localDate();
   const known = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today))].map((r) => [+r.a, +r.b].sort((x, y) => x - y).join('-')));
@@ -847,12 +1198,12 @@ Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":".
     intros: (out.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && +x.a !== +x.b && !known.has([+x.a, +x.b].sort((p, q) => p - q).join('-'))).map((x) => ({ ...x, a: +x.a, b: +x.b })),
     ideas: (out.ideas || []).map((i) => ({ ...i, people: (i.people || []).filter((p) => ids.has(+p.id)).map((p) => ({ ...p, id: +p.id })) })),
     gaps: out.gaps || [],
-    at: new Date().toISOString(),
+    at: new Date().toISOString(), ctxHash,
   };
   await setSetting('aiMatch', res);
   return res;
 }
-app.post('/api/ai/match', async (req, res, next) => { try { if (req.body?.force) await tagContacts(true); res.json(await runMatch()); } catch (e) { next(e); } });
+app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMatch()); } catch (e) { next(e); } }); // runMatch ya etiqueta lo que cambió; re-etiquetar todo no hacía falta
 
 // --- procesar texto dictado / compartido / foto ---
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
@@ -931,7 +1282,7 @@ Devolvé:
   "notes": "dónde o cómo se conocieron y cualquier otro dato útil que no entre arriba, breve",
   "existingId": id de la lista si claramente es alguien que ya tiene cargado, si no null
 }
-Teléfonos: solo dígitos y + (números dichos en palabras pasalos a dígitos; si es de Argentina y no se dice el código, dejalo como se dijo). Si dice "WhatsApp" usá "whatsapp"; un celular sin aclarar va como "phone". Emails dictados ("juan arroba gmail punto com") pasalos a juan@gmail.com. Campos vacíos como "" o []. No inventes datos.`, 1500);
+Teléfonos: solo dígitos y + (números dichos en palabras pasalos a dígitos; si es de Argentina y no se dice el código, dejalo como se dijo). Si dice "WhatsApp" usá "whatsapp"; un celular sin aclarar va como "phone". Emails dictados ("juan arroba gmail punto com") pasalos a juan@gmail.com. Campos vacíos como "" o []. No inventes datos.`, 1500, { fast: true, effort: 'low' });
     const ids = new Set(contact.map((c) => c.id)); const TYPES = ['phone', 'whatsapp', 'email', 'instagram', 'linkedin', 'telegram', 'x', 'web', 'other'];
     const s = (v, n = 400) => String(v || '').trim().slice(0, n);
     res.json({
@@ -964,7 +1315,7 @@ app.post('/api/ai/solve', async (req, res, next) => {
     const need = String(req.body.need || '').slice(0, 500);
     const fromId = req.body.fromId ? +req.body.fromId : null;
     const d = await aiData();
-    const ctx = await networkContext(d);
+    const ctx = await focusContext(d, shortlistQuery(d, need, [fromId]));
     const from = fromId ? d.contact.find((c) => c.id === fromId)?.name || 'un contacto' : 'el usuario';
     const out = await claudeJson(SYS_BASE, `${ctx}
 
@@ -988,7 +1339,7 @@ app.post('/api/ai/brief', async (req, res, next) => {
     const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 10);
     const knows = d.relation.filter((r) => r.a === id || r.b === id).map((r) => names[r.a === id ? r.b : r.a]);
     const favs = d.favor.filter((f) => f.contactId === id);
-    const ctx = await networkContext(d);
+    const ctx = await focusContext(d, shortlistPerson(d, id));
     const text = await claude(SYS_BASE + ' Escribí un brief para leer en 30 segundos antes de ver a alguien.',
       `${ctx}
 
@@ -1013,7 +1364,7 @@ app.post('/api/ai/profile', async (req, res, next) => {
       `Contacto: ${c.name}${(c.rubros || []).length ? ' (' + c.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', ') + ')' : ''}
 Lo que cuenta el usuario: «${text}»
 
-Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","city":"ciudad donde vive si se dice","country":"país si se dice o se deduce de la ciudad","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600);
+Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","city":"ciudad donde vive si se dice","country":"país si se dice o se deduce de la ciudad","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600, { fast: true, effort: 'low' });
     res.json({ rubro: String(out.rubro || ''), role: String(out.role || ''), city: String(out.city || ''), country: String(out.country || ''), canHelp: String(out.canHelp || ''), seeks: String(out.seeks || ''), interests: String(out.interests || '') });
   } catch (e) { next(e); }
 });
@@ -1023,7 +1374,8 @@ app.post('/api/ai/trip', async (req, res, next) => {
   try {
     const t = (await pool.query(`SELECT * FROM items WHERE id=$1 AND kind='trip'`, [+req.body.id])).rows.map(row)[0]; if (!t) return res.status(404).json({ error: 'No existe' });
     const d = await aiData();
-    const ctx = await networkContext(d);
+    const there = d.contact.filter((c) => [t.city, t.country].filter(Boolean).some((x) => core.norm(core.placeOf(c)).includes(core.norm(x)))).map((c) => c.id);
+    const ctx = await focusContext(d, shortlistQuery(d, [t.city, t.country, t.notes], there));
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 El usuario viaja a ${[t.city, t.country].filter(Boolean).join(', ')} del ${t.from || '?'} al ${t.to || '?'}.${t.notes ? ' Para qué: ' + t.notes : ''}
@@ -1042,7 +1394,7 @@ app.post('/api/ai/gathering', async (req, res, next) => {
     const d = await aiData();
     const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const ids = new Set(d.contact.map((c) => c.id));
     const att = (ev.attendees || []).filter((x) => ids.has(+x));
-    const ctx = await networkContext(d);
+    const ctx = await focusContext(d, att); // solo importan los que van
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 Evento: "${ev.title}"${ev.date ? ' el ' + ev.date : ''}${ev.place ? ' en ' + ev.place : ''}.${ev.notes ? ' Notas: ' + ev.notes : ''}
@@ -1071,7 +1423,7 @@ A: ${profile(a, names)}
 B: ${profile(b, names)}
 Motivo: ${req.body.reason || 'a definir'}
 
-Devolvé {"toA":"mensaje privado para A pidiéndole permiso para presentarlo a B, explicando en 1-2 líneas por qué","toB":"lo mismo para B","group":"mensaje para el grupo de los tres, presentando a uno con el otro"} (máx. 60 palabras cada uno)`, 900);
+Devolvé {"toA":"mensaje privado para A pidiéndole permiso para presentarlo a B, explicando en 1-2 líneas por qué","toB":"lo mismo para B","group":"mensaje para el grupo de los tres, presentando a uno con el otro"} (máx. 60 palabras cada uno)`, 900, { effort: 'low' });
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -1097,7 +1449,7 @@ Devolvé {"order":[ids en el orden en que se sientan alrededor de la mesa, conta
 // --- llegar a alguien que no está (o buscar el objetivo en la red) ---
 app.post('/api/ai/reach', async (req, res, next) => {
   try {
-    const d = await aiData(); const ctx = await networkContext(d);
+    const d = await aiData(); const ctx = await focusContext(d, shortlistQuery(d, req.body.target));
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 El usuario quiere llegar a: "${String(req.body.target || '').slice(0, 300)}".
@@ -1116,7 +1468,7 @@ app.post('/api/ai/who', async (req, res, next) => {
     if (!q.trim()) return res.status(400).json({ error: 'Pregunta vacía' });
     const d = await aiData();
     if (!d.contact.length) return res.json({ understood: '', related: [], matches: [], seekers: [], missing: '' });
-    const ctx = await networkContext(d);
+    const ctx = await focusContext(d, shortlistQuery(d, q));
     const out = await claudeJson(SYS_BASE, `${ctx}
 
 El usuario pregunta qué contactos de su red hacen algo: "${q}".
@@ -1144,7 +1496,7 @@ app.post('/api/ai/reconnect', async (req, res, next) => {
     const d = await aiView(all); const c = d.contact.find((x) => x.id === id);
     const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 6);
-    const ctx = await networkContext(d);
+    const ctx = await focusContext(d, shortlistPerson(d, id));
     const out = await claudeJson(SYS_BASE + ' Ayudás a retomar contacto con alguien con quien hace rato no se habla, sin que suene forzado. Mejor si el mensaje aporta algo (una intro, un dato, una ayuda con lo que busca) en lugar de solo "¿cómo andás?".',
       `${ctx}
 
@@ -1154,7 +1506,7 @@ ${c.birthday ? 'Cumpleaños: ' + c.birthday : ''}
 ${req.body.reason ? 'El usuario se anotó escribirle por esto (usalo como motivo principal): ' + String(req.body.reason).slice(0, 300) : ''}
 Hoy es ${localDate()}.
 
-Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700);
+Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700, { effort: 'low' });
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -1170,7 +1522,7 @@ async function buildDigest() {
   const pendingOutcome = d.intro.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 21);
   const inbox = d.inbox.length;
   let match = await getSetting('aiMatch');
-  if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch(); } catch (e) { console.error('match', e.message); } }
+  if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true }); } catch (e) { console.error('match', e.message); } }
   const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
   const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
   const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
@@ -1192,7 +1544,7 @@ async function buildDigest() {
   if (ANTHROPIC_API_KEY && shareable.length) {
     try {
       text = await claude(SYS_BASE + ' Escribís el resumen semanal del usuario: motivador sin exagerar, concreto.',
-        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400);
+        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400, { effort: 'low', route: 'resumen semanal', bg: true });
     } catch (e) { console.error('digest', e.message); }
   }
   const digest = { text: text.trim(), items, stats, at: new Date().toISOString() };
@@ -1202,9 +1554,9 @@ async function buildDigest() {
 app.post('/api/digest', async (req, res, next) => { try { res.json(await buildDigest()); } catch (e) { next(e); } });
 
 // ---------- push ----------
-async function vapid() {
-  let k = await getSetting('vapid');
-  if (!k) { k = webpush.generateVAPIDKeys(); await setSetting('vapid', k); }
+async function vapid() { // una sola clave para toda la instalación
+  let k = await runAs(0, () => getSetting('vapid'));
+  if (!k) { k = webpush.generateVAPIDKeys(); await runAs(0, () => setSetting('vapid', k)); }
   webpush.setVapidDetails('mailto:red@example.com', k.publicKey, k.privateKey);
   return k;
 }
@@ -1231,11 +1583,11 @@ app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: aw
 // ---------- calendario (ICS) ----------
 const parseIcs = lib.parseIcs;
 async function calendarPoll() {
-  const url = process.env.CALENDAR_ICS_URL || (await getSetting('icsUrl'));
+  const url = icsEnv() || (await getSetting('icsUrl'));
   if (!url) return { added: 0 };
   const r = await fetch(url); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
   const evs = parseIcs(await r.text());
-  calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
+  tstate().calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
   const d = await loadAll();
   const now = Date.now(); let added = 0; const newOnes = [];
@@ -1254,16 +1606,18 @@ async function calendarPoll() {
   if (added) await pushAll({ title: '¿Cómo te fue?', body: newOnes.length === 1 ? `Registrá en 10 segundos: ${newOnes[0]}` : `${added} encuentros para registrar`, url: '/#/bandeja' }).catch(() => {});
   return { added };
 }
-let calCache = { at: 0, events: [] }, calPolling = null;
-// un solo sondeo a la vez (el tick, Hoy y "sincronizar" pueden coincidir): si no, se duplican bandeja y avisos
-const calendarPollOnce = () => calPolling || (calPolling = calendarPoll().finally(() => { calPolling = null; }));
+// el calendario del servidor (CALENDAR_ICS_URL) es el del dueño; cada invitado carga el suyo en Resumen
+const icsEnv = () => (isAdmin() ? process.env.CALENDAR_ICS_URL || '' : '');
+// un solo sondeo a la vez por usuario (el tick, Hoy y "sincronizar" pueden coincidir): si no, se duplican bandeja y avisos
+const calendarPollOnce = () => { const t = tstate(); return t.calPolling || (t.calPolling = calendarPoll().finally(() => { t.calPolling = null; })); };
 async function calendarEvents(maxAgeMs = 30 * 60e3) {
-  if (Date.now() - calCache.at > maxAgeMs) { try { await calendarPollOnce(); } catch (e) { calCache.at = Date.now(); throw e; } }
-  return calCache.events;
+  const t = tstate();
+  if (Date.now() - t.calCache.at > maxAgeMs) { try { await calendarPollOnce(); } catch (e) { t.calCache.at = Date.now(); throw e; } }
+  return t.calCache.events;
 }
 // Reuniones de hoy con gente de tu red (para Hoy y para el brief)
 async function todayMeetings(date = localDate(), only = () => true) {
-  const url = process.env.CALENDAR_ICS_URL || (await getSetting('icsUrl')); if (!url) return [];
+  const url = icsEnv() || (await getSetting('icsUrl')); if (!url) return [];
   const evs = (await calendarEvents()).filter((e) => !e.allDay && localDate(e.start) === date && only(e));
   if (!evs.length) return [];
   const { contact } = await loadAll();
@@ -1325,16 +1679,22 @@ async function todayItems(date) {
   if ((!rev || daysSince(rev) >= 7) && d.contact.some((c) => fresh(c) && (c.seeks || (c.closeness || 2) >= 3))) out.push('Repaso de 5 minutos');
   return out;
 }
-let lastCal = 0;
+// las tareas periódicas corren una vez por cada red (la del dueño y la de cada invitado activo)
+async function tickAll() { try { for (const uid of await tenantIds()) await runAs(uid, tick); } catch (e) { console.error('tick', e.message); } }
 async function tick() {
   try {
-    if (Date.now() - lastCal > 30 * 60e3) { lastCal = Date.now(); await calendarPollOnce().catch((e) => console.error('cal', e.message)); }
+    const ts = tstate();
+    if (Date.now() - ts.lastCal > 30 * 60e3) { ts.lastCal = Date.now(); await calendarPollOnce().catch((e) => console.error('cal', e.message)); }
     await briefPush().catch((e) => console.error('brief push', e.message));
     await timedReminders().catch((e) => console.error('recordatorios', e.message));
     const now = lib.localClock();
     if ((await getSetting('trashPurged')) !== now.date) { await setSetting('trashPurged', now.date); await purgeTrash(); }
     // resumen: lunes 9-10 hs (hora local), una vez por semana
-    if (now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
+    // a un invitado que hace más de dos semanas que no entra no se le arma (ni se paga) el resumen
+    const me = uidNow() ? await userById(uidNow()) : null;
+    const idle = !!me && (!me.lastSeen || Date.now() - Date.parse(me.lastSeen) > 14 * 864e5);
+    if (isAdmin() && (await getSetting('usagePurged')) !== now.date) { await setSetting('usagePurged', now.date); await pool.query(`DELETE FROM items WHERE kind='usage' AND created_at < now() - interval '400 days'`); }
+    if (!idle && now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
       const dg = await buildDigest();
       await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
@@ -1349,7 +1709,7 @@ async function tick() {
     // backup semanal (y por mail si está configurado)
     if ((await getSetting('backupWeek')) !== weekKey(now.date)) {
       await setSetting('backupWeek', weekKey(now.date));
-      const bk = await snapshot('semanal'); mailBackup(bk.data).catch((e) => console.error('mail backup', e.message));
+      const bk = await snapshot('semanal'); if (isAdmin()) mailBackup(bk.data).catch((e) => console.error('mail backup', e.message));
     }
     // cumpleaños del día (si no está el aviso diario, que ya los incluye)
     if (!daily && now.hour >= 9 && (await getSetting('bdaySent')) !== now.date) {
@@ -1380,8 +1740,9 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
 
-migrate().then(() => {
+migrate().then(async () => {
+  for (const u of await allUsers()) await ensureSchema(u.id);
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
-  setInterval(tick, 10 * 60e3); setTimeout(tick, 20e3);
-  scheduleTagging();
+  setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
+  for (const uid of await tenantIds()) runAs(uid, scheduleTagging);
 }).catch((e) => { console.error('Error migrando DB', e); process.exit(1); });

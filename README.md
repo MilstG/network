@@ -103,11 +103,22 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Sin señal, abre con los últimos datos y guarda lo que cargues; lo sincroniza solo cuando vuelve la conexión. Los chats que compartas sin conexión quedan esperando para procesarse.
 - Tema claro u oscuro (automático o a elección en Resumen → Apariencia).
 
+**Invitados y red extendida**
+- **Invitar:** desde la ficha de un contacto (o desde Resumen → Administración) creás un link de invitación, de un solo uso y que vence en 7 días. Quien lo abre lee el aviso de qué vas a ver de su red, lo acepta y crea su cuenta con mail y contraseña.
+- **Cada invitado tiene su Red aparte:** sus contactos, notas, pendientes, backups y notificaciones son suyos. No ve tus contactos ni los de otros invitados.
+- **Queda como Cercano:** al aceptar, esa persona pasa a Cercano en tu red (si ya era Íntimo, sigue igual) y vos sos su primer contacto.
+- **Red extendida** (Red → *Red extendida*, o Resumen): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
+- **Buscar en redes extendidas:** escribís un rubro, rol, empresa o ciudad y busca en las redes de todos tus invitados. Sin escribir nada arranca con **Interesantes**: quién calza con un pedido abierto, con una idea o con lo que busca alguien cercano, quién cubre un rubro que no tenés y a quién conocen dos o más. Cada resultado dice por quién llegás y tiene **Pedir intro**. ¿Quién hace…? y la ficha de cada contacto también miran esas redes.
+- **Qué ves de su red:** de cada contacto, nombre, empresa, rubro, rol, qué ofrece, ciudad y cuán bien lo conoce. Nunca teléfonos, mails, notas, encuentros ni los contactos que marque como privados.
+- **Administración** (Resumen → Administración, solo vos): quién usa Red, cuántos contactos tiene, cuándo aceptó el aviso y cuánta IA usó; pausar el acceso, cambiar su tope de IA o borrar su cuenta; anular invitaciones; habilitar que los invitados vean las redes de los demás (apagado por defecto; al prenderlo se les avisa); tope de consultas a Claude por invitado y por mes (300 por defecto), y el gasto estimado del mes por función.
+- **Su cuenta:** cada invitado ve en Resumen → Tu cuenta qué se comparte de su red y puede borrar su cuenta. Sus datos completos solo los baja esa persona (Backups).
+
 ## IA (Claude)
 - **Etiquetado automático:** cada vez que guardás un contacto, Claude normaliza qué ofrece, qué busca, qué le interesa y su sector, con términos canónicos. Así "capital" y "fondos" coinciden, y también "busca local" con "tiene planta baja comercial". Con esas etiquetas trabaja también el matching local.
 - **Matchmaker semanal:** propone intros, ideas y huecos de la red. Se guarda en cache y se puede refrescar con "Pensar con IA".
 - **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
 - **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Resumen → Privacidad con Claude podés dejar de mandar tus notas.
+- **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Resumen → Administración. Para gastar menos: las preguntas sobre una persona o una búsqueda mandan un resumen corto de toda la red y la ficha completa solo de quienes tienen que ver; el contexto de la red va en cache, así las consultas seguidas lo pagan una vez; las tareas simples usan un modelo más barato; el matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
 ## Deploy en Railway
@@ -120,6 +131,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
    - `APP_PASSWORD` = tu contraseña
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
+   - Opcional: `CLAUDE_MODEL_FAST` (por defecto `claude-haiku-5-5`): el modelo para tareas simples (etiquetar contactos, armar una ficha dictada, ordenar un perfil). Para usar el principal en todo, poné el mismo que `CLAUDE_MODEL`.
    - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
    - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos).
@@ -129,6 +141,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 6. Abrilo en el celular, entrá y usá *Agregar a pantalla de inicio*. En iPhone, las notificaciones solo funcionan con la app instalada así. Después, en Resumen → Notificaciones, tocá **Activar**.
 
 Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé push: los datos se mantienen.
+
+**Invitados:** la red de cada invitado se guarda en un esquema propio de la misma base (`u1`, `u2`…), así que el usuario de Postgres tiene que poder crear esquemas (el de Railway puede). La tuya sigue donde estaba.
 
 **Importante:** dejá una sola réplica del servicio. El resumen semanal y la sincronización del calendario corren dentro del servidor.
 
