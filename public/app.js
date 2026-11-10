@@ -44,7 +44,7 @@ const IDB = (() => {
   return { get: (k) => tx('readonly', (st) => st.get(k)).catch(() => null), set: (k, v) => tx('readwrite', (st) => st.put(v, k)).catch(() => {}), del: (k) => tx('readwrite', (st) => st.delete(k)).catch(() => {}) };
 })();
 // solo el CRUD (y ajustes) se guarda en cola sin conexión; acciones como /api/intro/5/optin necesitan red
-const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|trip|gathering|settings|relations\/bulk)(\/-?\d+)?(\?.*)?$/;
+const QUEUEABLE = /^\/api\/(contact|relation|interaction|request|idea|intro|favor|inbox|task|trip|gathering|ext|settings|relations\/bulk)(\/-?\d+)?(\?.*)?$/;
 let tmpSeq = LS.get('red.tmpseq', -1);
 const nextTmp = () => { tmpSeq -= 1; LS.set('red.tmpseq', tmpSeq); return tmpSeq; };
 const queue = () => LS.get('red.queue', []);
@@ -115,7 +115,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
 // Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
-function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
+function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings', 'exts'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
 // Sincronización liviana: con lo guardado en el teléfono, se piden solo los cambios (y la lista de ids, para ver lo borrado).
 // Una vez por semana, o si algo no cierra, se baja todo.
 async function reload(full) {
@@ -134,7 +134,10 @@ async function reload(full) {
   S.sync = { at: syncAt, trash: trashKey, full: partial ? sy.full : Date.now() };
   invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now(), sync: S.sync });
 }
-async function save(kind, obj) { const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
+async function save(kind, obj) {
+  // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
+  if (kind === 'contact' && 'seeks' in obj) { const old = obj.id ? C(obj.id) : null; if (!old || (old.seeks || '') !== (obj.seeks || '')) obj = { ...obj, seeksAt: today() }; }
+  const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
 // ---------------- texto / matching ----------------
@@ -196,7 +199,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -250,7 +253,9 @@ function pairInfo(a, b, level = sugLevel()) {
   return { score: score + (K.samePlace(a, b) === 'city' ? 0.4 : 0), type, reason, ok: aiOk || m.ok };
 }
 
-let _sugs = null;
+let _sugs = null; let _ob = null;
+// los cruces de rubros que te dieron fruto suben; los que descartaste, bajan
+const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : '')));
 function computeSuggestions(level) {
   const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
   (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (+x.score || 6), ai: true }); });
@@ -259,7 +264,7 @@ function computeSuggestions(level) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
     const p = pairInfo(a, b, level); if (!p.ok || !p.reason) continue;
-    out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10 });
+    out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: (p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10) * outcomeBoost()(groupOf(a), groupOf(b)) });
   }
   return out.sort((p, q) => q.score - p.score).slice(0, 40);
 }
@@ -267,7 +272,10 @@ function suggestions() { return _sugs || (_sugs = computeSuggestions(sugLevel())
 
 let _bc = null;
 const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
-const warmPath = (targetId) => K.warmPath(S.data.contacts, adjacency(), targetId);
+// vínculos por pareja (para su fuerza y fecha); el camino más cálido pasa por los vínculos fuertes
+let _rm = null;
+const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(r.a, r.b), r])));
+const warmPath = (targetId) => { const d0 = today(); return K.warmPath(S.data.contacts, adjacency(), targetId, (a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0)); };
 
 function favorBalance(id) {
   const f = S.data.favors.filter((x) => x.contactId === +id);
@@ -338,6 +346,103 @@ function render() {
   if (p === 'contacto' && sub === 'brief') { history.replaceState(null, '', '#/contacto/' + id); render.last = location.hash; const c = C(+id); if (S.ai && c && !c.private) openBrief(c.id); }
   markJobButtons();
   if (p === 'resumen' && !S.admin && S.authed && !S.offline) loadAdmin().then(() => { if (route()[0] === 'resumen') render(); }).catch(() => {});
+}
+
+// ---------------- red extendida: gente que tus contactos conocen y vos no ----------------
+// Solo qué hace, qué es de quien la conoce y dónde está: nunca teléfonos ni mails de terceros.
+// status: 'ok' (cargado) · 'nuevo' (te lo contaron por el link, falta que lo confirmes) · 'pendiente' (le preguntaste a alguien y falta la respuesta)
+const EXT_REVIEW_DAYS = 365;
+const extOk = (e) => (!e.status || e.status === 'ok') && C(e.via);
+const extsOf = (id) => S.data.exts.filter((e) => extOk(e) && +e.via === +id);
+const extTitle = (e) => (e.name ? `${e.name} · ${e.role}` : e.role || 'Alguien');
+const extRel = (e) => (e.relation ? `${e.relation} de ${firstName(cname(e.via))}` : `lo conoce ${firstName(cname(e.via))}`);
+const extDot = '<span aria-hidden="true" style="width:28px;height:28px;flex:none;border-radius:50%;border:1.5px dashed var(--mut)"></span>';
+function extMatches(q) {
+  const qt = q instanceof Set ? q : tokens(q); if (!qt.size) return [];
+  return S.data.exts.filter(extOk).map((e) => ({ e, s: overlap(qt, tokens([e.role, e.rubro, e.name, e.city].join(' '))).length })).filter((x) => x.s)
+    .sort((a, b) => b.s - a.s || (C(b.e.via).closeness || 2) - (C(a.e.via).closeness || 2)).map((x) => x.e);
+}
+const extCard = (e) => `<div class="card row">${extDot}<div class="grow clickable small" data-act="extedit" data-id="${e.id}"><b>${esc(extTitle(e))}</b><div class="tiny muted">${esc([extRel(e), e.city].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="extintro" data-id="${e.id}">Pedir intro a ${esc(firstName(cname(e.via)))}</button></div>`;
+const extIntroMsg = (e) => { const v = C(e.via); return `Hola ${firstName(v.name)}! ¿Cómo andás? Te quería pedir un favor: ¿me presentarías a ${e.name || (e.relation ? 'tu ' + e.relation : 'la persona que me contaste')}${e.role ? ` (${e.role})` : ''}? Te cuento para qué cuando hablemos.`; };
+// A quién preguntarle "¿conocés a alguien que…?" cuando nadie de tu red lo hace: los más cercanos que más gente conocen,
+// primero los que son de algo afín.
+function askers(r) {
+  const af = (r?.afines || []).map((x) => C(x.id)).filter(Boolean);
+  const hubs = S.data.contacts.filter((c) => (c.closeness || 2) >= 3).sort((a, b) => (adjacency().get(b.id)?.size || 0) + (b.closeness || 2) * 2 - (adjacency().get(a.id)?.size || 0) - (a.closeness || 2) * 2);
+  return [...new Map([...af, ...hubs].map((c) => [c.id, c])).values()].slice(0, 3);
+}
+function sheetExt(o = {}) {
+  const v = o.via && C(o.via) ? +o.via : null; const isNew = !o.id || o.status !== 'ok';
+  openSheet(`<h2>${isNew ? 'Alguien que conoce' + (v ? ` ${esc(firstName(cname(v)))}` : '') : esc(extTitle(o))}</h2><div class="small muted" style="margin:-4px 0 10px">${o.viaName && !v ? `Te lo contó <b>${esc(o.viaName)}</b>, que no está en tu red: elegí a quién se lo anotás. ` : ''}Solo qué hace y qué es de quien lo conoce. Sin teléfonos ni mails.</div>
+  <form id="fext" data-id="${o.id || ''}">
+  <label for="x-via-q">Quién lo conoce</label>${cpick('x-via', { value: v, create: true, label: 'Quién lo conoce' })}
+  <label for="x-role">A qué se dedica</label><input id="x-role" required value="${esc(o.role || '')}" placeholder="Ej: escribana, tiene una bodega">
+  <div class="grid2"><div><label for="x-rel">Qué es de esa persona</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="cuñado, ex socio…"></div><div><label for="x-name">Nombre (opcional)</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
+  <div class="grid2"><div><label for="x-rub">Rubro (opcional)</label><input id="x-rub" value="${esc(o.rubro || '')}"></div><div><label for="x-city">Dónde está (opcional)</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div>
+  ${o.id && o.status === 'ok' ? `<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-act="extpromote" data-id="${o.id}">Ya lo conocí: pasarlo a contacto</button><button type="button" class="btn sm" data-act="extintro" data-id="${o.id}">Pedir intro</button><button type="button" class="btn sm" data-act="extdel" data-id="${o.id}" style="color:var(--red)">Borrar</button></div>` : ''}</form>`);
+}
+async function extSaveForm(f) {
+  const via = cpVal('x-via')[0]; const v = (x) => document.getElementById(x).value.trim();
+  if (!via) { toast('Elegí quién lo conoce'); return; } if (!v('x-role')) { toast('Contame a qué se dedica'); return; }
+  const id = +f.dataset.id || null; const old = id ? S.data.exts.find((e) => e.id === id) || {} : {};
+  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: v('x-rub'), city: v('x-city'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
+  S.data.exts = S.data.exts.filter((e) => e.id !== r.id).concat(r); if (old.status && old.status !== 'ok') checkinDone();
+  closeSheet(); render(); toast(`Anotado: ${firstName(cname(via))} conoce a ${extTitle(r)}`);
+}
+async function extPromote(e) {
+  const nm = e.name || e.role.charAt(0).toUpperCase() + e.role.slice(1);
+  const c = await save('contact', { name: nm, rubros: e.rubro ? [{ name: e.rubro, role: e.role }] : [], canHelp: e.role, city: e.city || '', closeness: 2, introducedBy: +e.via, metAt: today() });
+  S.data.contacts.push(c); await ensureRelation(c.id, +e.via, 'presentado'); await del('ext', e.id); S.data.exts = S.data.exts.filter((x) => x.id !== e.id);
+  closeSheet(); go('contacto/' + c.id); toast(`${nm} ya es contacto: te lo presentó ${firstName(cname(e.via))}`);
+}
+
+// ---------------- tu minuto de la semana: 3 preguntas de un toque para que los datos sigan al día ----------------
+const weekKey = () => { const d = new Date(today() + 'T12:00:00'); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return 'red.checkin.' + d.toISOString().slice(0, 10); };
+const CHECKIN_MAX = 3;
+const checkinCount = () => +LS.get(weekKey(), 0) || 0;
+function checkinDone() { LS.set(weekKey(), checkinCount() + 1); }
+function checkinQuestions() {
+  const out = []; const d0 = today();
+  S.data.exts.filter((e) => e.status === 'nuevo').forEach((e) => out.push({ k: 'xn' + e.id, kind: 'extnew', e }));
+  S.data.exts.filter((e) => e.status === 'pendiente' && C(e.via) && daysSince(e.date || d0) >= 2).forEach((e) => out.push({ k: 'xp' + e.id, kind: 'extask', e }));
+  K.staleSeeks(S.data.contacts.map((c) => ({ ...c, seeksAt: c.seeksAt || c.reviewedAt })), d0).slice(0, 3).forEach((c) => out.push({ k: 'sk' + c.id, kind: 'seeks', c }));
+  graphAsks().slice(0, 3).forEach((p) => out.push({ k: 'kn' + pairKey(p.a, p.b), kind: 'know', p }));
+  S.data.exts.filter((e) => extOk(e) && daysSince(e.reviewedAt || e.date || d0) >= EXT_REVIEW_DAYS).slice(0, 2).forEach((e) => out.push({ k: 'xr' + e.id, kind: 'extrev', e }));
+  // intercaladas: no tres preguntas iguales seguidas
+  const by = new Map(); out.forEach((q) => { if (!by.has(q.kind)) by.set(q.kind, []); by.get(q.kind).push(q); });
+  const mixed = []; while ([...by.values()].some((l) => l.length)) by.forEach((l) => { if (l.length) mixed.push(l.shift()); });
+  const hide = hoyHidden(); return mixed.filter((q) => !hide.has(q.k));
+}
+function checkinCard() {
+  const qs = checkinQuestions(); const n = checkinCount(); const urgent = qs.filter((q) => q.kind === 'extnew');
+  if (!qs.length || (n >= CHECKIN_MAX && !urgent.length)) return '';
+  const q = n >= CHECKIN_MAX ? urgent[0] : qs[0]; const b = (act, label, extra = '', primary = false) => `<button class="btn sm${primary ? ' primary' : ''}" data-act="${act}" ${extra}>${label}</button>`;
+  let body = '', acts = '';
+  if (q.kind === 'extnew') { const e = q.e; body = `<b>${esc(e.via && C(e.via) ? cname(e.via) : e.viaName || 'Alguien')} te contó que conoce a ${esc(extTitle(e))}</b>${e.relation ? `<br><span class="muted">${esc(e.relation)}${e.city ? ' · ' + esc(e.city) : ''}</span>` : ''}`; acts = b('extaccept', 'Guardar', `data-id="${e.id}"`, true) + b('extdel', 'Descartar', `data-id="${e.id}" data-ck="1"`); }
+  if (q.kind === 'extask') { const e = q.e; body = `<b>¿Qué te respondió ${esc(firstName(cname(e.via)))} sobre «${esc(e.role)}»?</b>`; acts = b('extaccept', 'Conoce a alguien', `data-id="${e.id}"`, true) + b('extdel', 'No conoce', `data-id="${e.id}" data-ck="1"`) + b('extlater', 'Todavía no', `data-id="${e.id}"`); }
+  if (q.kind === 'seeks') { const c = q.c; body = `<b>¿${esc(firstName(c.name))} sigue buscando «${esc(c.seeks)}»?</b><br><span class="muted">Lo usan las sugerencias de intros.</span>`; acts = b('ckseek', 'Sigue', `data-id="${c.id}" data-v="si"`, true) + b('ckseek', 'Ya no', `data-id="${c.id}" data-v="no"`) + b('profile', 'Cambió', `data-id="${c.id}"`); }
+  if (q.kind === 'know') { const p = q.p; body = `<b>¿${esc(cname(p.a))} y ${esc(cname(p.b))} se conocen?</b><br><span class="muted">${esc(p.why.join(' · '))}</span>`; const ab = `data-a="${p.a}" data-b="${p.b}"`; acts = b('gknow', 'Mucho', `${ab} data-v="1" data-s="3"`, true) + b('gknow', 'Un poco', `${ab} data-v="1" data-s="1"`) + b('gknow', 'No', `${ab} data-v="0"`) + b('gknow', 'No sé', `${ab} data-v="skip"`); }
+  if (q.kind === 'extrev') { const e = q.e; body = `<b>¿${esc(firstName(cname(e.via)))} sigue conociendo a ${esc(extTitle(e))}?</b><br><span class="muted">Lo anotaste hace más de un año.</span>`; acts = b('extkeep', 'Sí', `data-id="${e.id}"`, true) + b('extdel', 'Borrar', `data-id="${e.id}" data-ck="1"`); }
+  return `<div class="card col" style="gap:8px;border-color:var(--teal)"><div class="row" style="justify-content:space-between"><span class="tiny" style="color:var(--teal)">Tu minuto de la semana${n < CHECKIN_MAX ? ` · ${n + 1} de ${Math.min(CHECKIN_MAX, n + qs.length)}` : ''}</span><button class="icon-btn" style="width:32px;height:32px" data-act="ckskip" data-k="${esc(q.k)}" aria-label="Saltear esta pregunta">${I.x}</button></div><div class="small" style="line-height:1.45">${body}</div><div class="row" style="flex-wrap:wrap;gap:8px">${acts}</div></div>`;
+}
+
+// ---------------- grupo de WhatsApp → quiénes se conocen ----------------
+function waResult() {
+  const W = S.wa; if (!W) return '';
+  const ok = W.list.filter((x) => x.id); const miss = W.list.filter((x) => !x.id); const on = ok.filter((x) => x.on);
+  const pairs = (on.length * (on.length - 1)) / 2;
+  return `<div class="section">${W.list.length} en el grupo · ${ok.length} de tu red</div>
+  ${ok.length ? `<div class="list-check">${ok.map((x) => `<label class="check"><input type="checkbox" class="wa-on" data-id="${x.id}" ${x.on ? 'checked' : ''}><span class="grow">${esc(cname(x.id))}${norm(cname(x.id)) !== norm(x.name) ? `<span class="tiny muted"> · en el chat: ${esc(x.name)}</span>` : ''}</span></label>`).join('')}</div>` : '<div class="small muted">Nadie del grupo está en tu red con el mismo nombre o teléfono.</div>'}
+  ${miss.length ? `<div class="tiny muted" style="margin-top:8px;line-height:1.5">No están en tu red: ${esc(miss.slice(0, 20).map((x) => x.name).join(', '))}${miss.length > 20 ? ` y ${miss.length - 20} más` : ''}</div>` : ''}
+  ${on.length >= 2 ? `<button class="btn primary full" style="margin-top:12px" data-act="wasave">Anotar que se conocen (${pairs} vínculo${pairs === 1 ? '' : 's'})</button>` : ''}`;
+}
+function waParse(text) {
+  const names = K.chatParticipants(text);
+  if (!names.length) { toast('No encontré mensajes: exportá el chat "sin archivos" y subí el .txt'); return; }
+  if (names.length > 80) toast('Es un grupo muy grande: revisá bien a quiénes tildás');
+  S.wa = { list: K.matchNames(names, S.data.contacts).map((x) => ({ ...x, on: !!x.id })) };
+  const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult();
 }
 
 // ---------------- RED ----------------
@@ -474,6 +579,7 @@ function vRed() {
 function mapLegend() {
   const mode = mapMode(), by = colorBy(), cs = S.data.contacts;
   if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return `<div class="legend"><span><span style="width:16px;border-top:2.5px solid var(--frost)"></span>se enfrían</span><span><span style="width:16px;border-top:2.5px solid var(--amber)"></span>relación cálida</span><span><span style="width:16px;border-top:4px solid var(--map-edge)"></span>grosor = vínculos entre grupos</span><span>tocá un grupo para abrirlo</span></div>`;
+  if (mode === 'grafo' && by === 'rubro') return `<div class="legend"><span><span class="dot" style="background:var(--mut);width:12px;height:12px;border-radius:6px"></span>más grande = une más grupos</span><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>cálida</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>se enfría</span><span><span style="width:16px;height:10px;border-radius:5px;background:var(--line2)"></span>contorno = círculo que se conoce entre sí</span><span><span style="width:16px;border-top:2px dashed var(--amber)"></span>tu camino</span></div>`;
   if (by === 'temp') { const n = (k) => cs.filter((c) => tempClass(c) === k).length; return `<div class="legend"><span><span class="dot" style="background:var(--amber);box-shadow:0 0 6px 2px rgba(242,165,65,.45)"></span>Cálida ${n('warm')}</span><span><span class="dot" style="background:var(--t-ok)"></span>Bien ${n('ok')}</span><span><span class="dot" style="background:var(--t-look)"></span>Mirar ${n('look')}</span><span><span class="dot" style="border:1.5px dashed var(--frost);width:10px;height:10px;border-radius:5px"></span>Fría ${n('cold')}</span><span><span class="dot" style="background:var(--map-edge)"></span>Sin registro ${n('none')}</span></div>`; }
   if (by === 'pais') { const ps = placeStats('country'); const none = cs.filter((c) => !c.country).length; return `<div class="legend">${ps.slice(0, 8).map(([n, k], i) => `<span><span class="dot" style="background:${PALETTE[i % PALETTE.length]}"></span>${esc(n)} ${k}</span>`).join('')}${none ? `<span><span class="dot" style="background:#6B7383"></span>Sin país ${none}</span>` : ''}</div>`; }
   if (by === 'cercania') return `<div class="legend">${CLOSE.map((l, i) => `<span><span class="dot" style="background:${CLOSE_RAMP[i]}"></span>${l}</span>`).join('')}</div>`;
@@ -500,7 +606,8 @@ function focusCard() {
 function timeLabel() { const cut = timeCut(); const n = visibleContacts().length; if (!cut) return `Hoy · ${n}`; const [y, m] = cut.split('-'); return `${MES[+m - 1]} ${y} · ${n} contactos`; }
 function mapInner() {
   const mode = mapMode();
-  if (mode === 'grafo') return `<div id="gwrap"><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo interactivo de tu red, agrupado por rubro"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Arrastrá, hacé zoom con dos dedos y tocá un nodo.</div><div id="gcard"></div></div>`;
+  if (mode === 'grafo') { const names = [...new Set(lensContacts(visibleContacts()).map((c) => c.name))].sort((a, b) => a.localeCompare(b));
+    return `<div id="gwrap"><div class="row" style="gap:8px;margin:0 44px 6px 0"><input id="gsearch" list="gnames" placeholder="Buscar a alguien en el grafo" autocomplete="off" aria-label="Buscar a alguien en el grafo" style="flex:1;min-width:0"><button class="btn sm" data-act="greset" title="Volver a ordenar el dibujo">Reordenar</button></div><datalist id="gnames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><svg id="gsvg" viewBox="0 0 360 400" width="100%" role="img" aria-label="Grafo de tu red: cerca quiere decir que se conocen; los contornos son tus círculos"><g id="gview"></g></svg><div class="tiny muted" style="text-align:center">Cerca = se conocen. Tocá a alguien para ver tu camino, o el nombre de un círculo para ver quién te abre la puerta.</div><div id="gcard"></div><div id="gask"></div></div>`; }
   if (mode === 'grupos' && (S.lens || 'todo') === 'todo' && !S.ideaFocus) return groupsSvg();
   return ringSvg();
 }
@@ -760,90 +867,217 @@ function vMundo(id) {
   b += `<div class="card col" style="gap:12px"><div class="row">${av(c, 'lg')}<div class="grow"><div class="b" style="font-size:18px">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(' · ') || 'Sin rubro')}</div><div class="tiny" style="color:${tl === 'cold' ? 'var(--frost)' : tl === 'warm' ? 'var(--amber)' : 'var(--mut)'}">${TEMP[tl]}${lc ? ' · hablaron hace ' + daysSince(lc) + ' días' : ''}</div></div></div>
     <div class="statrow" style="grid-template-columns:repeat(3,1fr);margin:0"><div class="card stat" style="background:var(--bg)"><div class="big">${nb.length}</div><div class="tiny muted">conoce de tu red</div></div><div class="card stat" style="background:var(--bg)"><div class="big">${twoTotal}</div><div class="tiny muted">a un salto</div></div><div class="card stat" style="background:var(--bg)"><div class="big" style="color:var(--amber)">${groupsJoined.size}</div><div class="tiny muted">grupos que une</div></div></div>
     ${sug ? `<div class="card row" style="background:var(--bg);margin:0"><span class="dot" style="background:var(--amber)"></span><span class="grow small" style="color:var(--tx2);line-height:1.4"><b style="color:var(--tx)">${esc(cname(sug.a === c.id ? sug.b : sug.a))}</b>: ${esc(sug.reason)}</span><button class="btn sm amber" data-act="intro" data-a="${sug.a}" data-b="${sug.b}" data-t="${sug.type}" data-why="${esc(sug.reason)}">Presentar</button></div>` : ''}
+    ${extsOf(c.id).length ? `<div><div class="tiny muted" style="margin-bottom:6px">Conoce afuera de tu red</div><div class="tags">${extsOf(c.id).map((e) => `<span class="person clickable" data-act="extedit" data-id="${e.id}" style="border-style:dashed">${esc(extTitle(e))}${e.relation ? ` <span class="muted">· ${esc(e.relation)}</span>` : ''}</span>`).join('')}</div></div>` : ''}
     <div class="grid2"><button class="btn" data-go="contacto/${c.id}">Ver ficha</button><button class="btn primary" data-act="reconnect" data-id="${c.id}">Escribirle</button></div></div>`;
   return shell(b, 'form');
 }
 
-// --- grafo interactivo (fuerzas + grupos + arrastre + zoom) ---
-const G = { nodes: [], edges: [], k: 1, tx: 0, ty: 0, sel: null };
+// --- grafo: tus círculos reales (quién conoce a quién), dibujo estable, camino desde vos ---
+// Los rubros solo dan el color; la posición la decide con quién se conoce cada uno. VOS no entra al dibujo
+// (conocés a todos: tiraría a todos al centro). Las posiciones se guardan en el dispositivo para que el mapa no cambie.
+// Con más de GBIG personas, cada círculo arranca cerrado como una burbuja; se abre al tocarlo.
+const G = { nodes: [], edges: [], k: 1, tx: 0, ty: 0, sel: null, comm: null, open: new Set(), comms: new Map(), cof: new Map(), big: false, asks: null, skip: new Set() };
+const GBIG = 80, GPOS = 'red.gpos';
+function gSaved() { if (!G.saved) { G.saved = new Map(); try { Object.entries(JSON.parse(localStorage.getItem(GPOS) || '{}')).forEach(([k, v]) => G.saved.set(k, v)); } catch { /* sin almacenamiento */ } } return G.saved; }
+function gSave() { const s = gSaved(); G.nodes.forEach((n) => s.set(String(n.id), [n.x, n.y])); try { localStorage.setItem(GPOS, JSON.stringify(Object.fromEntries(s))); } catch { /* lleno o bloqueado */ } }
+function commName(mem, used) {
+  const ids = new Set(mem.map((c) => c.id)); const adj = adjacency();
+  const hub = mem.slice().sort((a, b) => [...(adj.get(b.id) || [])].filter((x) => ids.has(x)).length - [...(adj.get(a.id) || [])].filter((x) => ids.has(x)).length || (b.closeness || 2) - (a.closeness || 2))[0];
+  const cnt = new Map(); mem.forEach((c) => { const k = groupOf(c); if (k && k !== 'Sin rubro' && k !== 'Otros') cnt.set(k, (cnt.get(k) || 0) + 1); });
+  const top = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0];
+  let name = top && mem.length >= 3 && top[1] / mem.length >= 0.6 ? top[0] : `Círculo de ${firstName(hub.name)}`;
+  if (used.has(name)) name = `Círculo de ${hub.name}`; if (used.has(name)) name += ` (${mem.length})`; used.add(name); return name;
+}
+function graphComms(cs) {
+  const m = K.communities(cs.map((c) => c.id), visibleRelations(cs).map((r) => [r.a, r.b]));
+  const by = new Map(); cs.forEach((c) => { const g = m.get(c.id); const k = g < 0 ? 'z' : g; if (!by.has(k)) by.set(k, []); by.get(k).push(c); });
+  const comms = new Map(), used = new Set();
+  [...by.entries()].sort((a, b) => (a[0] === 'z') - (b[0] === 'z') || a[0] - b[0]).forEach(([g, mem]) => {
+    const key = g === 'z' ? 'sueltos' : 'c' + Math.min(...mem.map((c) => c.id));
+    comms.set(key, { key, members: mem, name: g === 'z' ? 'Sin vínculos cargados' : commName(mem, used) });
+  });
+  return comms;
+}
+// ¿Este círculo se ve como burbuja? (solo en redes grandes, y nunca si adentro está lo que estás mirando)
+function gCollapsed(cm) {
+  if (!G.big || G.open.has(cm.key) || cm.members.length <= 2) return false;
+  const F = ideaFocus(); return !cm.members.some((c) => c.id === G.sel || F?.ids.has(c.id));
+}
 function initGraph() {
-  const cs = lensContacts(visibleContacts()); const { pos } = ringPositions(cs);
-  const prev = new Map(G.nodes.map((n) => [n.id, n]));
-  // centro de cada grupo, para que el mismo rubro quede junto
-  const keys = [...new Set(cs.map((c) => groupOf(c) || 'Sin rubro'))]; G.centers = new Map(keys.map((k, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / keys.length; return [k, [180 + 150 * Math.cos(a), 200 + 165 * Math.sin(a)]]; }));
-  G.nodes = [{ id: 0, x: 180, y: 200, vx: 0, vy: 0, fixed: true }, ...cs.map((c) => { const p = prev.get(c.id); const [x, y] = pos.get(c.id); return { id: c.id, c, g: groupOf(c) || 'Sin rubro', x: p ? p.x : (x - 200) * 0.9 + 180, y: p ? p.y : (y - 200) * 0.9 + 200, vx: 0, vy: 0 }; })];
-  const idx = new Map(G.nodes.map((n, i) => [n.id, i]));
-  G.edges = visibleRelations(cs).map((r) => ({ s: idx.get(r.a), t: idx.get(r.b), w: 1 }));
-  cs.filter((c) => (c.closeness || 0) >= 3).forEach((c) => G.edges.push({ s: 0, t: idx.get(c.id), w: 0.25, me: true }));
-  if (!prev.size || prev.size !== G.nodes.length) { simulate(300); fitGraph(); } else simulate(60);
-  drawGraph(); bindGraph();
+  const cs = lensContacts(visibleContacts()); const saved = gSaved();
+  G.comms = graphComms(cs); G.cof = new Map(); G.comms.forEach((cm) => cm.members.forEach((c) => G.cof.set(c.id, cm.key)));
+  G.big = cs.length > GBIG; if (G.sel && !G.cof.has(G.sel)) G.sel = null; if (G.comm && !G.comms.has(G.comm)) G.comm = null;
+  // centro de cada círculo: alrededor del medio, con lugar según su tamaño
+  const L = [...G.comms.values()]; const ring = L.length > 1 ? K.bubbleRing(L.map((cm) => 10 + 9 * Math.sqrt(cm.members.length)), 180, 200, Math.min(150, 30 + 22 * L.length), 10) : [{ x: 180, y: 200 }];
+  const center = new Map(L.map((cm, i) => [cm.key, [ring[i].x, ring[i].y]]));
+  const prev = new Map(G.nodes.map((n) => [String(n.id), n])); const N = []; const at = new Map(); let fresh = 0;
+  const jit = (id, k) => (((id * 9301 + 49297 * k) % 233280) / 233280 - 0.5) * 30;
+  L.forEach((cm) => {
+    // un círculo que se abre se despliega donde estaba su burbuja
+    const mp = prev.get('m:' + cm.key) || (saved.get('m:' + cm.key) && { x: saved.get('m:' + cm.key)[0], y: saved.get('m:' + cm.key)[1] });
+    const [cx, cy] = !gCollapsed(cm) && mp ? [mp.x, mp.y] : center.get(cm.key);
+    if (gCollapsed(cm)) { const id = 'm:' + cm.key; const p = prev.get(id) || (saved.get(id) && { x: saved.get(id)[0], y: saved.get(id)[1] }); if (!p) fresh++; N.push({ id, meta: true, key: cm.key, n: cm.members.length, r: bubbleR(cm.members.length) + 4, cx, cy, x: p ? p.x : cx, y: p ? p.y : cy }); cm.members.forEach((c) => at.set(c.id, N.length - 1)); return; }
+    cm.members.forEach((c) => {
+      const p = prev.get(String(c.id)) || (saved.get(String(c.id)) && { x: saved.get(String(c.id))[0], y: saved.get(String(c.id))[1] });
+      let x = p?.x, y = p?.y;
+      if (!p) { fresh++; const nb = [...(adjacency().get(c.id) || [])].map((v) => saved.get(String(v))).filter(Boolean); x = (nb.length ? nb.reduce((s, q) => s + q[0], 0) / nb.length : cx) + jit(c.id, 1); y = (nb.length ? nb.reduce((s, q) => s + q[1], 0) / nb.length : cy) + jit(c.id, 2); }
+      N.push({ id: c.id, c, key: cm.key, r: nodeR(c), cx, cy, x, y }); at.set(c.id, N.length - 1);
+    });
+  });
+  const ew = new Map(); visibleRelations(cs).forEach((r) => { const s = at.get(r.a), t = at.get(r.b); if (s == null || t == null || s === t) return; const k = s < t ? s + '-' + t : t + '-' + s; ew.set(k, (ew.get(k) || 0) + 1); });
+  G.edges = [...ew.entries()].map(([k, n]) => { const [s, t] = k.split('-').map(Number); return { s, t, n, w: N[s].meta || N[t].meta ? Math.min(1.2, 0.3 + 0.15 * n) : 1 }; });
+  G.nodes = N; G.at = at;
+  // con todo ya ubicado, apenas se acomoda; si hay gente nueva, se reacomoda más (pero los de siempre quedan cerca de donde estaban)
+  let sig = 5381; G.edges.map((e) => N[e.s].id + '-' + N[e.t].id).sort().join(',').split('').forEach((ch) => (sig = (sig * 33) ^ ch.charCodeAt(0)) | 0); sig = String(sig >>> 0); const same = saved.get('_sig') === sig; saved.set('_sig', sig);
+  const opt = { gap: 9 }; if (!fresh) { if (!same) K.forceStep(N, G.edges, 30, { ...opt, alpha0: 0.12 }); } else K.forceStep(N, G.edges, fresh === N.length ? 320 : 160, { ...opt, alpha0: fresh === N.length ? 1 : 0.45 });
+  gSave(); if (!prev.size || fresh) fitGraph();
+  drawGraph(); bindGraph(); showGraphCard();
+  const inp = document.getElementById('gsearch'); if (inp && !inp._b) { inp._b = true; const go2 = () => graphFind(inp.value); inp.addEventListener('change', go2); inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go2(); } }); }
 }
-// Encuadre inicial: que entre toda la red, sin agrandar las redes chicas
+// Buscar: centra y selecciona (si está dentro de una burbuja, la abre)
+function graphFind(q) {
+  q = norm(q).trim(); if (!q) return; const cs = lensContacts(visibleContacts());
+  const c = cs.find((x) => norm(x.name) === q) || cs.find((x) => norm(x.name).startsWith(q)) || cs.find((x) => norm(x.name).includes(q));
+  if (!c) { toast('No está en el grafo'); return; }
+  G.sel = c.id; G.comm = null; const key = G.cof.get(c.id); if (key) G.open.add(key);
+  if (!G.at?.has(c.id) || G.nodes[G.at.get(c.id)].meta) initGraph();
+  const n = G.nodes[G.at.get(c.id)]; if (!n) return; G.k = Math.max(G.k, 1.25); G.tx = 180 - G.k * n.x; G.ty = 200 - G.k * n.y;
+  drawGraph(); showGraphCard(); const inp = document.getElementById('gsearch'); if (inp) { inp.value = ''; inp.blur(); }
+}
+// Encuadre: que entre toda la red, sin agrandar las redes chicas
 function fitGraph() {
-  const N = G.nodes; if (N.length < 2) return;
-  const xs = N.map((n) => n.x), ys = N.map((n) => n.y); const x0 = Math.min(...xs) - 24, x1 = Math.max(...xs) + 24, y0 = Math.min(...ys) - 24, y1 = Math.max(...ys) + 28;
-  const k = Math.max(0.3, Math.min(1, 360 / (x1 - x0), 400 / (y1 - y0)));
-  G.k = k; G.tx = 180 - k * (x0 + x1) / 2; G.ty = 200 - k * (y0 + y1) / 2;
+  const N = G.nodes; if (!N.length) return;
+  const x0 = Math.min(...N.map((n) => n.x - n.r)) - 20, x1 = Math.max(...N.map((n) => n.x + n.r)) + 20, y0 = Math.min(...N.map((n) => n.y - n.r)) - 26, y1 = Math.max(...N.map((n) => n.y + n.r)) + 24;
+  const k = Math.max(0.3, Math.min(1.15, 360 / (x1 - x0), 400 / (y1 - y0)));
+  G.k = k; G.tx = 180 - (k * (x0 + x1)) / 2; G.ty = 200 - (k * (y0 + y1)) / 2;
 }
-function simulate(steps) {
-  const N = G.nodes; G.rep = 700 * Math.min(1, Math.sqrt(60 / Math.max(N.length, 1)));
-  for (let it = 0; it < steps; it++) {
-    const alpha = 1 - it / steps;
-    for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
-      const a = N[i], b = N[j]; let dx = a.x - b.x, dy = a.y - b.y; let d2 = dx * dx + dy * dy || 0.01; if (d2 > 40000) continue;
-      if (d2 < 1) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d2 = 1; }
-      const f = G.rep / d2; const d = Math.sqrt(d2); dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
-    }
-    G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const dx = b.x - a.x, dy = b.y - a.y; const d = Math.sqrt(dx * dx + dy * dy) || 1; const L = e.me ? 110 : 55; const f = (d - L) * 0.04 * e.w; a.vx += dx / d * f; a.vy += dy / d * f; b.vx -= dx / d * f; b.vy -= dy / d * f; });
-    N.forEach((n) => { if (n.fixed || n.drag) { n.vx = n.vy = 0; return; } const gc = G.centers?.get(n.g); if (gc) { n.vx += (gc[0] - n.x) * 0.03; n.vy += (gc[1] - n.y) * 0.03; } n.vx += (180 - n.x) * 0.004; n.vy += (200 - n.y) * 0.004; n.x += Math.max(-12, Math.min(12, n.vx * alpha)); n.y += Math.max(-12, Math.min(12, n.vy * alpha)); n.vx *= 0.6; n.vy *= 0.6; });
-  }
-}
+// Camino más cálido desde vos hasta la persona elegida
+const gPath = () => (G.sel && C(G.sel) ? warmPath(G.sel) : null);
 function drawGraph() {
   const v = document.getElementById('gview'); if (!v) return;
-  const N = G.nodes; const sel = G.sel; const nb = sel ? adjacency().get(sel) || new Set() : null;
-  const F = ideaFocus();
-  const on = (id) => (F ? F.ids.has(id) : (!sel || id === sel || id === 0 || nb.has(id)));
-  let s = `${DEFS}<g transform="translate(${G.tx} ${G.ty}) scale(${G.k})">`;
-  // contorno suave de cada grupo
-  // contorno suave de cada grupo; sus nombres no se pisan entre sí y las etiquetas de personas los esquivan
-  const blobBoxes = [];
-  if (!F && !sel && N.length <= 61) { const by = new Map(); N.slice(1).forEach((n) => { if (!by.has(n.g)) by.set(n.g, []); by.get(n.g).push(n); }); by.forEach((ns, g) => { if (ns.length < 2 || g === 'Sin rubro') return; const mx = ns.reduce((a, n) => a + n.x, 0) / ns.length, my = ns.reduce((a, n) => a + n.y, 0) / ns.length; const ds = ns.map((n) => Math.hypot(n.x - mx, n.y - my)).sort((a, b) => a - b); const r = ds[Math.floor((ds.length - 1) * 0.6)] + 12; const col = groupColor(g); s += `<circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" fill-opacity=".06" stroke="${col}" stroke-opacity=".22"/>`; const w = g.length * 4.8 + 4, box = { x: mx - w / 2, y: my - r - 13, w, h: 11 }; if (blobBoxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) return; blobBoxes.push(box); s += `<text x="${mx.toFixed(1)}" y="${(my - r - 4).toFixed(1)}" font-size="8.5" font-weight="600" text-anchor="middle" fill="${labelCol(col)}" opacity=".9">${esc(g)}</text>`; }); }
-  G.edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const lit = !F && sel && (a.id === sel || b.id === sel); const dim = F ? !(on(a.id) && on(b.id)) : sel && !lit; const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.12, qy = my - (b.x - a.x) * 0.12; s += `<path d="M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}" fill="none" stroke="${lit ? TC['map-edge-lit'] : e.me ? TC['map-edge-me'] : TC['map-edge']}" stroke-width="${lit ? 1.6 : 1}" opacity="${dim ? 0.08 : e.me ? 0.5 : 0.6}"/>`; });
-  if (F) { const at = new Map(N.map((n) => [n.id, [n.x, n.y]])); s += focusLines((id) => at.get(id), F); }
-  if (colorBy() !== 'cercania') N.slice(1).forEach((n) => { if (tempClass(n.c) === 'warm' && on(n.id)) s += glowSvg(n.x.toFixed(1), n.y.toFixed(1), nodeR(n.c)); });
-  s += `<circle cx="${N[0].x}" cy="${N[0].y}" r="16" fill="${TC.tx}"/><text x="${N[0].x}" y="${N[0].y + 4}" font-size="9" font-weight="600" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
-  const pos = new Map(N.slice(1).map((n) => [n.id, [+n.x.toFixed(1), +n.y.toFixed(1)]]));
-  const labels = G.k >= 1.4 ? null : labelsFor(N.slice(1).map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : sel ? on(c.id) : false), null, blobBoxes);
-  N.slice(1).forEach((n) => { const [x, y] = pos.get(n.id); s += nodeSvg(n.c, x, y, on(n.id) && (F || inFilter(n.c)) ? 1 : 0.12, { label: labels ? labels.get(n.id) : { x, y: +(y + nodeR(n.c) + 10).toFixed(1), anchor: 'middle' }, tag: F?.tags.get(n.id), noPop: true }); });
-  v.innerHTML = s + '</g>';
+  const N = G.nodes; const sel = G.sel; const F = ideaFocus(); const P = !F && gPath();
+  const pathSet = new Set(P ? P.path : []); const nb = sel ? adjacency().get(sel) || new Set() : new Set();
+  const onId = (id) => (F ? F.ids.has(id) : sel ? id === sel || nb.has(id) || pathSet.has(id) : G.comm ? G.cof.get(id) === G.comm : true);
+  const onN = (n) => (n.meta ? (F || sel ? false : !G.comm || G.comm === n.key) : onId(n.id));
+  const vos = [(26 - G.tx) / G.k, (26 - G.ty) / G.k]; // VOS vive fijo en la esquina; en coordenadas del dibujo está acá
+  const posOf = (id) => (id === 0 ? vos : G.at.has(id) ? [N[G.at.get(id)].x, N[G.at.get(id)].y] : null);
+  let s = `${DEFS}<g transform="translate(${G.tx.toFixed(1)} ${G.ty.toFixed(1)}) scale(${G.k.toFixed(3)})">`;
+  // contorno de cada círculo (su nombre se toca para ver quién te abre la puerta)
+  const boxes = []; let hl = '';
+  G.comms.forEach((cm) => {
+    if (gCollapsed(cm)) return; const pts = cm.members.map((c) => N[G.at.get(c.id)]).filter(Boolean); if (pts.length < 2) return;
+    const h = K.hull(pts.map((n) => [n.x, n.y])); const d = 'M' + h.map((p) => p.join(' ')).join('L') + (h.length > 2 ? 'Z' : '');
+    const lit = G.comm === cm.key, dim = (G.comm && !lit) || sel || F; const pad = 14 + Math.max(...pts.map((n) => n.r)) * 0.4;
+    s += `<g opacity="${lit ? 0.16 : dim ? 0.035 : 0.075}" pointer-events="none"><path d="${d}" fill="${TC.tx}" stroke="${TC.tx}" stroke-width="${(2 * pad).toFixed(1)}" stroke-linejoin="round" stroke-linecap="round"/></g>`;
+    const top = Math.min(...pts.map((n) => n.y - n.r)) - pad + 2; const xs = pts.map((n) => n.x); const mx = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const label = cm.name.length > 24 ? cm.name.slice(0, 23) + '…' : cm.name; const w = label.length * 4.6 + 8, box = { x: mx - w / 2, y: top - 9, w, h: 12 };
+    if (dim && !lit) return; if (boxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) return; boxes.push(box);
+    hl += `<g class="clickable" data-comm="${cm.key}" role="button" aria-label="Círculo ${esc(cm.name)}: ${cm.members.length} personas"><rect x="${box.x.toFixed(1)}" y="${box.y.toFixed(1)}" width="${w.toFixed(1)}" height="12" fill="transparent"/>${haloText(mx, top, label, lit ? TC.tx : TC.tx2, 8, lit ? 700 : 600)}</g>`;
+  });
+  G.edges.forEach((e) => {
+    const a = N[e.s], b = N[e.t]; const onPath = P && !a.meta && !b.meta && P.path.some((x, i) => i && ((x === a.id && P.path[i - 1] === b.id) || (x === b.id && P.path[i - 1] === a.id)));
+    const lit = !F && sel && (a.id === sel || b.id === sel); const vis = onN(a) && onN(b) && (!sel || lit || onPath); const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2; const qx = mx + (b.y - a.y) * 0.1, qy = my - (b.x - a.x) * 0.1;
+    if (onPath) return;
+    s += `<path d="M${a.x} ${a.y} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${b.x} ${b.y}" fill="none" stroke="${lit ? TC['map-edge-lit'] : TC['map-edge']}" stroke-width="${a.meta || b.meta ? Math.min(5, 0.8 + Math.log2(e.n)).toFixed(1) : (lit ? 1.6 : 1) * ({ 1: 0.6, 3: 1.8 }[relMap().get(pairKey(a.id, b.id))?.strength] || 1)}" opacity="${vis ? (lit ? 0.9 : 0.45) : 0.06}"/>`;
+  });
+  if (P) for (let i = 1; i < P.path.length; i++) { const p = posOf(P.path[i - 1]), q = posOf(P.path[i]); if (p && q) s += `<line class="flow" x1="${p[0].toFixed(1)}" y1="${p[1].toFixed(1)}" x2="${q[0].toFixed(1)}" y2="${q[1].toFixed(1)}" stroke="${TC.amber}" stroke-width="${(2.4 / Math.max(G.k, 0.6)).toFixed(2)}" stroke-dasharray="6 4" stroke-linecap="round"/>`; }
+  if (F) s += focusLines(posOf, F);
+  if (colorBy() !== 'cercania') N.forEach((n) => { if (!n.meta && tempClass(n.c) === 'warm' && onN(n)) s += glowSvg(n.x, n.y, n.r); });
+  const people = N.filter((n) => !n.meta); const pos = new Map(people.map((n) => [n.id, [n.x, n.y]]));
+  // círculos cerrados (redes grandes): burbuja con la cantidad; el nombre se acomoda como el de las personas
+  const metas = N.filter((n) => n.meta);
+  const vb = [-G.tx / G.k, -G.ty / G.k, (360 - G.tx) / G.k, (400 - G.ty) / G.k];
+  const mlab = K.placeLabels(metas.slice().sort((a, b) => b.n - a.n).map((n) => { const t = G.comms.get(n.key).name; return { id: n.id, x: n.x, y: n.y, r: n.r + 5, text: t.length > 22 ? t.slice(0, 21) + '…' : t, size: 8.5 }; }), vb, boxes);
+  metas.forEach((n) => { const cm = G.comms.get(n.key); const l = mlab.get(n.id); const t = cm.name.length > 22 ? cm.name.slice(0, 21) + '…' : cm.name;
+    s += `<g class="clickable" data-meta="${n.key}" role="button" aria-label="Abrir ${esc(cm.name)}: ${n.n} personas" opacity="${onN(n) ? 1 : 0.25}"><circle cx="${n.x}" cy="${n.y}" r="${n.r - 4}" fill="${TC.tx}" fill-opacity=".07" stroke="${TC['map-edge']}" stroke-width="1.2"/>${tempRing(n.x, n.y, n.r - 4, cm.members)}<text x="${n.x}" y="${n.y + 4.5}" font-size="${n.r > 32 ? 14 : 12}" font-weight="700" text-anchor="middle" fill="${TC.tx}" pointer-events="none">${n.n}</text>${l ? `<text x="${l.x}" y="${l.y}" font-size="8.5" font-weight="600" text-anchor="${l.anchor}" fill="${TC.tx2}" stroke="${TC.bg}" stroke-width="3" stroke-linejoin="round" paint-order="stroke" pointer-events="none">${esc(t)}</text>` : ''}</g>`;
+    boxes.push({ x: n.x - n.r - 5, y: n.y - n.r - 5, w: 2 * n.r + 10, h: 2 * n.r + 10 }); if (l) boxes.push(l.box); });
+  people.forEach((n) => { s += nodeSvg(n.c, n.x, n.y, onN(n) && (F || inFilter(n.c)) ? 1 : 0.12, { tag: F?.tags.get(n.id), noPop: true }); });
+  const labels = G.k >= 1.4 ? null : labelsFor(people.map((n) => n.c), pos, (c) => (F ? F.ids.has(c.id) : c.id === sel), vb, boxes);
+  s += `<g class="names">${people.map((n) => { const l = labels ? labels.get(n.id) : { x: n.x, y: +(n.y + n.r + 10).toFixed(1), anchor: 'middle' }; return l ? `<g opacity="${onN(n) ? 1 : 0.15}">${nodeLabel(n.c, l, (n.c.closeness || 2) >= 4 || n.id === sel)}</g>` : ''; }).join('')}</g>`;
+  // conocidos del elegido que no están en tu red: puntitos alrededor
+  if (sel && G.at?.has(sel) && !N[G.at.get(sel)].meta) { const n = N[G.at.get(sel)]; const xs = extsOf(sel).slice(0, 8); xs.forEach((e, i) => { const a = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(xs.length, 1) + 0.4; const R2 = n.r + 22; const x = n.x + R2 * Math.cos(a), y = n.y + R2 * Math.sin(a); s += `<g class="clickable" data-ext="${e.id}"><title>${esc(extTitle(e))} · ${esc(extRel(e))}</title><line x1="${n.x}" y1="${n.y}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${TC.mut}" stroke-dasharray="2 3" opacity=".7"/><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${TC.bg}" stroke="${TC.mut}" stroke-dasharray="2 1.5"/>${haloText(x, y + 13, (e.role || '').slice(0, 18), TC.mut, 7, 500)}</g>`; }); }
+  s += hl + '</g>';
+  if (P || F) s += `<circle cx="26" cy="26" r="15" fill="${TC.tx}"/><text x="26" y="29.5" font-size="9" font-weight="700" text-anchor="middle" fill="${TC.bg}" pointer-events="none">VOS</text>`;
+  v.innerHTML = s;
 }
 function bindGraph() {
   const svg = document.getElementById('gsvg'); if (!svg || svg._bound) return; svg._bound = true;
   const ptrs = new Map(); let drag = null, moved = 0, pinch = null, raf = 0;
   const scale = () => 360 / svg.clientWidth;
   const redraw = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawGraph(); }); };
+  const zoomTo = (nk) => { G.tx = 180 - ((180 - G.tx) * nk) / G.k; G.ty = 200 - ((200 - G.ty) * nk) / G.k; G.k = nk; };
   svg.addEventListener('pointerdown', (e) => {
     svg.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); moved = 0;
     if (ptrs.size === 2) { const [p, q] = [...ptrs.values()]; pinch = { d: Math.hypot(p.x - q.x, p.y - q.y), k: G.k }; drag = null; return; }
-    const g = e.target.closest('[data-nid]'); const n = g ? G.nodes.find((x) => x.id === +g.dataset.nid) : null;
+    const cm = e.target.closest('[data-comm]'); if (cm) { drag = { comm: cm.dataset.comm }; return; }
+    const xe = e.target.closest('[data-ext]'); if (xe) { drag = { ext: +xe.dataset.ext }; return; }
+    const g = e.target.closest('[data-nid],[data-meta]'); const n = g ? G.nodes.find((x) => String(x.id) === (g.dataset.nid || 'm:' + g.dataset.meta)) : null;
     drag = n ? { node: n } : { pan: true }; if (n) n.drag = true;
   });
   svg.addEventListener('pointermove', (e) => {
     const p = ptrs.get(e.pointerId); if (!p) return;
     const dx = (e.clientX - p.x) * scale(), dy = (e.clientY - p.y) * scale(); moved += Math.abs(dx) + Math.abs(dy); p.x = e.clientX; p.y = e.clientY;
-    if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); const nk = Math.max(0.4, Math.min(4, pinch.k * d / pinch.d)); G.tx = 180 - (180 - G.tx) * nk / G.k; G.ty = 200 - (200 - G.ty) * nk / G.k; G.k = nk; redraw(); return; }
-    if (!drag) return;
-    if (drag.node) { drag.node.x += dx / G.k; drag.node.y += dy / G.k; if (moved > 6) simulate(2); } else { G.tx += dx; G.ty += dy; }
+    if (pinch && ptrs.size === 2) { const [a, b] = [...ptrs.values()]; const d = Math.hypot(a.x - b.x, a.y - b.y); zoomTo(Math.max(0.3, Math.min(4, (pinch.k * d) / pinch.d))); redraw(); return; }
+    if (!drag || drag.comm || drag.ext) return;
+    if (drag.node) { drag.node.x += dx / G.k; drag.node.y += dy / G.k; if (moved > 6) K.forceStep(G.nodes, G.edges, 1, { alpha0: 0.08, gap: 9 }); } else { G.tx += dx; G.ty += dy; }
     redraw();
   });
   const up = (e) => {
-    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null;
-    if (drag?.node) { drag.node.drag = false; if (moved < 6) { G.sel = G.sel === drag.node.id ? null : drag.node.id; showGraphCard(); drawGraph(); } }
-    else if (drag?.pan && moved < 6) { G.sel = null; showGraphCard(); drawGraph(); }
+    ptrs.delete(e.pointerId); if (ptrs.size < 2) pinch = null; const tap = moved < 6;
+    if (drag?.node) {
+      const n = drag.node; n.drag = false;
+      if (!tap) gSave();
+      else if (n.meta) { G.open.add(n.key); G.comm = n.key; G.sel = null; initGraph(); }
+      else { G.sel = G.sel === n.id ? null : n.id; G.comm = null; showGraphCard(); drawGraph(); }
+    } else if (drag?.ext && tap) { const x = S.data.exts.find((v) => v.id === drag.ext); if (x) sheetExt(x); }
+    else if (drag?.comm && tap) { G.comm = G.comm === drag.comm ? null : drag.comm; G.sel = null; showGraphCard(); drawGraph(); }
+    else if (drag?.pan && tap) { G.sel = null; G.comm = null; showGraphCard(); drawGraph(); }
     drag = null;
   };
   svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-  svg.addEventListener('wheel', (e) => { e.preventDefault(); const nk = Math.max(0.4, Math.min(4, G.k * (e.deltaY < 0 ? 1.12 : 0.89))); G.tx = 180 - (180 - G.tx) * nk / G.k; G.ty = 200 - (200 - G.ty) * nk / G.k; G.k = nk; redraw(); }, { passive: false });
+  svg.addEventListener('wheel', (e) => { e.preventDefault(); zoomTo(Math.max(0.3, Math.min(4, G.k * (e.deltaY < 0 ? 1.12 : 0.89)))); redraw(); }, { passive: false });
+}
+// Tarjeta bajo el grafo: la persona elegida y tu camino hasta ella, o el círculo elegido y quién te abre la puerta
+function showGraphCard() {
+  const el = document.getElementById('gcard'); if (!el) return;
+  const c = G.sel ? C(G.sel) : null; const cm = !c && G.comm ? G.comms.get(G.comm) : null;
+  if (c) {
+    const n = (adjacency().get(c.id) || new Set()).size; const p = warmPath(c.id); const chain = p ? p.path.slice(1) : [];
+    const route = !p ? '<span style="color:var(--amber)">Nadie de tu red te acerca: cargá a quién conoce.</span>' : chain.length === 1 ? 'Lo conocés directo.' : `Tu camino: <b style="color:var(--tx)">Vos → ${chain.map((x) => esc(firstName(cname(x)))).join(' → ')}</b>`;
+    const act = p && chain.length > 1 ? `<button class="btn sm primary" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir intro a ${esc(firstName(cname(p.path[1])))}</button>` : `<button class="btn sm primary" data-act="reconnect" data-id="${c.id}">Escribirle</button>`;
+    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · ') || 'Sin rubro')} · conoce a ${n} de tu red${extsOf(c.id).length ? ` y a ${extsOf(c.id).length} de afuera` : ''}</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div><div class="row small" style="color:var(--tx2);justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="grow">${route}</span>${act}</div></div>`;
+  } else if (cm) {
+    const ids = new Set(cm.members.map((x) => x.id)); const adj = adjacency();
+    const warmth = (x) => { const t = temperature(x); return t == null ? 2 : t; };
+    const doors = cm.members.slice().sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || warmth(a) - warmth(b)).slice(0, 3);
+    const out = new Map(); cm.members.forEach((x) => (adj.get(x.id) || new Set()).forEach((y) => { if (!ids.has(y) && C(y)) out.set(y, (out.get(y) || 0) + 1); }));
+    const bridges = [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3);
+    const rub = [...new Set(cm.members.map((x) => groupOf(x)).filter((k) => k && k !== 'Sin rubro'))].slice(0, 4);
+    const cold = cm.members.filter((x) => tempClass(x) === 'cold').length;
+    const person = (x, sub) => `<span class="person clickable" data-go="contacto/${x.id}">${av(x, 'sm')}${esc(firstName(x.name))}${sub ? ` <span class="muted">· ${sub}</span>` : ''}</span>`;
+    el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row" style="justify-content:space-between;gap:8px"><div><div class="b">${esc(cm.name)}</div><div class="tiny muted">${cm.members.length} persona${cm.members.length > 1 ? 's' : ''}${rub.length ? ' · ' + esc(rub.join(', ')) : ''}${cold ? ` · ${cold} se enfría${cold > 1 ? 'n' : ''}` : ''}</div></div>${G.big && G.open.has(cm.key) ? `<button class="btn sm" data-act="gclose" data-v="${cm.key}">Cerrar</button>` : ''}</div>
+      ${cm.key === 'sueltos' ? '<div class="small" style="color:var(--tx2);line-height:1.4">No cargaste a quién conocen. Abrí a alguno y tocá <b>+ Vínculo</b>, o respondé las preguntas de abajo.</div>' : `<div class="tiny muted">Tu mejor puerta de entrada</div><div class="tags">${doors.map((x) => person(x, CLOSE[(x.closeness || 2) - 1].toLowerCase())).join('')}</div>
+      <div class="tiny muted">Te conectan desde afuera</div>${bridges.length ? `<div class="tags">${bridges.map(([y, k]) => person(C(y), `conoce a ${k}`)).join('')}</div>` : '<div class="small" style="color:var(--amber)">Nadie más de tu red los conoce: sos el único puente.</div>'}`}</div>`;
+  } else el.innerHTML = '';
+  showGraphAsk();
+}
+// "¿Se conocen?": el grafo vale lo que valen los vínculos cargados; preguntamos por las parejas más probables
+function graphAsks() {
+  const key = `${S.data.contacts.length}|${S.data.relations.length}|${(S.data.settings?.notKnown || []).length}|${S.data.interactions.length}|${S.data.gatherings.length}|${S.data.inboxs.length}`; if (G.asksKey !== key) { G.asks = null; G.asksKey = key; }
+  // además de los encuentros: reuniones del calendario y mails donde estaban juntos (aunque todavía no los registraste)
+  const seen = S.data.inboxs.filter((i) => (i.contactIds || []).length > 1).map((i) => ({ contactIds: i.contactIds, pts: 2, why: i.type === 'calendar' ? `estuvieron en «${i.title || 'una reunión'}»` : 'estaban en el mismo mail' }));
+  if (!G.asks) G.asks = K.likelyPairs({ contacts: S.data.contacts, relations: S.data.relations, gatherings: S.data.gatherings, interactions: [...S.data.interactions, ...seen], no: S.data.settings?.notKnown || [] });
+  return G.asks.filter((p) => !G.skip.has(pairKey(p.a, p.b)) && C(p.a) && C(p.b));
+}
+function showGraphAsk() {
+  const el = document.getElementById('gask'); if (!el) return; const L = graphAsks(); const p = L[0];
+  const wa = '<div class="tiny muted" style="text-align:center;margin-top:8px">¿Tenés un grupo de WhatsApp con varios? <span class="clickable" style="color:var(--teal)" data-go="importar">Subilo</span> y anoto que se conocen.</div>';
+  if (!p) { const lone = G.comms.get('sueltos')?.members.length || 0; el.innerHTML = (lone ? `<div class="tiny muted" style="text-align:center;margin-top:8px">${lone} persona${lone > 1 ? 's' : ''} sin vínculos cargados: tocá el círculo «Sin vínculos cargados» para verlas.</div>` : '') + wa; return; }
+  const a = C(p.a), b = C(p.b);
+  el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row" style="justify-content:space-between"><span class="tiny muted">¿Se conocen? Así el grafo y las intros mejoran</span><span class="tiny muted">${L.length > 1 ? `quedan ${L.length}` : ''}</span></div>
+    <div class="row" style="gap:6px;flex-wrap:wrap"><span class="person">${av(a, 'sm')}${esc(a.name)}</span><span class="muted">y</span><span class="person">${av(b, 'sm')}${esc(b.name)}</span></div>
+    <div class="tiny" style="color:var(--tx2)">${esc(p.why.join(' · '))}</div>
+    <div class="row" style="gap:8px"><button class="btn sm primary" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1" data-s="3">Sí, mucho</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="1" data-s="1">Un poco</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="0">No</button><button class="btn sm" data-act="gknow" data-a="${p.a}" data-b="${p.b}" data-v="skip">No sé</button></div></div>` + wa;
 }
 // Zoom en mapas y gráficos (el grafo tiene el suyo): rueda del mouse o pellizco para acercar/alejar,
 // arrastrar para moverse cuando está ampliado y doble toque para volver a ver todo. Se recuerda por pantalla.
@@ -889,13 +1123,6 @@ function bindZoom(root = $app) {
     svg.addEventListener('click', (e) => { if (moved > 6) { e.stopPropagation(); e.preventDefault(); } moved = 0; }, true);
   });
 }
-function showGraphCard() {
-  const el = document.getElementById('gcard'); if (!el) return;
-  const c = G.sel ? C(G.sel) : null; if (!c) { el.innerHTML = ''; return; }
-  const n = (adjacency().get(c.id) || new Set()).size;
-  el.innerHTML = `<div class="card row" style="margin-top:8px">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · '))} · conoce a ${n} de tu red</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div>`;
-}
-
 // ---------------- DINÁMICAS ----------------
 function vDin() {
   const cs = S.data.contacts;
@@ -1147,7 +1374,7 @@ function vQuien() {
     if (r.placeMiss) b += `<div class="small" style="color:var(--amber);margin-bottom:8px">Nadie en ${esc(r.place)}: te muestro gente de otros lugares.</div>`;
     const list = (xs, label) => (xs.length ? `<div class="section">${label} · ${xs.length}</div>` + xs.slice(0, 15).map((x) => whoCard(C(x.id), opts(x))).join('') + (xs.length > 15 ? `<div class="tiny muted" style="margin:4px 0 10px">y ${xs.length - 15} más</div>` : '') : '');
     b += list(r.hace, 'Lo hacen') + list(r.afines, 'Afines');
-    if (!n) b += `<div class="empty">No encontré a nadie con eso en lo que ofrece, su rubro o sus intereses.${S.ai ? ' Probá "Con IA": entiende sinónimos y oficios parecidos.' : ''}</div>`;
+    if (!n && !extMatches(q).length) b += `<div class="empty">No encontré a nadie con eso en lo que ofrece, su rubro o sus intereses.${S.ai ? ' Probá "Con IA": entiende sinónimos y oficios parecidos.' : ''}</div>`;
   }
   // quiénes lo buscan: oportunidad de presentarlos con quien lo hace
   const seekers = ai ? [...ai.seekers.filter((s) => C(s.id)).map((s) => ({ id: s.id, why: s.why })), ...r.seekers.filter((s) => !ai.seekers.some((x) => x.id === s.id))] : r.seekers;
@@ -1158,6 +1385,11 @@ function vQuien() {
   if (reqs.length) b += `<div class="section">Pedidos abiertos de esto · ${reqs.length}</div>` + reqs.slice(0, 5).map((x) => `<div class="card row"><div class="grow small"><b>${x.fromId ? esc(cname(x.fromId)) : esc(x.fromName || 'Vos')}</b> necesita ${esc(x.need)}</div>${x.fromId && top && top !== x.fromId ? `<button class="btn sm" data-act="intro" data-a="${x.fromId}" data-b="${top}" data-t="puntual" data-req="${x.id}" data-why="${esc(x.need)}">Presentar a ${esc(firstName(cname(top)))}</button>` : `<button class="btn sm" data-go="conectar">Ver</button>`}</div>`).join('');
   // quiénes te pueden presentar a alguien de la lista
   if (r.connectors.length) b += `<div class="section">Te pueden presentar</div>` + r.connectors.filter((x) => C(x.id)).map((x) => { const c = C(x.id); return `<div class="card row">${av(c, 'sm')}<div class="grow clickable small" data-go="contacto/${c.id}"><b>${esc(c.name)}</b><div class="tiny muted">${esc(CLOSE[(c.closeness || 2) - 1])} · conoce a ${x.ids.map((i) => esc(firstName(cname(i)))).join(', ')}</div></div><button class="btn sm" data-act="intro" data-a="${c.id}" data-b="${x.ids[0]}" data-t="puntual" data-why="${esc('Por ' + q)}">Pedir intro</button></div>`; }).join('');
+  // gente que tus contactos conocen (red extendida) y, si nadie lo hace, a quién preguntarle
+  const xm = extMatches(qt);
+  if (xm.length) b += `<div class="section">Conocidos de tus contactos · ${xm.length}</div>` + xm.slice(0, 8).map(extCard).join('');
+  const nobody = ai ? !ai.matches.some((m) => C(m.id) && m.fit !== 'conoce') && !r.hace.length : !r.hace.length && !r.afines.length;
+  if (nobody && !xm.length && q) { const as = askers(r); if (as.length) b += `<div class="section">Preguntale a quien más gente conoce</div><div class="small muted" style="margin:-4px 0 8px">Te armo el mensaje; cuando te conteste, lo anotás en un toque desde Hoy.</div>` + as.map((c) => `<div class="card row">${av(c, 'sm')}<div class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(CLOSE[(c.closeness || 2) - 1])} · conoce a ${adjacency().get(c.id)?.size || 0} de tu red</div></div><button class="btn sm" data-act="extask" data-id="${c.id}" data-q="${esc(q)}">Preguntarle</button></div>`).join(''); }
   b += `<div class="row" style="margin-top:14px;flex-wrap:wrap">${S.ai && !ai ? `<button class="btn sm" data-act="wai">${I.spark} Buscar con IA</button>` : ''}<button class="btn sm" data-act="wreq">Cargarlo como pedido</button><button class="btn sm" data-act="wreach">Cómo llegar a alguien así</button></div>`;
   return shell(b, 'form');
 }
@@ -1252,6 +1484,8 @@ function vContact(id) {
   <div class="sec-row"><div class="section">Conoce a (de tu red)</div><button class="btn sm" data-act="addrel" data-id="${c.id}">+ Vínculo</button></div>
   <div class="tags">${knows.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('') || '<span class="small muted">Nadie cargado todavía.</span>'}
   ${sugs.map((s) => { const o = C(s.a === c.id ? s.b : s.a); return `<span class="person clickable" style="border:1px dashed var(--amber);color:var(--amber)" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">+ debería conocer a ${esc(firstName(o.name))}</span>`; }).join('')}</div>
+  <div class="sec-row"><div class="section">Conoce afuera de tu red</div><button class="btn sm" data-act="extadd" data-id="${c.id}">+ Conocido</button></div>
+  <div class="tags">${extsOf(c.id).map((e) => `<span class="person clickable" data-act="extedit" data-id="${e.id}" style="border-style:dashed">${esc(extTitle(e))}${e.relation ? ` <span class="muted">· ${esc(e.relation)}</span>` : ''}</span>`).join('') || '<span class="small muted">Contame a quién conoce que te pueda servir (un escribano, un proveedor…).</span>'}</div>
   ${brought.length ? `<div class="sec-row"><div class="section">Te presentó a ${brought.length}${introTree().size(c.id) > brought.length ? ` · ${introTree().size(c.id)} contando a los que siguieron` : ''}</div><button class="btn sm" data-go="arbol/${c.id}">Ver su árbol</button></div><div class="tags">${brought.map((k) => `<span class="person clickable" data-go="contacto/${k.id}">${av(k, 'sm')}${esc(k.name)}</span>`).join('')}</div>` : ''}
   <div class="sec-row"><div class="section">Favores</div><button class="btn sm" data-act="addfavor" data-id="${c.id}">+ Favor</button></div>
   ${fb.list.length || fb.introsGiven ? `<div class="col" style="gap:6px">${fb.list.sort((a, b) => (b.date || '').localeCompare(a.date || '')).map((f) => `<div class="row small"><span class="tag" style="${f.dir === 'di' ? 'background:var(--tg-bg);color:var(--tg)' : 'background:var(--ta-bg);color:var(--ta)'}">${f.dir === 'di' ? 'Le diste' : 'Te dio'}</span><span class="grow">${esc(f.desc)}</span><span class="tiny muted">${fmtDate(f.date)}</span><button class="icon-btn" style="width:32px;height:32px" data-act="delfavor" data-id="${f.id}" aria-label="Borrar favor">${I.x}</button></div>`).join('')}${fb.introsGiven ? `<div class="tiny muted">+ ${fb.introsGiven} intro${fb.introsGiven > 1 ? 's' : ''} que le hiciste</div>` : ''}</div>` : '<div class="small muted">Sin favores registrados.</div>'}
@@ -1362,6 +1596,7 @@ function parsedPreview(p) {
   ${sec('Favores', favs, (f, i) => `<label class="check"><input type="checkbox" class="p-fav" value="${i}" checked><span>${f.dir === 'di' ? 'Le diste a' : 'Te dio'} ${esc(cname(f.contactId))}: ${esc(f.desc)}</span></label>`)}
   ${sec('Pendientes (con aviso)', p.tasks || [], (t, i) => `<label class="check"><input type="checkbox" class="p-task" value="${i}" checked><span>${esc(t.title)}<span class="tiny muted"> · ${esc(t.due ? dueLabel(t.due) : 'sin fecha')}${t.contactId && C(t.contactId) ? ' · ' + esc(cname(t.contactId)) : t.newName ? ' · ' + esc(t.newName) : ''}</span></span></label>`)}
   ${sec('Novedades', p.lifeEvents || [], (x, i) => `<label class="check"><input type="checkbox" class="p-ev" value="${i}" checked><span>${esc(x.contactId && C(x.contactId) ? cname(x.contactId) : x.newName || '¿?')}: ${esc(x.event)}</span></label>`)}
+  ${sec('Conocidos de tus contactos', (p.extended || []).filter((x) => x.role && ((x.viaId && C(x.viaId)) || x.viaNewName)), (x) => { const i = p.extended.indexOf(x); return `<label class="check"><input type="checkbox" class="p-ext" value="${i}" checked><span>${esc(x.name ? x.name + ' · ' + x.role : x.role)}<span class="tiny muted"> · ${esc(x.relation ? x.relation + ' de ' : 'lo conoce ')}${esc(x.viaId && C(x.viaId) ? firstName(cname(x.viaId)) : x.viaNewName)}</span></span></label>`; })}
   ${sec('Ideas', p.ideas || [], (x, i) => `<label class="check"><input type="checkbox" class="p-idea" value="${i}" checked><span>${esc(x.title)}<span class="tiny muted"> · falta: ${esc((x.needs || []).join(', '))}</span></span></label>`)}
   <label class="check"><input type="checkbox" id="p-know" ${p.togetherKnow ? 'checked' : ''}>Se conocen entre sí</label>
   <div class="row"><button class="btn grow" data-act="parsecancel">Descartar</button><button class="btn primary grow" data-act="parsesave">Guardar todo</button></div></div>`;
@@ -1380,7 +1615,7 @@ function vInbox() {
 function openInbox(it) {
   S.parsed = null;
   if (it.type === 'calendar') { S.prefill = { inboxId: it.id, date: it.date, ids: it.contactIds || [], title: it.title, attendees: it.attendees }; const extra = (it.attendees || []).filter((n) => !norm(it.title).includes(norm(n))); S.voiceText = `${it.title}${extra.length ? ' con ' + extra.join(', ') : ''}. `; }
-  else { S.prefill = { inboxId: it.id, date: it.date }; S.voiceText = it.text || ''; }
+  else { S.prefill = { inboxId: it.id, date: it.date, ids: it.contactIds || [] }; S.voiceText = it.text || ''; }
   history.replaceState(null, '', '#/encuentro'); render();
 }
 async function consumePrefill() { const id = S.prefill?.inboxId; S.prefill = null; if (id) { await del('inbox', id).catch(() => {}); S.data.inboxs = S.data.inboxs.filter((x) => x.id !== id); } }
@@ -1392,6 +1627,9 @@ function vImport() {
   <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">Elegir archivo .vcf o .csv<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
   ${picker ? '<button class="btn full" data-act="imppick">Elegir de la agenda del teléfono</button>' : ''}
   <div class="tiny muted" style="line-height:1.5"><b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.</div></div>`;
+  b += `<div class="section">Grupo de WhatsApp</div><div class="card col"><div class="small" style="line-height:1.45">Los que estén en tu red quedan anotados como que se conocen entre sí. En WhatsApp: el grupo → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Subí el .txt o pegá el texto.</div>
+  <label class="btn full" style="margin:0">Elegir el .txt del chat<input id="wa-file" type="file" accept=".txt,text/plain" class="hidden"></label>
+  <textarea id="wa-text" style="min-height:70px" placeholder="…o pegá el chat acá" aria-label="Chat del grupo"></textarea><button class="btn" data-act="waparse">Ver quiénes están</button><div id="wa-res">${waResult()}</div></div>`;
   if (L) {
     const n = L.filter((x) => x.on).length;
     b += `<div class="sec-row"><div class="section">${L.length} encontrados · ${n} para importar</div><button class="btn sm" data-act="impall">${n === L.length ? 'Ninguno' : 'Todos'}</button></div>
@@ -1483,6 +1721,8 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = `Importar ${n} contacto${n === 1 ? '' : 's'}`; bt.disabled = !n; return; }
+  if (e.target.id === 'wa-file' && e.target.files[0]) { e.target.files[0].text().then((t) => { const ta = document.getElementById('wa-text'); if (ta) ta.value = t.slice(0, 200000); waParse(t); }).catch(() => toast('No pude leer el archivo')); return; }
+  if (e.target.classList.contains('wa-on') && S.wa) { const x = S.wa.list.find((y) => y.id === +e.target.dataset.id); if (x) x.on = e.target.checked; const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult(); return; }
   if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast('No pude leer el archivo')); return; }
   if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
   if (e.target.id === 'restore-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; f.text().then((t) => doRestore(JSON.parse(t), 'del archivo')).catch((err) => toast(err instanceof SyntaxError ? 'Ese archivo no es un backup válido' : err.message)); return; }
@@ -1808,7 +2048,8 @@ function vHoy() {
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span></button><button class="card clickable cap" data-act="vcontact" data-mic="1">${I.plus}<span>Contacto</span></button><label class="card clickable cap">${I.camera}<span>Foto</span><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span></button></div>`;
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
-  b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>`;
+  const ck = checkinCard();
+  b += `<div class="section">${items.length ? `Para hoy · ${items.length}` : 'Para hoy'}</div>` + ck;
   b += items.length ? items.map(hoyCard).join('') : `<div class="empty">Todo al día. Buen momento para <span class="clickable" style="color:var(--teal)" data-go="conectar">hacer una intro</span>.</div>`;
   if (soon.length) b += `<div class="section">Esta semana · ${soon.length}</div>` + soon.map((t) => taskRow(t, { snooze: false })).join('');
   if (undated.length) b += `<div class="section">Sin fecha · ${undated.length}</div>` + undated.slice(0, 10).map((t) => taskRow(t, { snooze: false })).join('');
@@ -1975,7 +2216,10 @@ function vViaje(id) {
   // quién te puede abrir puertas allá: conoce a gente del lugar, o lo menciona
   const adj = adjacency(); const k = norm(where).trim(); const kre = new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z0-9])`); // "Roma" no matchea "aroma"
   const bridges = S.data.contacts.filter((c) => !ids.has(c.id)).map((c) => ({ c, n: [...(adj.get(c.id) || [])].filter((x) => ids.has(x)).length, m: norm([offersText(c), c.notes, (c.events || []).map((e) => e.text).join(' ')].join(' ')).match(kre) })).filter((x) => x.n || x.m).sort((a, b) => b.n - a.n).slice(0, 5);
-  if (bridges.length) b += `<div class="section">Te pueden abrir puertas allá</div>` + bridges.map((x) => `<div class="card row clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}<span class="grow small"><b>${esc(x.c.name)}</b><br><span class="tiny muted">${x.n ? `conoce a ${x.n} en ${esc(where)}` : `tiene que ver con ${esc(where)}`}</span></span></div>`).join('');
+  // conocidos de tus contactos que están allá
+  const xc = S.data.exts.filter((e) => extOk(e) && e.city && kre.test(norm(e.city)));
+  xc.forEach((e) => { const x = bridges.find((y) => y.c.id === +e.via); if (x) (x.ext = x.ext || []).push(e); else if (!ids.has(+e.via)) bridges.push({ c: C(e.via), n: 0, ext: [e] }); });
+  if (bridges.length) b += `<div class="section">Te pueden abrir puertas allá</div>` + bridges.map((x) => `<div class="card row clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}<span class="grow small"><b>${esc(x.c.name)}</b><br><span class="tiny muted">${x.ext ? `conoce allá a ${esc(x.ext.map(extTitle).join(', '))}` : x.n ? `conoce a ${x.n} en ${esc(where)}` : `tiene que ver con ${esc(where)}`}</span></span></div>`).join('');
   if (S.ai) {
     const A = S.tripAi?.[t.id];
     b += `<div class="section">Con Claude</div>`;
@@ -2189,8 +2433,9 @@ function adminCards() {
   <details><summary class="small b" style="cursor:pointer">Compartir a Red desde cualquier app (iPhone)</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>En <b>Atajos</b> creá uno nuevo (nombre: <i>Mandar a Red</i>), tocá la <b>(i)</b> y activá <b>Mostrar en la hoja de compartir</b> (que reciba Texto, URL y Archivos).</li><li>Agregá <b>Obtener texto de</b> <i>Entrada del atajo</i>. Para chats exportados de WhatsApp (vienen en .zip), poné antes <b>Extraer archivo</b>.</li><li>Agregá <b>Obtener contenido de URL</b>, igual que en el atajo de Siri: <code>${esc(origin)}/api/hook/capture</code>, <b>POST</b>, <code>Authorization</code> = <code>Bearer TU_TOKEN</code>, cuerpo <b>JSON</b> con <code>text</code> = el texto del paso anterior.</li><li>Listo: en WhatsApp, Mail, Notas o Safari → Compartir → <i>Mandar a Red</i>. Cae en la bandeja.</li></ol></details>
   <details><summary class="small b" style="cursor:pointer">Reenviar mails a Red</summary><div class="small" style="line-height:1.6;color:var(--tx2)">Con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare Email Workers), configurá el webhook a <code style="word-break:break-all">${esc(origin)}/api/hook/email?token=TU_TOKEN</code>. Cada mail reenviado entra a la bandeja.</div></details></div>`;
   // Link de pedidos
-  const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : '';
+  const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : ''; const xlink = rl ? `${origin}/conocidos/${rl.token}` : '';
   b += `<div class="section">Link para que te pidan intros</div><div class="card col"><div class="small" style="line-height:1.45">Pasale este link a quien quieras: completa qué necesita y el pedido te cae en Conectar.</div>${rl && rl.enabled ? `<div class="row"><code class="grow small" style="word-break:break-all">${esc(link)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(link)}" aria-label="Compartir link">${I.copy}</button></div><div class="row"><button class="btn sm" data-act="reqlink" data-v="new">Generar otro (el anterior deja de andar)</button><button class="btn sm danger" data-act="reqlink" data-v="off">Desactivar</button></div>` : `<button class="btn" data-act="reqlink" data-v="${rl ? 'on' : 'new'}">${rl ? 'Activar el link' : 'Crear mi link'}</button>`}</div>`;
+  if (rl && rl.enabled) b += `<div class="card col"><div class="small" style="line-height:1.45"><b>¿A quién me podrías presentar?</b> Con este otro link tu gente te cuenta a quién conoce que te pueda servir (solo qué hace y qué es suyo). Te llega a Hoy para confirmarlo.</div><div class="row"><code class="grow small" style="word-break:break-all">${esc(xlink)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(xlink)}" aria-label="Compartir link de conocidos">${I.copy}</button></div></div>`;
   // Seguridad
   b += `<div class="section">Seguridad</div><div class="card col"><div class="small">Entrar con Face ID o huella en vez de la contraseña.</div>${A.keys.map((k) => `<div class="row small"><span class="grow">${esc(k.name)} <span class="tiny muted">· ${k.lastUsed ? 'usado ' + fmtDate(k.lastUsed.slice(0, 10)) : 'creado ' + fmtDate(String(k.createdAt).slice(0, 10))}</span></span><button class="btn sm danger" data-act="pkdel" data-id="${k.id}">Quitar</button></div>`).join('')}${passkeysOk() ? `<button class="btn" data-act="pkadd">${A.keys.length ? 'Agregar este dispositivo' : 'Activar Face ID en este dispositivo'}</button>` : '<div class="tiny muted">Este navegador no soporta passkeys.</div>'}</div>`;
   // Backups
@@ -2233,14 +2478,14 @@ async function enablePush() {
 
 // ---------------- acciones ----------------
 // Vínculos en un solo pedido al servidor (antes era uno por par)
-async function ensureRelations(pairs, source) {
+async function ensureRelations(pairs, source, strength = null) {
   const have = new Set(S.data.relations.map((r) => pairKey(r.a, r.b)));
   const todo = []; pairs.forEach(([a, b]) => { if (!a || !b || +a === +b) return; const k = pairKey(a, b); if (have.has(k)) return; have.add(k); todo.push([+a, +b]); });
   if (!todo.length) return;
-  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source }); S.data.relations.push(...(r.created || [])); invalidate();
+  const r = await api('POST', '/api/relations/bulk', { pairs: todo, source, ...(strength ? { strength } : {}) }); S.data.relations.push(...(r.created || [])); invalidate();
 }
 const allPairs = (ids) => { const out = []; for (let x = 0; x < ids.length; x++) for (let y = x + 1; y < ids.length; y++) out.push([ids[x], ids[y]]); return out; };
-const ensureRelation = (a, b, source) => ensureRelations([[a, b]], source);
+const ensureRelation = (a, b, source, strength = null) => ensureRelations([[a, b]], source, strength);
 function appendText(old, add) { if (!add) return old || ''; if (!old) return add; return norm(old).includes(norm(add)) ? old : old + ', ' + add; }
 // Estado de carga: spinner sin que el botón cambie de tamaño; las llamadas a Claude dicen "Pensando…"
 async function busy(btn, fn) {
@@ -2403,6 +2648,13 @@ document.addEventListener('click', async (e) => {
   if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault();
   switch (a) {
     case 'fab': return sheetFab();
+    // red extendida y minuto de la semana
+    case 'extadd': return sheetExt({ via: +d.id });
+    case 'extedit': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) sheetExt(x); return; }
+    case 'extaccept': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) sheetExt(x); return; }
+    case 'extintro': { const x = S.data.exts.find((x) => x.id === +d.id); if (x && C(x.via)) { closeSheet(); sheetReconnect(+x.via, { msg: extIntroMsg(x), why: `Conoce a ${extTitle(x)}.` }); } return; }
+    case 'ckskip': { LS.set(hoyKey(), [...hoyHidden(), d.k]); return render(); }
+    case 'waparse': { const t = document.getElementById('wa-text')?.value || ''; if (!t.trim()) { toast('Pegá el chat o elegí el archivo'); return; } return waParse(t); }
     case 'close': return closeSheet();
     case 'back': if (S.dirty && !confirm('Tenés cambios sin guardar. ¿Salir igual?')) return; S.dirty = false; return history.length > 1 ? history.back() : go('red');
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
@@ -2446,6 +2698,8 @@ document.addEventListener('click', async (e) => {
     case 'ideaclose': S.ideaFocus = null; return render();
     case 'searchf': S.searchF = d.v; document.querySelectorAll('[data-act=searchf]').forEach((b) => b.classList.toggle('on', b === el)); return drawResults();
     case 'newfromsearch': S.newName = S.searchQ; return go('editar/nuevo');
+    case 'gclose': G.open.delete(d.v); G.comm = null; return initGraph();
+    case 'greset': { G.saved = new Map(); try { localStorage.removeItem(GPOS); } catch { /* sin almacenamiento */ } G.nodes = []; G.sel = null; G.comm = null; return initGraph(); }
     case 'mapf': S.mapFilter = d.v || null; S.lens = 'todo'; if (mapMode() === 'grupos') S.mapMode = 'anillos'; return render();
     case 'mapmode': stopPlay(); S.mapMode = d.v; G.sel = null; return render();
     case 'lens': S.lens = d.v; S.mapFilter = null; return render();
@@ -2668,6 +2922,21 @@ document.addEventListener('click', async (e) => {
       }
       case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; toast(`Sugerencias: ${d.v}`); render(); break; }
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(`Puente = ${d.v}+ grupos`); render(); break; }
+      case 'extask': { // "¿conocés a alguien que…?": queda pendiente la respuesta y te la pregunto en Hoy
+        const c = C(+d.id); if (!c) break; const r = await save('ext', { via: c.id, role: d.q, status: 'pendiente', source: 'pregunta', date: today() }); S.data.exts.push(r);
+        sheetReconnect(c.id, { msg: `Hola ${firstName(c.name)}! ¿Cómo andás? Te hago una consulta: ¿conocés a alguien que sepa de ${d.q}? Si se te ocurre alguien, ¿me lo presentarías?`, why: `Le preguntás por ${d.q}. Cuando te conteste, anotalo desde Hoy.` }); break; }
+      case 'extdel': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x || (!d.ck && !confirm('¿Borrar este conocido?'))) break; await del('ext', x.id); S.data.exts = S.data.exts.filter((e) => e.id !== x.id); if (d.ck) checkinDone(); closeSheet(); render(); break; }
+      case 'extlater': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x) break; Object.assign(x, await save('ext', { ...x, date: today() })); render(); break; }
+      case 'extkeep': { const x = S.data.exts.find((x) => x.id === +d.id); if (!x) break; Object.assign(x, await save('ext', { ...x, reviewedAt: today() })); checkinDone(); render(); break; }
+      case 'extpromote': { const x = S.data.exts.find((x) => x.id === +d.id); if (x) await extPromote(x); break; }
+      case 'ckseek': { const c = C(+d.id); if (!c) break; Object.assign(c, await save('contact', { ...c, ...(d.v === 'no' ? { seeks: '' } : {}), seeksAt: today(), reviewedAt: today() })); checkinDone(); _sugs = null; render(); toast(d.v === 'no' ? 'Listo: ya no lo busca' : 'Anotado: lo sigue buscando'); break; }
+      case 'wasave': { const ids = (S.wa?.list || []).filter((x) => x.id && x.on).map((x) => x.id); if (ids.length < 2) break; const before = S.data.relations.length; await ensureRelations(allPairs([...new Set(ids)]), 'grupo'); const n = S.data.relations.length - before; S.wa = null; render(); toast(n ? `Listo: ${n} vínculo${n === 1 ? '' : 's'} nuevo${n === 1 ? '' : 's'}` : 'Ya estaban todos anotados'); break; }
+      case 'gknow': { // ¿se conocen? sí → vínculo; no → no se vuelve a preguntar; no sé → se saltea por ahora
+        const k = pairKey(d.a, d.b);
+        if (d.v === '1') { await ensureRelation(+d.a, +d.b, 'grafo', +d.s || null); toast(`Anotado: ${firstName(cname(+d.a))} y ${firstName(cname(+d.b))} se conocen${+d.s === 3 ? ' bien' : ''}`); }
+        else if (d.v === '0') { const no = [...(S.data.settings.notKnown || []), k]; await api('PUT', '/api/settings', { notKnown: no }); S.data.settings.notKnown = no; }
+        else G.skip.add(k);
+        G.asks = null; if (route()[0] === 'hoy') { if (d.v !== 'skip') checkinDone(); render(); break; } if (d.v === '1') return refreshMap(); showGraphAsk(); break; }
       case 'notdup': { const no = [...(S.data.settings.notDup || []), pairKey(d.a, d.b)]; await api('PUT', '/api/settings', { notDup: no }); S.data.settings.notDup = no; render(); break; }
       case 'parsesave': await saveParsed(); break;
       case 'taskdone': { const t = S.data.tasks.find((x) => x.id === +d.id); Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); render(); toast('Hecho', { fn: async () => { Object.assign(t, await save('task', { ...t, done: false, doneAt: null })); render(); } }); break; }
@@ -2706,6 +2975,7 @@ async function saveParsed() {
   for (const i of q('.p-fav')) { const f = favs[i]; S.data.favors.push(await save('favor', { contactId: +f.contactId, dir: f.dir === 'recibi' ? 'recibi' : 'di', desc: f.desc, date: p.date || today() })); }
   for (const i of q('.p-idea')) { const x = p.ideas[i]; S.data.ideas.push(await save('idea', { title: x.title, needs: (x.needs || []).map((l) => ({ label: l })), fromId: null })); }
   const who = (id, name) => (id && C(id) ? +id : name ? newMap[norm(name)] || null : null);
+  for (const i of q('.p-ext')) { const x = p.extended[i]; const via = who(x.viaId, x.viaNewName); if (via && x.role) S.data.exts.push(await save('ext', { via, role: x.role, name: x.name || '', relation: x.relation || '', rubro: x.rubro || '', city: x.city || '', status: 'ok', source: 'nota', date: p.date || today(), reviewedAt: today() })); }
   for (const i of q('.p-task')) { const t = p.tasks[i]; if (t.title) S.data.tasks.push(await save('task', { title: t.title, contactId: who(t.contactId, t.newName), due: /^\d{4}-\d{2}-\d{2}$/.test(t.due || '') ? t.due : '', done: false, source: 'ia' })); }
   for (const i of q('.p-ev')) { const x = p.lifeEvents[i]; const c = C(who(x.contactId, x.newName)); if (c && x.event) Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text: x.event, date: /^\d{4}-\d{2}-\d{2}$/.test(x.date || '') ? x.date : '', at: today() }] })); }
   await consumePrefill();
@@ -2822,6 +3092,7 @@ document.addEventListener('submit', async (e) => {
       Object.assign(c, await save('contact', { ...c, events: [...(c.events || []), { text, date: document.getElementById('ev-d').value || '', at: today() }] }));
       closeSheet(); render(); return;
     }
+    if (f.id === 'fext') { await extSaveForm(f); return; }
     if (f.id === 'frel') {
       const ids = cpVal('rel-b'); if (!ids.length) { toast('Elegí al menos una persona'); return; }
       await ensureRelations(ids.map((b) => [+f.dataset.id, b]), 'manual'); closeSheet(); render();

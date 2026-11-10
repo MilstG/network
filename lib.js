@@ -92,6 +92,7 @@ function remapRefs(kind, data, from, to) {
   if (kind === 'trip') fixArr(d, 'seen');
   if (kind === 'gathering') ['attendees', 'met', 'followed'].forEach((k) => fixArr(d, k));
   if (kind === 'contact') fix(d, 'introducedBy');
+  if (kind === 'ext') fix(d, 'via');
   return ch ? d : null;
 }
 
@@ -108,6 +109,7 @@ function remapAll(kind, data, map) {
   if (kind === 'trip') arr(d, 'seen');
   if (kind === 'gathering') ['attendees', 'met', 'followed'].forEach((k) => arr(d, k));
   if (kind === 'contact') one(d, 'introducedBy');
+  if (kind === 'ext') one(d, 'via');
   return d;
 }
 // Mail reenviado (Postmark, SendGrid, Mailgun, Cloudflare/genérico) → texto para la bandeja
@@ -121,6 +123,16 @@ function emailToText(b = {}) {
   return text.length > 15000 ? text.slice(0, 15000) + '…' : text;
 }
 
+// Quiénes aparecen en un mail (De, Para, CC) → [{name, email}] sin repetir. Acepta texto "Ana <a@b.com>, c@d.com"
+// o las listas de Postmark (ToFull/CcFull) y Mailgun/SendGrid (to, cc, Cc).
+function emailPeople(b = {}) {
+  const out = []; const seen = new Set();
+  const add = (name, email) => { email = String(email || '').trim().toLowerCase(); if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(email) || seen.has(email)) return; seen.add(email); out.push({ name: String(name || '').replace(/^["']|["']$/g, '').trim(), email }); };
+  const parse = (v) => { if (!v) return; if (typeof v === 'object' && !Array.isArray(v)) return add(v.Name || v.name, v.Email || v.email); if (Array.isArray(v)) return v.forEach((x) => (typeof x === 'object' ? add(x.Name || x.name, x.Email || x.email) : parse(x)));
+    String(v).split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).forEach((part) => { const m = part.match(/^\s*(.*?)\s*<([^>]+)>\s*$/); if (m) add(m[1], m[2]); else add('', part); }); };
+  ['FromFull', 'From', 'from', 'sender', 'ToFull', 'To', 'to', 'CcFull', 'Cc', 'cc', 'CC'].forEach((k) => parse(b[k]));
+  return out.slice(0, 30);
+}
 // Vista de los datos sin ciertos contactos (papelera, o privados para Claude): saca al contacto y limpia lo que lo menciona.
 function hideContacts(by, ids) {
   const gone = ids instanceof Set ? ids : new Set([...ids].map(Number));
@@ -139,6 +151,7 @@ function hideContacts(by, ids) {
   out.request = (by.request || []).map((r) => (g(r.fromId) || g(r.resolvedBy) ? { ...r, fromId: g(r.fromId) ? null : r.fromId, fromName: g(r.fromId) ? r.fromName || names[r.fromId] || 'Alguien' : r.fromName, resolvedBy: g(r.resolvedBy) ? null : r.resolvedBy } : r));
   const arrs = (x, ks) => (ks.some((k) => Array.isArray(x[k]) && x[k].some(g)) ? { ...x, ...Object.fromEntries(ks.filter((k) => Array.isArray(x[k])).map((k) => [k, x[k].filter((v) => !g(v))])) } : x);
   out.trip = (by.trip || []).map((t) => arrs(t, ['seen']));
+  out.ext = (by.ext || []).filter((e) => !g(e.via)); // conocidos de un contacto oculto: se ocultan con él
   out.gathering = (by.gathering || []).map((e) => arrs(e, ['attendees', 'met', 'followed']));
   out.idea = (by.idea || []).map((i) => (g(i.fromId) || (i.needs || []).some((n) => g(n.contactId)) ? { ...i, fromId: g(i.fromId) ? null : i.fromId, needs: (i.needs || []).map((n) => (g(n.contactId) ? { ...n, contactId: null } : n)) } : i));
   return out;
@@ -153,4 +166,4 @@ function matchEventContacts(e, contacts) {
   return [...ids];
 }
 
-module.exports = { hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { emailPeople, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

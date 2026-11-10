@@ -329,3 +329,86 @@ test('mergeVoice: suma lo dictado a un contacto existente sin pisar nada', () =>
   assert.equal(m.notes, 'viejo\nnuevo'); assert.equal(m.introducedBy, 9);
   assert.equal(K.mergeVoice({ ...old, canHelp: 'Alquileres' }, { canHelp: 'alquileres' }).canHelp, 'Alquileres');
 });
+
+test('communities: encuentra los círculos reales y deja aparte a los sin vínculos', () => {
+  // dos triángulos unidos por un solo puente, y uno suelto
+  const ids = [1, 2, 3, 4, 5, 6, 7];
+  const edges = [[1, 2], [2, 3], [1, 3], [4, 5], [5, 6], [4, 6], [3, 4]];
+  const m = K.communities(ids, edges);
+  assert.equal(m.get(1), m.get(2)); assert.equal(m.get(2), m.get(3));
+  assert.equal(m.get(4), m.get(5)); assert.equal(m.get(5), m.get(6));
+  assert.notEqual(m.get(1), m.get(4));
+  assert.equal(m.get(7), -1);
+  assert.deepEqual([...K.communities(ids, edges)], [...m]); // determinista
+  assert.ok([...K.communities([1, 2], [])].every(([, g]) => g === -1));
+});
+
+test('forceStep: nadie se pisa y el resultado es siempre el mismo', () => {
+  const mk = () => Array.from({ length: 20 }, (_, i) => ({ x: 180 + (i % 3), y: 200 + (i % 2), r: 8, cx: 180, cy: 200 }));
+  const E = Array.from({ length: 19 }, (_, i) => ({ s: i, t: i + 1 }));
+  const a = K.forceStep(mk(), E, 200), b = K.forceStep(mk(), E, 200);
+  assert.deepEqual(a.map((n) => [n.x, n.y]), b.map((n) => [n.x, n.y]));
+  a.forEach((p, i) => a.slice(i + 1).forEach((q) => assert.ok(Math.hypot(p.x - q.x, p.y - q.y) >= 16 + 4 - 0.6)));
+  // un nodo fijo no se mueve
+  const f = mk(); f[0].fixed = true; f[0].x = 10; f[0].y = 10; K.forceStep(f, E, 50); assert.deepEqual([f[0].x, f[0].y], [10, 10]);
+});
+
+test('hull: envolvente convexa', () => {
+  const h = K.hull([[0, 0], [10, 0], [10, 10], [0, 10], [5, 5], [5, 0]]);
+  assert.equal(h.length, 4); assert.ok(!h.some(([x, y]) => x === 5 && y === 5));
+  assert.equal(K.hull([[1, 1], [2, 2]]).length, 2);
+});
+
+test('likelyPairs: sugiere a quién preguntar si se conocen, sin repetir lo cargado ni lo descartado', () => {
+  const contacts = [1, 2, 3, 4, 5, 6].map((id) => ({ id, rubros: [{ name: id < 4 ? 'Finanzas' : 'Salud' }] }));
+  contacts[4].introducedBy = 1; contacts[5].introducedBy = 1; // 5 y 6 los presentó 1
+  const relations = [[1, 3], [2, 3], [1, 4], [2, 4]].map(([a, b]) => ({ a, b })); // 1 y 2 tienen 2 amigos en común
+  const out = K.likelyPairs({ contacts, relations, interactions: [{ contactIds: [3, 4] }] });
+  const k = (p) => p.a + '-' + p.b;
+  assert.ok(out.some((p) => k(p) === '1-2' && p.why[0] === '2 amigos en común'));
+  assert.ok(out.some((p) => k(p) === '5-6' && p.why.includes('los presentó la misma persona')));
+  assert.ok(out.some((p) => k(p) === '3-4' && p.why.includes('los viste juntos')));
+  assert.ok(!out.some((p) => k(p) === '1-3')); // ya cargado
+  assert.ok(!K.likelyPairs({ contacts, relations, no: ['1-2'] }).some((p) => k(p) === '1-2'));
+});
+
+test('chatParticipants: saca quién habla en un grupo de WhatsApp (iOS y Android), sin el sistema', () => {
+  const ios = '[12/3/24, 10:15:22] Ana Gómez: hola\n[12/3/24, 10:16:01] Beto: qué tal\nsigue el mensaje\n[12/3/24, 10:17:00] Ana Gómez: dale\n‎[12/3/24, 10:18:00] Beto: ‎imagen omitida';
+  assert.deepEqual(K.chatParticipants(ios), ['Ana Gómez', 'Beto']);
+  const and = '12/3/24 10:15 - Los mensajes están cifrados de extremo a extremo.\n12/3/24 10:16 - Caro: buenas\n12/03/2024 10:17 - +54 9 11 5555-0001: hola';
+  assert.deepEqual(K.chatParticipants(and), ['Caro', '+54 9 11 5555-0001']);
+});
+
+test('matchNames: nombre completo, nombre + inicial, nombre único o teléfono', () => {
+  const cs = [{ id: 1, name: 'Ana Gómez' }, { id: 2, name: 'Beto Ruiz' }, { id: 3, name: 'Beto Paz', methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }] }, { id: 4, name: 'Caro' }];
+  const m = K.matchNames(['ana gomez', 'Beto R', 'Beto', 'Caro', '+54 9 11 5555-0001', 'Nadie'], cs);
+  assert.deepEqual(m.map((x) => x.id), [1, 2, null, 4, 3, null]);
+});
+
+test('linkCost: vínculo fuerte cuesta menos, débil y viejo cuesta más', () => {
+  assert.equal(K.linkCost({}), 2); assert.ok(K.linkCost({ strength: 3 }) < 2); assert.ok(K.linkCost({ strength: 1 }) > 2);
+  assert.ok(K.linkCost({ date: '2018-01-01' }, '2026-01-01') > K.linkCost({ date: '2025-06-01' }, '2026-01-01'));
+  // el camino más cálido prefiere el vínculo fuerte
+  const contacts = [{ id: 1, closeness: 4 }, { id: 2, closeness: 4 }, { id: 3, closeness: 1 }];
+  const adj = new Map([[1, new Set([3])], [2, new Set([3])], [3, new Set([1, 2])]]);
+  const w = (a, b) => (a + b === 5 ? 1.2 : 3.2); // 2-3 fuerte, 1-3 débil
+  assert.deepEqual(K.warmPath(contacts, adj, 3, w).path, [0, 2, 3]);
+});
+
+test('staleSeeks: cercanos con una búsqueda sin revisar hace 90 días', () => {
+  const cs = [{ id: 1, closeness: 4, seeks: 'local', seeksAt: '2025-01-01' }, { id: 2, closeness: 4, seeks: 'socio', seeksAt: '2025-12-20' }, { id: 3, closeness: 2, seeks: 'x', seeksAt: '2024-01-01' }, { id: 4, closeness: 5, seeks: '' }];
+  assert.deepEqual(K.staleSeeks(cs, '2026-01-10').map((c) => c.id), [1]);
+});
+
+test('outcomeBoost: los cruces de rubros que funcionaron suben, los que no, bajan', () => {
+  const g = (id) => ({ 1: 'A', 2: 'B', 3: 'A', 4: 'B', 5: 'C', 6: 'D' })[id];
+  const ok = [1, 2, 3, 4].map(() => ({ a: 1, b: 2, status: 'dio_fruto' })); const bad = [1, 2, 3, 4].map(() => ({ a: 5, b: 6, status: 'descartada' }));
+  const f = K.outcomeBoost([...ok, ...bad, { a: 3, b: 4, status: 'consultando' }], g);
+  assert.ok(f('B', 'A') > 1.2); assert.ok(f('C', 'D') < 0.8); assert.equal(f('A', 'C'), 1);
+});
+
+test('likelyPairs: usa el motivo de cada encuentro (mail, reunión)', () => {
+  const contacts = [{ id: 1 }, { id: 2 }];
+  const out = K.likelyPairs({ contacts, interactions: [{ contactIds: [1, 2], why: 'estaban en el mismo mail', pts: 2 }] });
+  assert.deepEqual(out[0].why, ['estaban en el mismo mail']);
+});

@@ -252,6 +252,42 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(bb && bb.y > 40 && bb.y + bb.height < 780, 'en escritorio el panel queda centrado, no pegado abajo');
     await p.click('#sheet [data-act=close]'); await p.setViewportSize({ width: 402, height: 874 }); await wait(300);
 
+    console.log('Red extendida');
+    await p.goto(U + '#/contacto/' + ana.id); await wait(400); await p.click('[data-act=extadd]'); await wait(300);
+    await p.fill('#x-role', 'escribana'); await p.fill('#x-rel', 'cuñada'); await p.click('#fext button[type=submit]'); await wait(700);
+    d = await data(); const esc1 = d.exts.find((e) => e.role === 'escribana');
+    ok(esc1 && esc1.via === ana.id && esc1.status === 'ok', 'anota a quién conoce un contacto fuera de tu red');
+    ok(await p.locator('.person:has-text("escribana")').count() === 1, 'aparece en su ficha');
+    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'escribana'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(await p.locator('.section:has-text("Conocidos de tus contactos")').count() === 1 && await p.locator('[data-act=extintro]').count() >= 1, '¿Quién hace…? la encuentra vía quien la conoce');
+    await p.fill('#w-q', 'veterinario'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(await p.locator('[data-act=extask]').count() >= 1, 'si nadie lo hace, propone a quién preguntarle');
+    await p.click('[data-act=extask] >> nth=0'); await wait(800);
+    d = await data(); ok(d.exts.some((e) => e.status === 'pendiente' && e.role === 'veterinario'), 'queda pendiente la respuesta');
+    if (await p.locator('#sheet [data-act=close]').count()) await p.click('#sheet [data-act=close] >> nth=0');
+    await api('PUT', '/api/settings', { requestLink: 'new' }); const tok = (await data()).settings.requestLink.token;
+    let pr = await fetch(U + 'conocidos/' + tok); ok(pr.ok && /A quién me podrías presentar/.test(await pr.text()), 'la página pública de conocidos abre');
+    pr = await fetch(U + 'api/public/ext/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Edu', contact: '', people: [{ role: 'dueño de una bodega +54 9 11 4444 5555', relation: 'primo', city: 'Mendoza' }] }) });
+    d = await data(); const nx = d.exts.find((e) => e.status === 'nuevo');
+    ok(pr.ok && nx && nx.role === 'dueño de una bodega', 'el link guarda lo que te contaron, sin teléfonos');
+    await p.goto(U + '#/hoy'); await p.reload(); await wait(1200);
+    ok(await p.locator('.card:has-text("te contó que conoce a")').count() === 1, 'Hoy te pide confirmarlo');
+    await p.click('[data-act=extaccept]'); await wait(300); await p.fill('#x-via-q', 'Edu'); await wait(200); await p.press('#x-via-q', 'Enter'); await wait(200);
+    await p.click('#fext button[type=submit]'); await wait(800);
+    d = await data(); const nx2 = d.exts.find((e) => e.id === nx.id); ok(nx2?.status === 'ok' && nx2?.via === edu.id, 'confirmado y anotado a quien lo conoce');
+    await p.goto(U + '#/contacto/' + ana.id); await wait(400); await p.click('.person:has-text("escribana")'); await wait(300); await p.click('#sheet [data-act=extpromote]'); await wait(1000);
+    d = await data(); const nc = d.contacts.find((c) => c.name === 'Escribana');
+    ok(nc && nc.introducedBy === ana.id && !d.exts.some((e) => e.id === esc1.id), 'pasarlo a contacto lo carga con quién te lo presentó');
+
+    console.log('Grupo de WhatsApp');
+    await p.goto(U + '#/importar'); await wait(400);
+    await p.fill('#wa-text', '[1/2/25, 10:00:00] Ana Abre: hola\n[1/2/25, 10:01:00] Caro Chef: buenas\n[1/2/25, 10:02:00] Zeta Nadie: hey\n[1/2/25, 10:03:00] Edu Busca: dale');
+    await p.click('[data-act=waparse]'); await wait(300);
+    ok(await p.locator('#wa-res .wa-on').count() === 3 && await p.locator('#wa-res:has-text("Zeta Nadie")').count() === 1, 'reconoce a los del grupo que están en tu red');
+    await p.click('[data-act=wasave]'); await wait(900);
+    d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
+    ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
+
     console.log('Papelera');
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
     d = await data(); ok(d.trash.some((c) => c.id === dani.id) && !d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'borrar manda a la papelera y oculta sus vínculos');

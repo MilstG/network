@@ -20,7 +20,7 @@ const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-5';
 const CLAUDE_EFFORT = process.env.CLAUDE_EFFORT ?? 'medium'; // low | medium | high | xhigh | max; vacío = no mandarlo
 const ANTHROPIC_BASE_URL = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
 // Tipos que maneja el cliente. Internos (no se exponen ni se tocan por CRUD): setting, pushsub, session, apitoken, passkey, backup.
-const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering'];
+const KINDS = ['contact', 'relation', 'interaction', 'request', 'idea', 'intro', 'favor', 'inbox', 'task', 'trip', 'gathering', 'ext'];
 
 if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL (agregá Postgres en Railway).'); process.exit(1); }
 if (!APP_PASSWORD) console.warn('ATENCIÓN: APP_PASSWORD no está definida; nadie va a poder entrar.');
@@ -216,7 +216,10 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
     if (!(await tokenOk(bearer(req)))) return res.status(401).json({ error: 'Token inválido' });
     const text = lib.emailToText(req.body || {});
     if (!text.trim()) return res.json({ ok: true, skipped: true });
-    const it = await insert('inbox', { type: 'share', source: 'mail', text, date: localDate() });
+    // quiénes estaban en el mail: los que son contactos quedan anotados (sirve para "¿se conocen?")
+    const people = lib.emailPeople(req.body || {}); const { contact: cs } = await loadAll();
+    const contactIds = [...new Set(people.map((p) => cs.find((c) => core.emailsOf(c).includes(p.email))?.id).filter(Boolean))];
+    const it = await insert('inbox', { type: 'share', source: 'mail', text, date: localDate(), contactIds, people: people.map((p) => p.name || p.email).slice(0, 15) });
     pushAll({ title: 'Mail en la bandeja', body: text.split('\n').slice(0, 2).join(' · ').slice(0, 140), url: '/#/bandeja/' + it.id }).catch(() => {});
     res.json({ ok: true, id: it.id });
   } catch (e) { next(e); }
@@ -259,6 +262,27 @@ app.post('/api/public/optin/:token', async (req, res, next) => {
     const who = nm[+d[s]] || 'Alguien', with_ = nm[+d[o.other]] || 'la otra persona';
     const both = d.aOk === true && d.bOk === true;
     pushAll({ title: both ? `¡Los dos dijeron que sí!` : answer === 'si' ? `${who} dijo que sí` : `${who} prefiere no`, body: both ? `Ya podés presentar a ${nm[+d.a] || ''} y ${nm[+d.b] || ''}.` : `A conocer a ${with_}.${note ? ' "' + note.slice(0, 100) + '"' : ''}`, url: '/#/conectar', tag: 'optin-' + o.id }).catch(() => {});
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+// ---------- link público: "¿a quién me podrías presentar?" (mismo link activado que /pedir) ----------
+// Solo se guarda qué hace cada persona y qué es de quien la cuenta: nada de teléfonos ni mails de terceros.
+app.get('/conocidos/:token', async (req, res, next) => {
+  try { const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).send('Este link no existe o fue desactivado.'); res.sendFile(path.join(__dirname, 'public', 'conocidos.html')); } catch (e) { next(e); }
+});
+app.post('/api/public/ext/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'conocidos', 6, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
+    const b = req.body || {}; if (b.website) return res.json({ ok: true });
+    const name = String(b.name || '').trim().slice(0, 120), contact = String(b.contact || '').trim().slice(0, 160);
+    const strip = (v, n) => String(v || '').replace(/\+?\d[\d\s().-]{6,}\d/g, '').replace(/\S+@\S+/g, '').trim().slice(0, n); // sin teléfonos ni mails de terceros
+    const people = (Array.isArray(b.people) ? b.people : []).slice(0, 8).map((x) => ({ name: strip(x?.name, 80), role: strip(x?.role, 160), relation: strip(x?.relation, 80), city: strip(x?.city, 80) })).filter((x) => x.role);
+    if (!name || !people.length) return res.status(400).json({ error: 'Completá tu nombre y al menos a qué se dedica una persona' });
+    const { contact: cs } = await loadAll(); const cd = core.digits(contact); const ce = contact.toLowerCase();
+    const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)));
+    for (const x of people) await insert('ext', { ...x, rubro: '', via: match ? match.id : null, viaName: match ? '' : name, status: 'nuevo', source: 'link', date: localDate() });
+    pushAll({ title: `${name} te contó a quién conoce`, body: people.map((x) => x.role).join(' · ').slice(0, 140), url: '/#/hoy' }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -374,7 +398,7 @@ async function exportData() {
   const d = await loadAll({ raw: true });
   const out = { app: 'red', version: 2, exportedAt: new Date().toISOString(), data: {} };
   KINDS.forEach((k) => (out.data[k + 's'] = d[k]));
-  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes'), myName: await getSetting('myName') };
+  out.settings = { about: await getSetting('about'), icsUrl: await getSetting('icsUrl'), aiMatch: await getSetting('aiMatch'), digest: await getSetting('digest'), bridgeMin: await getSetting('bridgeMin'), notDup: await getSetting('notDup'), notKnown: await getSetting('notKnown'), sugLevel: await getSetting('sugLevel'), aiNotes: await getSetting('aiNotes'), myName: await getSetting('myName') };
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
@@ -427,7 +451,7 @@ app.post('/api/restore', async (req, res, next) => {
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
     const st = b.settings || {};
     for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
-    await setSetting('aiMatch', null); await setSetting('notDup', []);
+    await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); // los ids cambian al restaurar
     scheduleTagging();
     res.json({ ok: true, counts: countsOf(b) });
   } catch (e) { next(e); }
@@ -441,7 +465,7 @@ app.get('/api/all', async (req, res, next) => {
   try {
     const syncAt = (await pool.query('SELECT now() AS t')).rows[0].t; // antes de leer: lo que cambie mientras tanto entra la próxima vez
     // índice liviano (sin los datos): alcanza para saber qué hay, qué está en la papelera y qué esconder
-    const { rows: idx } = await pool.query(`SELECT id, kind, data->>'a' AS a, data->>'b' AS b, data->>'contactId' AS cid, (data ? 'deletedAt') AS del FROM items WHERE kind = ANY($1) ORDER BY id`, [KINDS]);
+    const { rows: idx } = await pool.query(`SELECT id, kind, data->>'a' AS a, data->>'b' AS b, data->>'contactId' AS cid, data->>'via' AS via, (data ? 'deletedAt') AS del FROM items WHERE kind = ANY($1) ORDER BY id`, [KINDS]);
     const gone = new Set(idx.filter((r) => r.kind === 'contact' && r.del).map((r) => r.id));
     const trashKey = sha256([...gone].sort((a, b) => a - b).join(',')).slice(0, 16);
     const since = Date.parse(String(req.query.since || ''));
@@ -454,14 +478,14 @@ app.get('/api/all', async (req, res, next) => {
       d = lib.hideContacts(by, gone);
       d.trash = gone.size ? (await pool.query(`SELECT * FROM items WHERE kind='contact' AND data ? 'deletedAt' ORDER BY id`)).rows.map(row) : [];
       const g = (v) => v != null && gone.has(+v);
-      const visible = (r) => !(r.kind === 'contact' && r.del) && !((r.kind === 'relation' || r.kind === 'intro') && (g(r.a) || g(r.b))) && !(r.kind === 'favor' && g(r.cid));
+      const visible = (r) => !(r.kind === 'contact' && r.del) && !((r.kind === 'relation' || r.kind === 'intro') && (g(r.a) || g(r.b))) && !(r.kind === 'favor' && g(r.cid)) && !(r.kind === 'ext' && g(r.via));
       out.partial = true; out.ids = Object.fromEntries(KINDS.map((k) => [k + 's', []])); idx.forEach((r) => { if (visible(r)) out.ids[r.kind + 's'].push(r.id); });
     } else d = await loadAll();
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!process.env.CALENDAR_ICS_URL, notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -515,6 +539,7 @@ async function purgeContact(client, id) {
   await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, 'contact']);
   await client.query(`DELETE FROM items WHERE kind IN ('relation','intro') AND ((data->>'a')::int=$1 OR (data->>'b')::int=$1)`, [id]);
   await client.query(`DELETE FROM items WHERE kind='favor' AND (data->>'contactId')::int=$1`, [id]);
+  await client.query(`DELETE FROM items WHERE kind='ext' AND (data->>'via')::int=$1`, [id]); // sus conocidos se van con él
   await client.query(`UPDATE items SET updated_at = now(), data = jsonb_set(data,'{contactIds}',
     COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements(data->'contactIds') x WHERE x::text <> $1::text), '[]'::jsonb))
     WHERE kind='interaction' AND data ? 'contactIds'`, [id]);
@@ -567,6 +592,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
+    if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
     if ('myName' in req.body) await setSetting('myName', String(req.body.myName || '').trim().slice(0, 80));
@@ -616,9 +642,9 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     // reescribir referencias al contacto borrado (solo las filas que lo mencionan)
     const sid = String(dropId);
     const { rows: items } = await client.query(`SELECT id, kind, data FROM items WHERE kind = ANY($1) AND (
-        data->>'a' = $2 OR data->>'b' = $2 OR data->>'contactId' = $2 OR data->>'fromId' = $2 OR data->>'resolvedBy' = $2 OR data->>'introducedBy' = $2
+        data->>'a' = $2 OR data->>'b' = $2 OR data->>'contactId' = $2 OR data->>'fromId' = $2 OR data->>'resolvedBy' = $2 OR data->>'introducedBy' = $2 OR data->>'via' = $2
         OR data->'contactIds' @> $3::jsonb OR data->'needs' @> $4::jsonb OR data->'seen' @> $3::jsonb OR data->'attendees' @> $3::jsonb OR data->'met' @> $3::jsonb OR data->'followed' @> $3::jsonb)`,
-      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact', 'task', 'trip', 'gathering'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
+      [['relation', 'intro', 'favor', 'interaction', 'inbox', 'request', 'idea', 'contact', 'task', 'trip', 'gathering', 'ext'], sid, JSON.stringify([dropId]), JSON.stringify([{ contactId: dropId }])]);
     for (const it of items) {
       const nd = lib.remapRefs(it.kind, it.data, dropId, keepId);
       if (!nd) continue;
@@ -663,7 +689,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
 // Vínculos en lote (ej: todos los que estuvieron en un encuentro se conocen entre sí)
 app.post('/api/relations/bulk', async (req, res, next) => {
   try {
-    const source = String(req.body.source || 'manual');
+    const source = String(req.body.source || 'manual'); const strength = [1, 2, 3].includes(+req.body.strength) ? +req.body.strength : null;
     const { rows } = await pool.query(`SELECT data FROM items WHERE kind='relation'`);
     const have = new Set(rows.map((r) => [+r.data.a, +r.data.b].sort((x, y) => x - y).join('-')));
     const { rows: cs } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`); const ids = new Set(cs.map((r) => r.id));
@@ -671,7 +697,7 @@ app.post('/api/relations/bulk', async (req, res, next) => {
     for (const [a, b] of (req.body.pairs || []).slice(0, 5000)) {
       const k = [+a, +b].sort((x, y) => x - y).join('-');
       if (+a === +b || have.has(k) || !ids.has(+a) || !ids.has(+b)) continue;
-      have.add(k); out.push(await insert('relation', { a: +a, b: +b, source }));
+      have.add(k); out.push(await insert('relation', { a: +a, b: +b, source, ...(strength ? { strength } : {}), date: localDate() }));
     }
     res.json({ created: out });
   } catch (e) { next(e); }
@@ -844,6 +870,7 @@ Devolvé:
   "requests": [{"fromId": id o null si el pedido es del usuario, "fromNewName":"nombre si es nuevo", "need":"qué necesita"}],
   "favors": [{"contactId": id existente, "dir":"di|recibi", "desc":"..."}],
   "ideas": [{"title":"...","needs":["qué hace falta"]}],
+  "extended": [{"viaId": id existente que la conoce o null, "viaNewName":"si quien la conoce es alguien nuevo de newContacts", "name":"nombre si se dijo, si no vacío", "role":"qué hace (ej: escribano, dueño de una bodega)", "rubro":"rubro corto", "relation":"qué es de esa persona (cuñado, socio, ex jefe…) o vacío", "city":"dónde está si se dijo"}] (personas que el usuario NO conoció pero que un contacto conoce y mencionó; las que el usuario conoció van en newContacts; nunca pongas teléfonos ni mails),
   "tasks": [{"title":"lo que el usuario quedó en hacer, en infinitivo (ej: mandarle el contacto del contador)","contactId": id existente o null,"newName":"si es alguien nuevo","due":"YYYY-MM-DD si se dijo cuándo (el viernes → la fecha de ese viernes), si no vacío"}],
   "lifeEvents": [{"contactId": id existente o null,"newName":"si es alguien nuevo","event":"novedad de vida o trabajo (cambió de trabajo, se mudó, tuvo un hijo, se casó, lanzó algo, levantó inversión…)","date":"YYYY-MM-DD o vacío"}]
 }

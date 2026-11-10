@@ -226,9 +226,10 @@
     return CB;
   }
   // Camino más cálido desde vos (id 0). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
-  function warmPath(contacts, adj, targetId) {
+  // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
+  function warmPath(contacts, adj, targetId, linkCost = null) {
     const dist = new Map([[0, 0]]), prev = new Map(), done = new Set();
-    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, 2]));
+    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, linkCost ? linkCost(v, w) : 2]));
     for (;;) {
       let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
       if (u === null || u === +targetId) break; done.add(u);
@@ -276,6 +277,156 @@
       if (worst < 0.1) break;
     }
     return new Map(P.map((p) => [p.id, xy(p).map(r1)]));
+  }
+
+
+  // ---------- datos: vínculos y necesidades ----------
+  // Fuerza de un vínculo (1 apenas · 2 normal · 3 mucho) → costo para el camino más cálido; los viejos sin
+  // novedad pesan un poco más. rel: {strength, date|createdAt}
+  function linkCost(rel, today) {
+    const st = Math.min(3, Math.max(1, +rel?.strength || 2)); const base = { 1: 3.2, 2: 2, 3: 1.2 }[st];
+    const d = rel?.date || String(rel?.createdAt || '').slice(0, 10); if (!d || !today) return base;
+    const yrs = (Date.parse(today) - Date.parse(d)) / (365 * 864e5); return Math.round((base + Math.max(0, Math.min(1, (yrs - 2) / 4)) * 0.8) * 100) / 100;
+  }
+  // Participantes de un chat de grupo exportado de WhatsApp (iOS "[d/m/aa, hh:mm:ss] Nombre: …" o
+  // Android "d/m/aa hh:mm - Nombre: …"). Sin mensajes del sistema; en orden de aparición.
+  function chatParticipants(text) {
+    const out = []; const seen = new Set();
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      const m = line.replace(/^[‎‏﻿]+/, '').match(/^\[?\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?\]?\s*(?:-\s*)?([^:]{1,60}?):\s/i);
+      if (!m) return; const name = m[1].replace(/[‎‏‪-‮~]/g, '').trim();
+      if (!name || /^(tú|tu|you|vos)$/i.test(name) || seen.has(norm(name))) return; seen.add(norm(name)); out.push(name);
+    });
+    return out;
+  }
+  // Empareja nombres sueltos con contactos: exacto, o nombre + inicial del apellido, o un solo contacto con ese nombre.
+  // También reconoce teléfonos (+54 9 11 …) contra los teléfonos guardados. → [{name, id|null}]
+  function matchNames(names, contacts) {
+    const full = new Map(); const first = new Map(); const phones = new Map();
+    contacts.forEach((c) => { const n = norm(c.name).trim(); full.set(n, c.id); const f = n.split(/\s+/)[0]; if (!first.has(f)) first.set(f, []); first.get(f).push(c);
+      (c.methods || []).forEach((m) => { if (m.type === 'phone' || m.type === 'whatsapp') { const d = digits(m.value).slice(-8); if (d.length === 8) phones.set(d, c.id); } }); });
+    return names.map((name) => {
+      const n = norm(name).trim(); const dg = digits(name); if (dg.length >= 8 && phones.has(dg.slice(-8))) return { name, id: phones.get(dg.slice(-8)) };
+      if (full.has(n)) return { name, id: full.get(n) };
+      const [f, ...rest] = n.split(/\s+/); const cands = first.get(f) || [];
+      const ini = rest[0]?.[0]; const byIni = ini ? cands.filter((c) => norm(c.name).split(/\s+/)[1]?.[0] === ini) : [];
+      if (byIni.length === 1) return { name, id: byIni[0].id };
+      if (!rest.length && cands.length === 1) return { name, id: cands[0].id };
+      return { name, id: null };
+    });
+  }
+  // Necesidades viejas: gente cercana (3+) con algo que busca y que no se revisó en `days` días.
+  function staleSeeks(contacts, today, days = 90) {
+    const t = Date.parse(today);
+    return contacts.filter((c) => (c.closeness || 2) >= 3 && String(c.seeks || '').trim() && (t - Date.parse(c.seeksAt || String(c.createdAt || today).slice(0, 10))) / 864e5 >= days)
+      .sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || String(a.seeksAt || '').localeCompare(String(b.seeksAt || '')));
+  }
+
+
+  // Qué intros te funcionaron: por cada par de rubros, cuántas dieron fruto contra cuántas no (con suavizado).
+  // intros: [{a, b, status}], groupOf(id) → rubro. Devuelve (ga, gb) → factor entre 0.7 y 1.4 para las sugerencias.
+  function outcomeBoost(intros, groupOf) {
+    const m = new Map(); const key = (x, y) => [x || '', y || ''].sort().join('|');
+    intros.forEach((i) => { const ok = i.status === 'dio_fruto' ? 1 : i.status === 'descartada' || i.status === 'no_funciono' ? 0 : null; if (ok == null) return;
+      const k = key(groupOf(i.a), groupOf(i.b)); const x = m.get(k) || { ok: 0, n: 0 }; x.ok += ok; x.n += 1; m.set(k, x); });
+    // neutro = 1; se aleja de 1 según la tasa de éxito y cuántas hubo (con 4 o más pesa del todo)
+    return (ga, gb) => { const x = m.get(key(ga, gb)); if (!x) return 1; const rate = (x.ok + 1) / (x.n + 2); return Math.round(Math.min(1.4, Math.max(0.7, 1 + (rate - 0.5) * 0.8 * Math.min(1, x.n / 4))) * 100) / 100; };
+  }
+  // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
+  // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
+  // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
+  // (0 = el más grande) o -1 si no tiene vínculos cargados.
+  function communities(ids, edges) {
+    const idx = new Map(ids.map((id, i) => [id, i])); let n = ids.length;
+    let adj = Array.from({ length: n }, () => new Map()); let deg = new Array(n).fill(0); let m2 = 0;
+    edges.forEach(([a, b]) => { const i = idx.get(a), j = idx.get(b); if (i == null || j == null || i === j || adj[i].has(j)) return; adj[i].set(j, 1); adj[j].set(i, 1); deg[i]++; deg[j]++; m2 += 2; });
+    const lone = deg.map((d) => d === 0); let member = ids.map((_, i) => i);
+    if (m2) for (let level = 0; level < 12; level++) {
+      const c = Array.from({ length: n }, (_, i) => i); const tot = deg.slice(); let movedAny = false;
+      for (let pass = 0; pass < 30; pass++) {
+        let moved = false;
+        for (let i = 0; i < n; i++) {
+          const ci = c[i]; tot[ci] -= deg[i];
+          const w = new Map(); adj[i].forEach((wt, j) => { if (j !== i) w.set(c[j], (w.get(c[j]) || 0) + wt); });
+          let best = ci, bestG = (w.get(ci) || 0) - (tot[ci] * deg[i]) / m2;
+          w.forEach((wc, cc) => { const g = wc - (tot[cc] * deg[i]) / m2; if (g > bestG + 1e-9) { bestG = g; best = cc; } });
+          c[i] = best; tot[best] += deg[i]; if (best !== ci) { moved = true; movedAny = true; }
+        }
+        if (!moved) break;
+      }
+      if (!movedAny) break;
+      const ren = new Map(); c.forEach((x) => { if (!ren.has(x)) ren.set(x, ren.size); });
+      const nadj = Array.from({ length: ren.size }, () => new Map()); const ndeg = new Array(ren.size).fill(0);
+      for (let i = 0; i < n; i++) { const a = ren.get(c[i]); ndeg[a] += deg[i]; adj[i].forEach((wt, j) => { const b = ren.get(c[j]); if (a !== b) nadj[a].set(b, (nadj[a].get(b) || 0) + wt); }); }
+      member = member.map((s) => ren.get(c[s])); adj = nadj; deg = ndeg; n = ren.size;
+    }
+    const size = new Map(); member.forEach((g, i) => { if (!lone[i]) size.set(g, (size.get(g) || 0) + 1); });
+    const first = new Map(); member.forEach((g, i) => { if (!lone[i] && !first.has(g)) first.set(g, i); });
+    const order = [...size.keys()].sort((a, b) => size.get(b) - size.get(a) || first.get(a) - first.get(b));
+    const rank = new Map(order.map((g, i) => [g, i]));
+    return new Map(ids.map((id, i) => [id, lone[i] ? -1 : rank.get(member[i])]));
+  }
+  // Azar con semilla: el mismo dibujo cada vez
+  const seeded = (s) => () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  // Fuerzas: repulsión, un resorte por vínculo, atracción suave al centro de su círculo y choque (nadie se pisa).
+  // nodes: [{x, y, r, cx?, cy?, fixed?, drag?}] (se modifican), edges: [{s, t, w}] índices. alpha0: energía inicial.
+  function forceStep(nodes, edges, steps, { w = 360, h = 400, gap = 4, alpha0 = 1, len = 46, seed = 7 } = {}) {
+    const rnd = seeded(seed); const N = nodes; const rep = 520 * Math.min(1, Math.sqrt(50 / Math.max(N.length, 1)));
+    N.forEach((n) => { n.vx = n.vx || 0; n.vy = n.vy || 0; });
+    // choque: se separan de verdad, no solo se empujan; repite hasta que no quede nada encimado (o se acaben las vueltas)
+    const collide = (passes) => { for (let k = 0; k < passes; k++) { let worst = 0; for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
+      const a = N[i], b = N[j]; let dx = b.x - a.x, dy = b.y - a.y; let d = Math.hypot(dx, dy); const need = a.r + b.r + gap; if (d >= need) continue;
+      if (d < 0.01) { dx = rnd() - 0.5; dy = rnd() - 0.5; d = Math.hypot(dx, dy); }
+      const ma = a.fixed || a.drag ? 0 : 1, mb = b.fixed || b.drag ? 0 : 1; if (!ma && !mb) continue; const push = (need - d) / (ma + mb) / d; worst = Math.max(worst, need - d);
+      a.x -= dx * push * ma; a.y -= dy * push * ma; b.x += dx * push * mb; b.y += dy * push * mb;
+    } if (worst < 0.3) return; } };
+    for (let it = 0; it < steps; it++) {
+      const alpha = alpha0 * (1 - it / Math.max(steps, 1)) + 0.02;
+      for (let i = 0; i < N.length; i++) for (let j = i + 1; j < N.length; j++) {
+        const a = N[i], b = N[j]; let dx = a.x - b.x, dy = a.y - b.y; let d2 = dx * dx + dy * dy; if (d2 > 25000) continue;
+        if (d2 < 0.01) { dx = rnd() - 0.5; dy = rnd() - 0.5; d2 = dx * dx + dy * dy; }
+        const d = Math.sqrt(d2), f = (rep * alpha) / d2; dx /= d; dy /= d; a.vx += dx * f; a.vy += dy * f; b.vx -= dx * f; b.vy -= dy * f;
+      }
+      edges.forEach((e) => { const a = N[e.s], b = N[e.t]; const dx = b.x - a.x, dy = b.y - a.y; const d = Math.hypot(dx, dy) || 1; const f = (d - len - a.r - b.r) * 0.05 * (e.w || 1) * alpha; a.vx += (dx / d) * f; a.vy += (dy / d) * f; b.vx -= (dx / d) * f; b.vy -= (dy / d) * f; });
+      N.forEach((n) => {
+        if (n.fixed || n.drag) { n.vx = n.vy = 0; return; }
+        if (n.cx != null) { n.vx += (n.cx - n.x) * 0.025 * alpha; n.vy += (n.cy - n.y) * 0.025 * alpha; }
+        n.vx += (w / 2 - n.x) * 0.002 * alpha; n.vy += (h / 2 - n.y) * 0.002 * alpha;
+        n.x += Math.max(-10, Math.min(10, n.vx)); n.y += Math.max(-10, Math.min(10, n.vy)); n.vx *= 0.55; n.vy *= 0.55;
+      });
+      collide(2);
+    }
+    collide(60); // al final, que no quede nadie encimado (en grupos apretados hace falta más de una vuelta)
+    N.forEach((n) => { n.x = r1(n.x); n.y = r1(n.y); });
+    return N;
+  }
+  // Envolvente convexa (cadena monótona). points: [[x, y]] → [[x, y]] en orden
+  function hull(points) {
+    const P = [...new Map(points.map((p) => [p.join(','), p])).values()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (P.length < 3) return P;
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], up = [];
+    P.forEach((p) => { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); });
+    P.slice().reverse().forEach((p) => { while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); });
+    return lo.slice(0, -1).concat(up.slice(0, -1));
+  }
+  // Parejas que probablemente se conocen y no están cargadas: amigos en común, mismo presentador,
+  // mismo evento o encuentro, mismo rubro. → [{a, b, score, why}] de mayor a menor
+  function likelyPairs({ contacts, relations = [], gatherings = [], interactions = [], no = [] }) {
+    const ids = new Set(contacts.map((c) => c.id)); const key = (a, b) => [+a, +b].sort((x, y) => x - y).join('-');
+    const have = new Set(relations.map((r) => key(r.a, r.b))); const skip = new Set(no.map(String));
+    const adj = new Map([...ids].map((id) => [id, new Set()])); relations.forEach((r) => { if (ids.has(r.a) && ids.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
+    const S = new Map(); const add = (a, b, pts, why) => { a = +a; b = +b; if (a === b || !ids.has(a) || !ids.has(b)) return; const k = key(a, b); if (have.has(k) || skip.has(k)) return; if (!S.has(k)) S.set(k, { a: Math.min(a, b), b: Math.max(a, b), score: 0, why: [] }); const x = S.get(k); x.score += pts; if (why && !x.why.includes(why)) x.why.push(why); };
+    // amigos en común (cierre de triángulos)
+    adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, 'amigos en común'); });
+    S.forEach((x) => { const n = [...adj.get(x.a)].filter((y) => adj.get(x.b).has(y)).length; x.common = n; x.score = n >= 2 ? n * 1.5 : 0; if (n < 2) x.why = []; });
+    const byIntro = new Map(); contacts.forEach((c) => { if (c.introducedBy) { if (!byIntro.has(+c.introducedBy)) byIntro.set(+c.introducedBy, []); byIntro.get(+c.introducedBy).push(c.id); } });
+    byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, 'los presentó la misma persona'); });
+    gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, `estuvieron en ${e.title || 'el mismo evento'}`); });
+    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || 'los viste juntos'); });
+    const rub = (c) => norm((c.rubros || [])[0]?.name || ''); const byRub = new Map(); contacts.forEach((c) => { const r = rub(c); if (!r) return; if (!byRub.has(r)) byRub.set(r, []); byRub.get(r).push(c.id); });
+    S.forEach((x) => { if (x.score <= 0) return; const ca = contacts.find((c) => c.id === x.a), cb = contacts.find((c) => c.id === x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
+    return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [`${x.common} amigos en común`] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
   }
   // Sector de corona circular (para teñir cada rubro en los anillos)
   function annular(cx, cy, ri, ro, a1, a2) {
@@ -556,5 +707,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, linkCost, chatParticipants, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });
