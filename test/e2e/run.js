@@ -14,7 +14,7 @@ const ok = (cond, msg) => { checks++; if (!cond) { fails.push(msg); console.log(
 // Claude simulado: responde según qué se le pide
 const mock = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
-    const j = JSON.parse(b || '{}'); const sys = j.system || ''; const msg = JSON.stringify(j.messages || '');
+    const j = JSON.parse(b || '{}'); const sys = typeof j.system === 'string' ? j.system : JSON.stringify(j.system || ''); const msg = JSON.stringify(j.messages || '') + (typeof j.system === 'string' ? '' : sys); // el contexto de la red llega como bloque de sistema
     let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
@@ -31,7 +31,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
 
 (async () => {
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
-  if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); await c.end(); }
+  if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
   const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
@@ -336,6 +336,82 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
     d = await data(); ok(d.trash.some((c) => c.id === dani.id) && !d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'borrar manda a la papelera y oculta sus vínculos');
     await p.click('#toast button'); await wait(900); d = await data(); ok(d.contacts.some((c) => c.id === dani.id) && d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'deshacer lo recupera con sus vínculos');
+
+    console.log('Invitados y red extendida');
+    const lau = await api('POST', '/api/contact', { name: 'Laura Invitada', closeness: 3, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0100' }] });
+    await api('POST', '/api/contact', { name: 'Carlos Común', closeness: 3, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0300' }] });
+    await p.goto(U + '#/contacto/' + lau.id); await p.reload(); await wait(1200);
+    await p.click('[data-act=xinvite]'); await wait(300); await p.click('[data-act=xinvitego]'); await wait(800);
+    const inviteUrl = await p.locator('#xi-out [data-act=copy]').getAttribute('data-v').catch(() => '');
+    ok(/\/sumate\/[\w-]{20,}$/.test(inviteUrl || ''), 'crea el link de invitación desde la ficha');
+    await p.click('[data-act=close]'); await wait(200);
+    const mctx = await browser.newContext({ viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
+    mp.on('pageerror', (e) => errs.push('invitada: ' + e.message)); mp.on('dialog', (dg) => dg.accept());
+    await mp.goto(inviteUrl); await mp.waitForTimeout(700);
+    ok(await mp.locator('text=ve tu red').count() >= 1 && await mp.inputValue('#name') === 'Laura Invitada', 'la invitación muestra el aviso y su nombre');
+    await mp.fill('#email', 'Laura@Ejemplo.com'); await mp.fill('#pw', 'clave-larga-1'); await mp.click('button[type=submit]'); await mp.waitForTimeout(300);
+    ok((await mp.locator('#msg').innerText()).includes('aceptar'), 'sin aceptar el aviso no se crea la cuenta');
+    await mp.check('#ok'); await mp.click('button[type=submit]'); await mp.waitForURL(U, { timeout: 8000 }).catch(() => {}); await mp.waitForTimeout(1500);
+    const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
+    const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
+    let md = (await mget('/api/all')).body;
+    ok(md && md.contacts.length === 1 && md.contacts[0].closeness === 4 && md.contacts[0].host === true, 'la invitada arranca con su red aparte: solo quien la invitó, como Cercano');
+    ok(!JSON.stringify(md).includes('Carlos Común') && (md.members || []).length === 0, 'no ve los contactos de quien la invitó');
+    ok((await mget('/api/admin')).status === 403, 'no entra a la administración');
+    ok((await msend('POST', '/api/admin/invites', { name: 'Alguien Más' })).status === 403 && await mp.locator('[data-act=xinvite]').count() === 0, 'una invitada no puede invitar a nadie');
+    await mp.goto(U + '#/contacto/' + md.contacts[0].id); await mp.waitForTimeout(500);
+    ok(await mp.locator('[data-act=xinvite]').count() === 0, 'ni ve el botón de invitar en una ficha');
+    await mp.goto(U + '#/hoy'); await mp.waitForTimeout(300);
+    await msend('POST', '/api/contact', { name: 'Inés Arquitecta', company: 'Estudio Sur', rubros: [{ name: 'Arquitectura', role: 'arquitecta de locales' }], canHelp: 'diseño de locales gastronómicos', city: 'Rosario', closeness: 4, notes: 'nota secreta', methods: [{ type: 'whatsapp', value: '+54 9 341 555 0199' }] });
+    await msend('POST', '/api/contact', { name: 'Pedro Privado', private: true, closeness: 5 });
+    await msend('POST', '/api/contact', { name: 'Carlos C.', closeness: 4, methods: [{ type: 'phone', value: '11 5555-0300' }] });
+    d = await data(); const lm = (d.members || [])[0]; const lmJson = JSON.stringify(lm || {});
+    ok((d.members || []).length === 1 && lm.from === 'Laura Invitada' && lm.people.length === 2, 'ves la red de tu invitada');
+    ok(!lmJson.includes('5550199') && !lmJson.includes('0300') && !lmJson.includes('nota secreta') && !lmJson.includes('Pedro') && lm.people.every((x) => !('h' in x)), 'sin teléfonos, notas, contactos privados ni huellas de las que sacar un teléfono');
+    const lc = d.contacts.find((c) => c.id === lau.id);
+    ok(lc && lc.closeness === 4 && lc.memberId === lm.member, 'tu invitada queda como Cercano en tu red');
+    await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500);
+    await p.fill('#xq', 'arquitecta'); await wait(400);
+    ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1, 'buscar en redes extendidas encuentra a su gente');
+    await p.fill('#xq', ''); await p.click('[data-act=xchip][data-v=comun]'); await wait(500);
+    ok(await p.locator('#xres .card:has-text("Carlos C.")').count() === 1 && await p.locator('#xres [data-go^="contacto/"]').count() === 1, 'marca a quién ya tenés en tu red');
+    await p.click('[data-act=xchip][data-v=todos]'); await wait(200);
+    await p.goto(U + '#/extendida'); await wait(600);
+    ok(await p.locator('svg [data-act=xsel]').count() === 1 && await p.locator('svg [data-act=xperson]').count() === 2, 'el mapa muestra a tu invitada y a su gente');
+    await p.click('svg [data-act=xsel]'); await wait(300);
+    ok(await p.locator('text=te comparte').count() === 1, 'al tocarla ves cuánta gente te abre');
+    await p.goto(U + '#/extendida/' + lm.member); await wait(500);
+    ok(await p.locator('#xmres .card').count() === 2 && await p.locator('.section:has-text("En común")').count() === 1, 'la red de una invitada: su gente y a quién conocen los dos');
+    await p.goto(U + '#/admin'); await wait(1000);
+    ok(await p.locator('.card:has-text("laura@ejemplo.com")').count() === 1, 'la administración lista a la invitada');
+    ok((await msend('POST', '/api/ai/ask', { question: 'hola' })).status === 200, 'la invitada usa la IA');
+    await wait(300); let adm = await api('GET', '/api/admin');
+    ok(adm.users[0].usage.counted === 1 && adm.usage.total.calls >= 1, 'queda registrado cuánta IA usa cada uno');
+    await api('PUT', '/api/admin/users/' + lm.member, { aiCap: 1 });
+    ok((await msend('POST', '/api/ai/ask', { question: 'hola de nuevo' })).status === 429, 'al llegar al tope de IA, se corta');
+    const dgs = await msend('POST', '/api/digest', {}); await msend('POST', '/api/ai/tag', { force: true }); await wait(300); adm = await api('GET', '/api/admin');
+    ok(dgs.status === 200 && adm.users[0].usage.counted === 1, 'con el tope alcanzado, el resumen pedido a mano sale sin gastar IA');
+    await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null }); await api('PUT', '/api/admin/settings', { aiCap: 0 });
+    ok((await api('GET', '/api/admin')).settings.aiCap === 0 && (await msend('POST', '/api/ai/ask', { question: 'otra' })).status === 429, 'un tope general de 0 apaga la IA de los invitados');
+    await api('PUT', '/api/admin/settings', { aiCap: 300 });
+    ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
+    await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null, status: 'paused' });
+    ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');
+    await api('PUT', '/api/admin/users/' + lm.member, { status: 'active' });
+    ok((await mget('/api/all')).status === 200, 'al devolverle el acceso vuelve a entrar');
+    const lg = await (await browser.newContext()).newPage(); await lg.goto(U); await lg.waitForTimeout(500);
+    const st1 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'mala' }) }).then((r) => r.status));
+    const st2 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'clave-larga-1' }) }).then((r) => r.status));
+    const who = await lg.evaluate(() => fetch('/api/me').then((r) => r.json()));
+    ok(st1 === 401 && st2 === 200 && who.authed && who.admin === false, 'la invitada entra con su mail y contraseña');
+    await lg.context().close();
+    await api('PUT', '/api/admin/settings', { shareOthers: true });
+    ok(((await mget('/api/all')).body.members || []).length === 0, 'con una sola invitada no hay otras redes para mostrarle');
+    await api('PUT', '/api/admin/settings', { shareOthers: false });
+    await api('DELETE', '/api/admin/users/' + lm.member);
+    d = await data();
+    ok((d.members || []).length === 0 && !d.contacts.find((c) => c.id === lau.id).memberId && (await mget('/api/all')).status === 401, 'borrar la cuenta saca su red y la deja como contacto');
+    await mctx.close();
 
     console.log('Sincronización liviana');
     await api('PUT', `/api/contact/${caro.id}`, { ...d.contacts.find((c) => c.id === caro.id), name: 'Caro Renombrada' });

@@ -1,0 +1,292 @@
+/* Red — invitados, red extendida y administración. Usa lo que define app.js (S, K, api, esc, openSheet…). */
+const { S, K, C, cname, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB } = window.RedApp;
+const MEMBER_COLORS = ['var(--amber)', 'var(--teal)', 'var(--violet)', 'var(--pink)', 'var(--green)', 'var(--frost)', 'var(--red)', 'var(--t-ok)'];
+const members = () => S.data.members || [];
+const isOwner = () => !S.me || S.me.admin !== false; // quien administra esta Red (el resto son invitados)
+const memberColor = (m) => MEMBER_COLORS[Math.max(0, members().indexOf(m)) % MEMBER_COLORS.length];
+const memberById = (uid) => members().find((m) => m.member === +uid);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const SHARED_FIELDS = 'nombre, empresa, rubro, qué ofrece, ciudad y cuán bien la conoce';
+
+// ---------- índice de las redes extendidas ----------
+// Una entrada por persona (si dos invitados conocen a la misma, es una sola), con por quién llegás, si ya está en tu red
+// y por qué te puede interesar: calza con un pedido abierto, con una idea, con lo que busca alguien cercano, cubre un
+// rubro que no tenés o la conocen varios.
+function extIndex() {
+  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length].join('|');
+  if (S.extIdx?.key === key && S.extIdx.src === S.data.members) return S.extIdx; // si llegó otra copia de las redes, se rearma
+  const byG = new Map(); const list = []; S.extP = null; // el índice cambió: lo elegido en el mapa ya no vale
+  members().forEach((m) => (m.people || []).forEach((p, i) => {
+    let e = p.g != null ? byG.get(p.g) : null; // g: la misma persona en la red de varios invitados (lo cruza el servidor)
+    if (!e) { e = { n: p.n, co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, why: [], score: 0 }; list.push(e); }
+    if (p.g != null) byG.set(p.g, e);
+    if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2 });
+    e.cl = Math.max(e.cl, p.cl || 2);
+    ['co', 'r', 'ro', 'o', 'ci'].forEach((f) => { if (!e[f] && p[f]) e[f] = p[f]; });
+    const mine = S.peerIdx?.mineOf?.get(m.id + ':' + i); if (mine && C(mine)) e.mine = mine;
+  }));
+  const fresh = list.filter((e) => !e.mine);
+  const short = (t) => (String(t).length > 60 ? String(t).slice(0, 58) + '…' : String(t));
+  const tag = (text, why, kind, w, max = 6) => K.peerMatches(fresh, text || '').slice(0, max).forEach((e, i) => { if (e.why.some((x) => x.text === why)) return; e.why.push({ kind, text: why }); e.score += Math.max(0.5, w - i * 0.3); });
+  S.data.requests.filter((r) => r.status !== 'resuelto').slice(0, 40).forEach((r) => tag(r.need, `${r.fromId && C(r.fromId) ? 'Por el pedido de ' + firstName(cname(r.fromId)) : 'Por tu pedido'}: ${short(r.need)}`, 'pedido', 5));
+  S.data.ideas.forEach((i) => (i.needs || []).filter((n) => n && n.label && !n.contactId).forEach((n) => tag(n.label, `Por tu idea «${short(i.title)}»: ${short(n.label)}`, 'pedido', 4)));
+  S.data.contacts.filter((c) => !c.private && (c.closeness || 2) >= 3 && String(c.seeks || '').trim()).slice(0, 80).forEach((c) => tag(c.seeks, `${firstName(c.name)} busca: ${short(c.seeks)}`, 'pedido', 2.5, 3));
+  const myRubros = new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => norm(r.name).trim())));
+  fresh.forEach((e) => {
+    const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.has(norm(x)));
+    if (gap) { e.why.push({ kind: 'hueco', text: `${gap}: no tenés a nadie de ese rubro` }); e.score += 2; }
+    if (e.via.length > 1) { e.why.push({ kind: 'varios', text: `La conocen ${e.via.map((v) => firstName(v.m.from)).join(' y ')}` }); e.score += 3; }
+    e.score += e.cl / 5;
+  });
+  list.forEach((e) => e.why.sort((a, b) => (a.kind === 'pedido' ? 0 : 1) - (b.kind === 'pedido' ? 0 : 1)));
+  S.extIdx = { key, list, fresh, src: S.data.members };
+  return S.extIdx;
+}
+const EXT_CHIPS = [['todos', 'Interesantes'], ['pedido', 'Para tus pedidos'], ['hueco', 'Huecos de tu red'], ['varios', 'Los conocen 2 o más'], ['comun', 'Ya están en tu red']];
+function extResults(q, chip, uid) {
+  let L = extIndex().list;
+  if (uid) L = L.filter((e) => e.via.some((v) => v.m.member === +uid));
+  L = chip === 'comun' ? L.filter((e) => e.mine) : L.filter((e) => !e.mine);
+  if (chip === 'varios') L = L.filter((e) => e.via.length > 1);
+  else if (chip === 'pedido' || chip === 'hueco') L = L.filter((e) => e.why.some((w) => w.kind === chip));
+  if (String(q || '').trim()) return K.peerMatches(L, q);
+  return L.slice().sort((a, b) => b.score - a.score || a.n.localeCompare(b.n));
+}
+function extRow(e) {
+  const best = e.via.slice().sort((a, b) => b.cl - a.cl)[0];
+  const k = extIndex().list.indexOf(e);
+  return `<div class="card row" style="align-items:flex-start"><div class="grow small" style="min-width:0"><b>${esc(e.n)}</b>
+    <div class="tiny muted">${esc([e.ro || e.r, e.co, e.ci].filter(Boolean).join(' · ') || 'Sin datos de a qué se dedica')}</div>
+    <div class="tiny" style="color:var(--tx2)">${e.via.map((v) => `<span aria-hidden="true" style="color:${memberColor(v.m)}">●</span> Vía ${esc(firstName(v.m.from))} · ${esc(CLOSE[(v.cl || 2) - 1].toLowerCase())}`).join(' &nbsp; ')}</div>
+    ${e.why.slice(0, 2).map((w) => `<div class="tiny" style="color:var(--teal)">${esc(w.text)}</div>`).join('')}
+    ${e.o ? `<div class="tiny muted">Ofrece: ${esc(e.o)}</div>` : ''}</div>
+    ${e.mine ? `<button class="btn sm" data-go="contacto/${e.mine}">Ver ficha</button>` : `<button class="btn sm" data-act="peerask" data-peer="${best.m.id}" data-n="${esc(e.n)}" data-k="${k}">Pedir intro</button>`}</div>`;
+}
+function drawExt() {
+  const box = document.getElementById('xres'); if (!box) return;
+  const L = extResults(S.extQ, S.extChip || 'todos', S.extMem);
+  const cnt = document.getElementById('xcount');
+  if (cnt) cnt.textContent = String(S.extQ || '').trim() ? plural(L.length, 'resultado', 'resultados') : plural(L.length, 'persona', 'personas');
+  box.innerHTML = L.length ? L.slice(0, 60).map(extRow).join('') + (L.length > 60 ? `<div class="tiny muted" style="text-align:center;padding:8px">Y ${L.length - 60} más: afiná la búsqueda para verlas.</div>` : '')
+    : `<div class="card small muted" style="line-height:1.45">Nadie en esas redes coincide. Probá con un rubro, un rol, una empresa o una ciudad.</div>`;
+}
+const extTabs = (on) => `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${on === 'mapa' ? 'on' : ''}" data-go="extendida"${on === 'mapa' ? ' aria-current="page"' : ''}>Mapa</button><button class="${on === 'buscar' ? 'on' : ''}" data-go="extendida/buscar"${on === 'buscar' ? ' aria-current="page"' : ''}>Buscar</button></div>`;
+const extNote = () => `<div class="tiny muted" style="margin-top:10px;line-height:1.45">De cada persona ves ${SHARED_FIELDS.replace('la conoce', 'la conoce quien te la comparte')}. Nunca teléfonos, mails, notas ni contactos privados: para llegar, se lo pedís a quien la conoce.</div>`;
+
+// ---------- pantallas ----------
+function vExt(id, sub) {
+  const ms = members();
+  if (!ms.length) return shell(header('Red extendida') + `<div class="card small" style="line-height:1.5">${isOwner() ? 'Todavía no invitaste a nadie. Cuando alguien que invites cree su cuenta, acá vas a ver su red: a quiénes llegás a través de esa persona.' : 'Acá vas a ver las redes de otros invitados si quien administra esta Red lo habilita.'}</div>${isOwner() ? '<button class="btn primary full" data-go="admin">Invitar a alguien</button>' : ''}`, 'form');
+  if (id && /^\d+$/.test(id)) return vExtMember(+id);
+  return id === 'buscar' ? vExtSearch() : vExtMap();
+}
+function vExtSearch() {
+  const chip = S.extChip || 'todos'; const ms = members();
+  setTimeout(() => { const q = document.getElementById('xq'); if (!q) return; q.addEventListener('input', () => { S.extQ = q.value; drawExt(); }); drawExt(); if (matchMedia('(pointer:fine)').matches) q.focus(); });
+  return shell(header('Red extendida') + extTabs('buscar') + `
+  <input id="xq" type="search" placeholder="abogada societaria, vinos en Mendoza, una empresa…" value="${esc(S.extQ || '')}" aria-label="Buscar en las redes de tus invitados">
+  <div class="chips" style="margin-top:8px">${EXT_CHIPS.map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-act="xchip" data-v="${k}" aria-pressed="${chip === k}">${l}</button>`).join('')}</div>
+  ${ms.length > 1 ? `<div class="chips"><button class="chip ${!S.extMem ? 'on' : ''}" data-act="xmem" data-v="" aria-pressed="${!S.extMem}">Todas las redes</button>${ms.map((m) => `<button class="chip ${S.extMem === m.member ? 'on' : ''}" data-act="xmem" data-v="${m.member}" aria-pressed="${S.extMem === m.member}"><span aria-hidden="true" style="color:${memberColor(m)}">●</span>${esc(firstName(m.from))}</button>`).join('')}</div>` : ''}
+  <div class="count" id="xcount"></div><div id="xres"></div>${extNote()}`, 'form');
+}
+function extMapSvg() {
+  const ms = members(); const idx = extIndex(); const n = ms.length; const cx = 200, cy = 200, RM = n > 6 ? 96 : 80; const sel = S.extSel;
+  const rows = [130, 150, 170, 188]; const cap = Math.max(8, Math.min(36, Math.floor(150 / n)));
+  const span = n === 1 ? Math.PI * 1.7 : Math.min((2 * Math.PI / n) * 0.88, Math.PI * 0.95);
+  const P = (a, r) => [(cx + r * Math.cos(a)).toFixed(1), (cy + r * Math.sin(a)).toFixed(1)];
+  const pos = new Map(ms.map((m, i) => [m, -Math.PI / 2 + (i * 2 * Math.PI) / n]));
+  let edges = '', dots = '', nodes = '', more = '';
+  ms.forEach((m) => {
+    const a0 = pos.get(m), col = memberColor(m), dim = sel && sel !== m.member; const [mx, my] = P(a0, RM);
+    edges += `<line x1="${cx}" y1="${cy}" x2="${mx}" y2="${my}" stroke="var(--map-edge)" stroke-width="1.2" opacity="${dim ? 0.3 : 0.9}"/>`;
+    const all = idx.list.filter((e) => e.via[0].m === m).sort((a, b) => b.score - a.score || b.cl - a.cl); const ppl = all.slice(0, cap);
+    ppl.forEach((e, k) => {
+      const [x, y] = P(a0 + ((k + 0.5) / ppl.length - 0.5) * span, rows[k % rows.length]); const multi = e.via.length > 1;
+      const off = dim && !e.via.some((v) => v.m.member === sel);
+      edges += `<line x1="${mx}" y1="${my}" x2="${x}" y2="${y}" stroke="${col}" stroke-width="1" opacity="${off ? 0.1 : 0.4}"/>`;
+      e.via.slice(1).forEach((v) => { const [ox, oy] = P(pos.get(v.m), RM); edges += `<line x1="${ox}" y1="${oy}" x2="${x}" y2="${y}" stroke="${memberColor(v.m)}" stroke-width="1" opacity="${off ? 0.1 : 0.5}"/>`; });
+      dots += `<circle class="clickable" data-act="xperson" data-k="${idx.list.indexOf(e)}" cx="${x}" cy="${y}" r="${multi ? 7 : 4.5}" fill="${e.mine ? col : multi ? 'var(--dim)' : 'var(--bg)'}" stroke="${multi ? 'var(--tx)' : col}" stroke-width="1.8" opacity="${off ? 0.2 : 1}"><title>${esc(e.n)}${e.ro || e.r ? ' · ' + esc(e.ro || e.r) : ''}</title></circle>`;
+    });
+    if (all.length > cap) { const [tx, ty] = P(a0, 198); more += `<text x="${tx}" y="${ty}" text-anchor="middle" dominant-baseline="middle" font-size="10" fill="var(--mut)" opacity="${dim ? 0.4 : 1}">+${all.length - cap}</text>`; }
+    const [lx, ly] = P(a0, RM); const up = Math.sin(a0) < 0;
+    nodes += `<g class="clickable" data-act="xsel" data-id="${m.member}" role="button" tabindex="0" aria-pressed="${sel === m.member}" aria-label="Ver la red de ${esc(m.from)}" opacity="${dim ? 0.5 : 1}"><circle cx="${mx}" cy="${my}" r="22" fill="transparent"/><circle cx="${mx}" cy="${my}" r="17" fill="${col}" stroke="${sel === m.member ? 'var(--tx)' : 'var(--bg)'}" stroke-width="3"/><text x="${mx}" y="${my}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="700" fill="#0F1115">${esc(initials(m.from).slice(0, 2))}</text><text x="${lx}" y="${(+ly + (up ? -25 : 33)).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--tx)" stroke="var(--bg)" stroke-width="3" paint-order="stroke">${esc(firstName(m.from))}</text></g>`;
+  });
+  return `<svg viewBox="0 0 400 400" style="width:100%;max-width:560px;display:block;margin:0 auto" role="group" aria-label="Mapa de redes extendidas: vos en el centro, tus invitados alrededor y la gente de cada uno afuera">
+    <circle cx="${cx}" cy="${cy}" r="${RM}" fill="none" stroke="var(--line2)" stroke-dasharray="3 4"/><circle cx="${cx}" cy="${cy}" r="192" fill="none" stroke="var(--line)" stroke-dasharray="3 4"/>
+    ${edges}${dots}${more}<circle cx="${cx}" cy="${cy}" r="20" fill="var(--tx)"/><text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" font-size="11" font-weight="700" fill="var(--on-tx)">Vos</text>${nodes}</svg>`;
+}
+function memberStats(m) {
+  const L = extIndex().list.filter((e) => e.via.some((v) => v.m === m));
+  return { all: L, total: L.length, common: L.filter((e) => e.mine).length, fresh: L.filter((e) => !e.mine).length };
+}
+function vExtMap() {
+  const ms = members(); const idx = extIndex(); const m = S.extSel ? memberById(S.extSel) : null; const e = S.extP != null ? idx.list[S.extP] : null;
+  let b = header('Red extendida') + extTabs('mapa') + `<div class="small" style="color:var(--tx2);margin-bottom:6px">Llegás a <b style="color:var(--tx)">${plural(idx.fresh.length, 'persona más', 'personas más')}</b> a través de ${isOwner() ? plural(ms.length, 'invitado', 'invitados') : plural(ms.length, 'red', 'redes')}.</div>`;
+  b += extMapSvg();
+  b += `<div class="row tiny muted" style="gap:14px;flex-wrap:wrap;margin:6px 0 12px"><span>● Ya está en tu red</span><span>○ Nueva para vos</span><span>◉ La conocen dos o más</span></div>`;
+  if (e) b += `<div class="tiny muted" style="margin-bottom:4px">Elegiste en el mapa</div>` + extRow(e);
+  if (m) {
+    const st = memberStats(m); const groups = rubroGroups(st.all).slice(0, 3).map((g) => g.name).join(', ');
+    b += `<div class="card col"><div class="row" style="gap:10px"><div class="av" style="background:${memberColor(m)};color:#0F1115">${esc(initials(m.from))}</div><div class="grow"><div class="b">${esc(m.from)}</div><div class="tiny muted">Usa Red desde el ${fmtDate(m.at)}${m.status === 'paused' ? ' · acceso en pausa' : ''}</div></div></div>
+      <div class="statrow" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:0"><div class="card" style="margin:0"><div class="b">${st.total}</div><div class="tiny muted">te comparte</div></div><div class="card" style="margin:0"><div class="b">${st.common}</div><div class="tiny muted">en común</div></div><div class="card" style="margin:0"><div class="b">${st.fresh}</div><div class="tiny muted">nuevas para vos</div></div></div>
+      ${groups ? `<div class="small" style="color:var(--tx2)">Te abre: ${esc(groups)}</div>` : ''}
+      <div class="row"><button class="btn sm primary grow" data-go="extendida/${m.member}">Ver su red</button><button class="btn sm grow" data-act="xfind" data-v="${m.member}">Buscar en su red</button></div></div>`;
+  } else if (!e) b += `<div class="card small muted" style="line-height:1.45">Tocá a ${isOwner() ? 'un invitado' : 'alguien'} para ver a quiénes llegás por esa persona, o un punto para ver quién es.</div>`;
+  return shell(b + extNote(), 'form');
+}
+function rubroGroups(list) {
+  const mine = new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => norm(r.name).trim()))); const by = new Map();
+  list.forEach((e) => { const r = String(e.r).split(',')[0].trim() || 'Sin rubro'; const k = norm(r); if (!by.has(k)) by.set(k, { name: r, n: 0, gap: r !== 'Sin rubro' && !mine.has(k) }); by.get(k).n++; });
+  return [...by.values()].sort((a, b) => b.n - a.n);
+}
+function vExtMember(uid) {
+  const m = memberById(uid); if (!m) return shell(header('Red extendida') + '<div class="empty">Esa red ya no está.</div>', 'form');
+  const st = memberStats(m); const groups = rubroGroups(st.all); const top = groups.slice(0, 6); const max = top[0]?.n || 1;
+  const good = st.all.filter((e) => !e.mine && e.why.some((w) => w.kind === 'pedido')).sort((a, b) => b.score - a.score).slice(0, 5);
+  const common = st.all.filter((e) => e.mine);
+  setTimeout(() => { const q = document.getElementById('xmq'); const box = document.getElementById('xmres'); if (!q || !box) return;
+    const draw = () => { const L = q.value.trim() ? K.peerMatches(st.all, q.value) : st.all.slice().sort((a, b) => !!a.mine - !!b.mine || b.score - a.score); box.innerHTML = L.slice(0, 80).map(extRow).join('') + (L.length > 80 ? `<div class="tiny muted" style="text-align:center;padding:8px">Y ${L.length - 80} más: escribí para filtrar.</div>` : '') || '<div class="card small muted">Nadie coincide.</div>'; };
+    q.addEventListener('input', draw); draw(); });
+  let b = header(`La red de ${esc(firstName(m.from))}`) + `<div class="small" style="color:var(--tx2)">${plural(st.total, 'persona', 'personas')} · ${st.common} en común · ${st.fresh} nuevas para vos</div>`;
+  if (m.contactId && C(m.contactId)) b += `<button class="btn sm" style="margin-top:8px" data-go="contacto/${m.contactId}">Ficha de ${esc(firstName(m.from))}</button>`;
+  if (top.length) b += `<div class="section">Sus grupos</div><div class="card col">${top.map((g) => `<div><div class="row small" style="gap:8px"><span class="grow">${esc(g.name)}</span>${g.gap ? '<span class="tag" style="background:var(--tv-bg);color:var(--tv)">hueco en tu red</span>' : ''}<span class="muted">${g.n}</span></div><div style="height:6px;border-radius:3px;background:var(--line);margin-top:4px"><div style="height:6px;border-radius:3px;background:${memberColor(m)};width:${Math.max(4, Math.round((100 * g.n) / max))}%"></div></div></div>`).join('')}</div>`;
+  if (good.length) b += `<div class="section">Cubren algo que hoy buscás</div>` + good.map(extRow).join('');
+  if (common.length) b += `<div class="section">En común · ${common.length}</div><div class="card"><div class="tags">${common.slice(0, 30).map((e) => `<button class="tag clickable" style="border:none" data-go="contacto/${e.mine}">${esc(cname(e.mine))}</button>`).join('')}</div></div>`;
+  b += `<div class="section">Toda su red</div><input id="xmq" type="search" placeholder="Filtrar por nombre, rubro, empresa o ciudad" aria-label="Filtrar la red de ${esc(m.from)}" style="margin-bottom:8px"><div id="xmres"></div>${extNote()}`;
+  return shell(b, 'form');
+}
+
+// ---------- lo que aparece en otras pantallas ----------
+function extBanner() {
+  const ms = members(); if (!ms.length) return '';
+  return `<button class="banner" data-go="extendida">Red extendida: llegás a <b>${plural(extIndex().fresh.length, 'persona más', 'personas más')}</b> por ${isOwner() ? plural(ms.length, 'invitado', 'invitados') : plural(ms.length, 'red', 'redes')} ›</button>`;
+}
+const extSearchLink = () => (members().length ? `<button class="btn sm full" style="margin-bottom:10px" data-go="extendida/buscar">Buscar también en redes extendidas · ${plural(extIndex().fresh.length, 'persona', 'personas')}</button>` : '');
+function extContactCard(c) {
+  if (!isOwner()) return c.host ? `<div class="card small" style="margin-top:14px;color:var(--tx2);line-height:1.45">${esc(firstName(c.name))} te invitó a Red y ve tu red (${SHARED_FIELDS.replace('la conoce', 'conocés a cada persona')}). El detalle está en Resumen › Tu cuenta.</div>` : '';
+  const m = c.memberId ? memberById(c.memberId) : null;
+  if (m) { const st = memberStats(m); return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>Usa Red</b><div class="tiny muted">Ves su red: ${plural(st.total, 'persona', 'personas')}, ${st.fresh} nuevas para vos</div></div><button class="btn sm primary" data-go="extendida/${m.member}">Ver su red</button></div>`; }
+  if (c.memberId || c.private) return '';
+  return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>¿Lo sumás a Red?</b><div class="tiny muted">Tiene su propia red, queda como Cercano y ves su red extendida</div></div><button class="btn sm" data-act="xinvite" data-id="${c.id}">Invitar</button></div>`;
+}
+function extResumen() {
+  if (isOwner()) {
+    const ms = members();
+    return `<div class="section">Invitados y red extendida</div><div class="card col"><div class="small" style="line-height:1.45">${ms.length ? `${plural(ms.length, 'invitado usa', 'invitados usan')} Red. Llegás a <b>${plural(extIndex().fresh.length, 'persona más', 'personas más')}</b> a través de ellos.` : 'Invitá a gente cercana a usar Red: cada uno tiene su red aparte, queda como Cercano en la tuya y vos ves su red extendida.'}</div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">${ms.length ? '<button class="btn sm primary" data-go="extendida">Red extendida</button>' : ''}<button class="btn sm${ms.length ? '' : ' primary'}" data-go="admin">Administración</button></div></div>`;
+  }
+  if (!S.acct && !S.acctBusy && navigator.onLine !== false) { S.acctBusy = true; api('GET', '/api/account').then((a) => { S.acct = a; }).catch(() => {}).finally(() => { S.acctBusy = false; if (route()[0] === 'resumen' && S.acct) render(); }); }
+  const a = S.acct;
+  return `<div class="section">Tu cuenta</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `<b>${esc(a.host)} ve tu red.</b> De ${plural(a.shared, 'contacto', 'contactos')}: ${SHARED_FIELDS.replace('la conoce', 'lo conocés')}. No ve teléfonos, mails, notas ni encuentros${a.privates ? `, ni tus ${plural(a.privates, 'contacto privado', 'contactos privados')}` : ', ni los contactos que marques como privados'}.<br>${a.shareOthers ? `<b>Los otros invitados de ${esc(firstName(a.host))} también ven eso mismo</b>, y vos ves lo de ellos.` : `Los otros invitados no ven tu red, y vos no ves la de ${esc(firstName(a.host))} ni la de ellos.`}<br>Tus datos se guardan en el servidor de ${esc(firstName(a.host))}. Los bajás cuando quieras en Backups, más abajo.` : 'Quien te invitó ve tu red (sin teléfonos, mails, notas ni privados).'}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="xpass">Cambiar contraseña</button><button class="btn sm danger" data-act="xacctdel">Borrar mi cuenta y mi red</button></div></div>`;
+}
+
+// ---------- invitar ----------
+function sheetInvite(c) {
+  const who = c ? esc(firstName(c.name)) : 'alguien';
+  openSheet(`<h2>Invitar a ${who} a usar Red</h2><div class="small muted" style="margin:-4px 0 10px">Cuando acepte la invitación:</div>
+  <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.</li>
+  <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto.</li>
+  <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Se le avisa antes de crear la cuenta.</li></ol>
+  ${c ? '' : '<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">'}
+  <div id="xi-out"></div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" id="xi-go" data-act="xinvitego" data-id="${c ? c.id : ''}">Crear link de invitación</button></div>`);
+}
+async function inviteCreate(el) {
+  const c = el.dataset.id ? C(+el.dataset.id) : null; const name = c ? c.name : (document.getElementById('xi-name')?.value || '').trim();
+  if (!name) { document.getElementById('xi-name')?.focus(); return toast('Poné el nombre'); }
+  const r = await api('POST', '/api/admin/invites', { contactId: c ? c.id : null, name });
+  const url = location.origin + r.path;
+  const msg = `Hola ${firstName(name)}! Te invito a usar Red, la app donde llevo mi red de contactos. Con este link creás tu cuenta: ${url}`;
+  const wa = c ? K.digits(K.phonesOf(c)[0] || '') : '';
+  const out = document.getElementById('xi-out'); if (!out) return;
+  out.innerHTML = `<div class="card row" style="margin-top:4px"><span class="grow small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</span><button type="button" class="btn sm" data-act="copy" data-v="${esc(url)}">Copiar</button></div>
+    <a class="btn primary full" style="text-decoration:none" href="https://wa.me/${wa}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Mandar por WhatsApp</a>
+    <div class="tiny muted" style="margin-top:8px;line-height:1.45">Sirve para una sola persona y vence en 7 días. Este link no se vuelve a mostrar: si lo perdés, creá otro. Lo anulás en Administración.</div>`;
+  document.getElementById('xi-go')?.remove(); document.getElementById('xi-name')?.setAttribute('disabled', '');
+  S.adm = null;
+}
+
+// ---------- administración ----------
+async function loadAdmin() {
+  S.admBusy = true;
+  try { S.adm = await api('GET', '/api/admin'); S.admErr = null; } catch (e) { S.admErr = e.message; }
+  S.admBusy = false; if (route()[0] === 'admin') render();
+}
+const money = (u) => (u.cost ? `US$ ${u.cost < 10 ? u.cost.toFixed(2) : Math.round(u.cost)}${u.unpriced ? '+' : ''}` : u.unpriced ? 'sin precio' : 'US$ 0');
+const ROUTE_NAMES = { 'ai/match': 'Pensar intros (matchmaker)', matchmaker: 'Matchmaker semanal', etiquetado: 'Etiquetado de contactos', 'resumen semanal': 'Resumen semanal', 'ai/ask': 'Preguntas libres', 'ai/who': '¿Quién hace…?', 'ai/brief': 'Briefs', 'ai/parse': 'Registrar encuentros', 'ai/parse-image': 'Fotos y tarjetas', 'ai/contact': 'Contacto por voz', 'ai/profile': 'Completar perfiles', 'ai/solve': 'Resolver pedidos', 'ai/reach': 'Llegar a alguien', 'ai/intro': 'Mensajes de intro', 'ai/reconnect': 'Excusas para escribir', 'ai/trip': 'Viajes', 'ai/gathering': 'Eventos', 'ai/table': 'Mesa óptima', digest: 'Resumen semanal' };
+function vAdmin() {
+  if (!isOwner()) return shell(header('Administración') + '<div class="empty">Esto lo ve solo quien administra esta Red.</div>', 'form');
+  if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
+  const tab = S.admTab || 'usuarios'; const A = S.adm;
+  let b = header('Administración') + `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">Usuarios</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">Privacidad y uso</button></div>`;
+  if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">Reintentar</button>` : '<div class="card small muted">Cargando…</div>'), 'form');
+  if (tab === 'usuarios') {
+    b += `<div class="section">Usan Red · ${A.users.length}</div>`;
+    b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
+      return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ' <span class="tag" style="background:var(--tr-bg);color:var(--tr)">En pausa</span>' : ''}
+        <div class="tiny muted">${esc(u.email)}</div>
+        <div class="tiny muted">${plural(u.contacts, 'contacto', 'contactos')}${u.privates ? `, ${plural(u.privates, 'privado', 'privados')}` : ''} · ${u.lastSeen ? 'entró ' + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? 'hoy' : 'hace ' + plural(daysSince(String(u.lastSeen).slice(0, 10)), 'día', 'días')) : 'todavía no entró'}</div>
+        <div class="tiny muted">Aceptó el aviso el ${fmtDate(String(u.acceptedAt || '').slice(0, 10))} · IA este mes: ${u.usage.counted} de ${cap}</div></div>
+        <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="Opciones de ${esc(u.name)}">Opciones</button></div>`; }).join('')
+      : '<div class="card small muted" style="line-height:1.45">Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.</div>';
+    if (A.invites.length) b += `<div class="section">Invitaciones sin usar · ${A.invites.length}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || 'Sin nombre')}</b><div class="tiny muted">Creada el ${fmtDate(String(i.createdAt).slice(0, 10))} · vence el ${fmtDate(String(i.expiresAt).slice(0, 10))}</div></div><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">Anular</button></div>`).join('');
+    b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">Invitar a alguien</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">También podés invitar desde la ficha de un contacto: así queda atado a esa ficha.</div>`;
+  } else {
+    const us = A.usage;
+    b += `<div class="section">Qué ves vos</div><div class="card col"><div class="row"><span class="grow b small">La red de cada invitado</span><span class="tag" style="background:var(--ta-bg);color:var(--ta)">Siempre</span></div><div class="tiny muted" style="line-height:1.45">De cada contacto suyo: ${SHARED_FIELDS.replace('la conoce', 'lo conoce')}. Sin teléfonos, mails, notas, encuentros ni privados. Lo aceptan al crear la cuenta (aviso versión ${A.noticeVersion}).</div></div>
+    <div class="section">Qué ven los invitados</div><div class="card col">
+      <div class="row"><span class="grow small"><b>Tus contactos</b><div class="tiny muted">Nadie ve tu red.</div></span><span class="tag">Nunca</span></div>
+      <label class="check" style="border-top:1px solid var(--line);padding-top:10px;margin:0"><input type="checkbox" data-act="xshare" ${A.settings.shareOthers ? 'checked' : ''}><span style="color:var(--tx)"><b>Las redes de otros invitados</b><div class="tiny muted" style="line-height:1.45">${A.settings.shareOthers ? 'Prendido: cada invitado ve las redes de los demás (no la tuya).' : 'Apagado. Si lo prendés, a cada invitado le llega un aviso, porque cambia lo que aceptó.'}</div></span></label></div>
+    <div class="section">Claude · lo pagás vos</div><div class="card col">
+      <div class="row" style="gap:8px"><label for="xcap" class="grow small b" style="margin:0;color:var(--tx)">Consultas por invitado, por mes</label><input id="xcap" inputmode="numeric" value="${A.settings.aiCap}" style="width:84px;text-align:right"><button class="btn sm" data-act="xcapall">Guardar</button></div>
+      <div class="tiny muted" style="line-height:1.45">Al llegar al tope, su Red sigue andando sin IA hasta el mes siguiente. Las tareas automáticas (etiquetar contactos, el resumen semanal) no cuentan. A cada uno le podés poner otro tope desde Opciones.</div>
+      <div class="statrow" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:4px 0 0"><div class="card" style="margin:0"><div class="b">${money(us.total)}</div><div class="tiny muted">este mes, estimado</div></div><div class="card" style="margin:0"><div class="b">${money(us.mine)}</div><div class="tiny muted">vos · ${us.mine.calls} llamadas</div></div><div class="card" style="margin:0"><div class="b">${money(us.members)}</div><div class="tiny muted">invitados · ${us.members.calls}</div></div></div>
+      ${us.routes.length ? `<div class="tiny muted" style="margin-top:4px">En qué se va</div>${us.routes.slice(0, 8).map((r) => `<div class="row small"><span class="grow">${esc(ROUTE_NAMES[r.route] || r.route)}</span><span class="muted tiny">${r.calls} · ${Math.round(r.tokens / 1000)} mil tokens · ${money(r)}</span></div>`).join('')}` : '<div class="tiny muted">Todavía no hay uso registrado este mes.</div>'}
+      <div class="tiny muted" style="line-height:1.45">El costo es una estimación con los precios de lista; el número exacto está en la consola de Anthropic.</div></div>`;
+  }
+  return shell(b, 'form');
+}
+function sheetUser(u) {
+  const A = S.adm;
+  openSheet(`<h2>${esc(u.name)}</h2><div class="small muted" style="margin:-4px 0 12px">${esc(u.email)}</div>
+  <label for="xu-cap">Tope de IA por mes (vacío: el general, ${A.settings.aiCap})</label><div class="row" style="gap:8px"><input id="xu-cap" inputmode="numeric" value="${u.aiCap ?? ''}" placeholder="${A.settings.aiCap}"><button type="button" class="btn sm" data-act="xucap" data-id="${u.id}">Guardar</button></div>
+  <div class="col" style="margin-top:14px"><button type="button" class="btn full" data-act="xpause" data-id="${u.id}" data-v="${u.status === 'paused' ? 'active' : 'paused'}">${u.status === 'paused' ? 'Devolverle el acceso' : 'Pausar su acceso'}</button>
+  <button type="button" class="btn full danger" data-act="xuserdel" data-id="${u.id}">Borrar su cuenta y su red</button></div>
+  <div class="tiny muted" style="margin-top:10px;line-height:1.45">En pausa no puede entrar, pero su red sigue guardada y la seguís viendo. Borrar la cuenta elimina su red para siempre; en tu red sigue como contacto. Sus datos completos solo los puede bajar esa persona, desde su Resumen.</div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button></div>`);
+}
+
+// ---------- acciones ----------
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('g[data-act="xsel"]')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); } });
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-act]'); if (!el) return; const a = el.dataset.act, d = el.dataset;
+  if (a[0] !== 'x') return;
+  const fail = (err) => toast(err.message || 'No se pudo');
+  try {
+    switch (a) {
+      case 'xsel': S.extSel = S.extSel === +d.id ? null : +d.id; S.extP = null; return render();
+      case 'xperson': S.extP = S.extP === +d.k ? null : +d.k; return render();
+      case 'xchip': S.extChip = d.v; return render();
+      case 'xmem': S.extMem = d.v ? +d.v : null; return render();
+      case 'xfind': S.extMem = +d.v; S.extChip = 'todos'; return go('extendida/buscar');
+      case 'xtab': S.admTab = d.v; return render();
+      case 'xreload': S.admErr = null; return render();
+      case 'xinvite': return sheetInvite(d.id ? C(+d.id) : null);
+      case 'xinvitego': el.disabled = true; try { await inviteCreate(el); } finally { el.disabled = false; } return;
+      case 'xinvdel': if (!confirm('¿Anular esta invitación? El link deja de servir.')) return; await api('DELETE', '/api/admin/invites/' + d.id); return loadAdmin();
+      case 'xuser': { const u = S.adm?.users.find((x) => x.id === +d.id); if (u) sheetUser(u); return; }
+      case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); if (v !== '' && !/^\d+$/.test(v)) return toast('Poné un número, o dejalo vacío para usar el tope general'); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast('Tope guardado'); return loadAdmin(); }
+      case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? 'Acceso en pausa' : 'Acceso devuelto'); await loadAdmin(); return reload().then(render);
+      case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(`¿Borrar la cuenta de ${u.name} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde su Resumen antes.`)) return;
+        await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast('Cuenta borrada'); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
+      case 'xcapall': { const v = document.getElementById('xcap').value.trim(); if (!/^\d+$/.test(v)) return toast('Poné un número (0 = sin IA para los invitados)'); await api('PUT', '/api/admin/settings', { aiCap: +v }); } toast('Tope guardado'); return loadAdmin();
+      case 'xshare': { const on = el.checked;
+        if (on && !confirm('Cada invitado va a ver las redes de los demás (no la tuya), y a todos les llega un aviso del cambio. ¿Seguir?')) { el.checked = false; return; }
+        await api('PUT', '/api/admin/settings', { shareOthers: on }); toast(on ? 'Listo: se les avisó a los invitados' : 'Listo: cada invitado ve solo su red'); return loadAdmin(); }
+      case 'xpass': { const cur = prompt('Tu contraseña actual'); if (!cur) return; const nx = prompt('La contraseña nueva (8 caracteres o más)'); if (!nx) return; await api('POST', '/api/account/password', { current: cur, next: nx }); return toast('Contraseña cambiada'); }
+      case 'xacctdel': { if (!confirm('¿Borrar tu cuenta y toda tu red? No se puede deshacer. Si querés una copia, bajá un backup antes.')) return; const pw = prompt('Para confirmar, escribí tu contraseña'); if (!pw) return;
+        await api('POST', '/api/account/delete', { password: pw }); ['red.queue', 'red.tmpmap', 'red.jobs', 'red.who', 'red.me'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache').catch(() => {}); location.href = '/'; return; }
+    }
+  } catch (err) { fail(err); if (a === 'xshare') el.checked = !el.checked; }
+});

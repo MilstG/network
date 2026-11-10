@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Te invitaron a Red</title>
+<!-- vista previa en WhatsApp: genérica a propósito (sin nombres ni datos de nadie) -->
+<meta name="description" content="Tu propia red de contactos, para conectar gente.">
+<meta property="og:title" content="Te invitaron a Red">
+<meta property="og:description" content="Tu propia red de contactos, para conectar gente.">
+<meta property="og:type" content="website">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--tx2:#C4CAD4;--mut:#9AA3B2;--ok:#A8E8A8;--err:#F47C7C;--acc:#F2A541;--acc2:#F2C27A;--teal:#8FD9E2;--input:#0B0D11}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--tx2:#3A404B;--mut:#5F6878;--ok:#22733A;--err:#D64545;--acc:#C77A12;--acc2:#8A5300;--teal:#16707A;--input:#FFFFFF}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(28px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 8px;line-height:1.2}
+p{color:var(--tx2);line-height:1.5;margin:0 0 16px;font-size:15px}
+.eyebrow{font-size:12px;color:var(--mut);margin-bottom:6px}
+.card{background:var(--card);border:1px solid var(--acc);border-radius:14px;padding:16px;margin:0 0 14px}
+.card h2{font-size:16px;margin:0 0 12px}
+.pt{font-size:14px;line-height:1.5;color:var(--tx2);margin:0 0 12px}
+.pt b{display:block;font-weight:600}
+.pt.a b{color:var(--acc2)} .pt.b b{color:var(--ok)} .pt.c b{color:var(--teal)}
+.foot{border-top:1px solid var(--line);padding-top:10px;font-size:13px;color:var(--mut);line-height:1.5}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
+input[type=text],input[type=email],input[type=password]{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--input);border:1px solid var(--line);border-radius:10px;padding:12px}
+.chk{display:flex;gap:10px;align-items:flex-start;font-size:15px;color:var(--tx);margin:4px 0 4px;line-height:1.4;min-height:44px}
+.chk input{width:22px;height:22px;flex:none;margin:0;accent-color:var(--acc)}
+input:focus-visible,button:focus-visible{outline:2px solid #4FB3BF;outline-offset:2px}
+button{width:100%;height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer;background:var(--acc);color:#0F1115;margin-top:18px}
+button:disabled{opacity:.6}
+#msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
+.done{text-align:center;padding-top:30px}
+</style>
+</head>
+<body>
+<main id="m"><p>Cargando…</p></main>
+<script>
+(function () {
+  var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  fetch('/api/public/invite/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'Esta invitación ya no sirve'); return j; }); }).then(function (d) {
+    var from = esc(d.from), f1 = esc(String(d.from).split(/\s+/)[0]);
+    m.innerHTML = '<div class="eyebrow">Invitación personal</div><h1>' + from + ' te invitó a Red</h1><p>Tu propia red de contactos: quién hace qué, a quién presentar y con quién retomar.</p>'
+      + '<div class="card"><h2>Antes de empezar, leé esto</h2>'
+      + '<div class="pt a"><b>' + f1 + ' ve tu red</b>De cada contacto que cargues ve nombre, empresa, rubro, qué ofrece, ciudad y cuán bien lo conocés, y lo puede buscar. Es automático y no se apaga.</div>'
+      + '<div class="pt b"><b>Lo que no ve</b>Teléfonos, mails, notas, encuentros ni los contactos que marques como privados. Si quiere llegar a alguien, te lo pide a vos.</div>'
+      + '<div class="pt c"><b>Lo que ves vos</b>Solo tu red. No ves los contactos de ' + f1 + ' ni los de otros invitados, y ellos no ven los tuyos. Si eso cambia, te llega un aviso.</div>'
+      + '<div class="foot">Tus datos se guardan en el servidor de ' + f1 + '. Podés bajarlos o borrar tu cuenta cuando quieras. Quedan conectados: ' + f1 + ' es tu primer contacto y vos pasás a ser Cercano en su red.</div></div>'
+      + '<form id="f" novalidate><label class="chk"><input type="checkbox" id="ok"><span>Leí y acepto que ' + f1 + ' vea mi red</span></label>'
+      + '<label for="name">Tu nombre</label><input type="text" id="name" autocomplete="name" value="' + esc(d.name) + '">'
+      + '<label for="email">Tu mail (con este entrás)</label><input type="email" id="email" autocomplete="username" inputmode="email">'
+      + '<label for="pw">Elegí una contraseña (8 caracteres o más)</label><input type="password" id="pw" autocomplete="new-password">'
+      + '<button type="submit">Crear mi Red</button><div id="msg" role="alert"></div></form>';
+    var f = document.getElementById('f'), msg = document.getElementById('msg');
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault(); msg.textContent = '';
+      if (!document.getElementById('ok').checked) { msg.textContent = 'Para crear tu cuenta tenés que aceptar el aviso.'; document.getElementById('ok').focus(); return; }
+      var btn = f.querySelector('button'); btn.disabled = true;
+      fetch('/api/public/invite/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ accept: true, name: document.getElementById('name').value.trim(), email: document.getElementById('email').value.trim(), password: document.getElementById('pw').value }) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo crear la cuenta'); }); })
+        .then(function () { try { ['red.queue', 'red.tmpmap', 'red.jobs'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {} location.href = '/'; })
+        .catch(function (err) { msg.textContent = err.message; btn.disabled = false; });
+    });
+  }).catch(function (err) { m.innerHTML = '<div class="done"><h1>Ups</h1><p>' + esc(err.message) + '</p></div>'; });
+})();
+</script>
+</body>
+</html>
