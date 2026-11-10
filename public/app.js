@@ -1374,7 +1374,7 @@ function vQuien() {
     if (r.placeMiss) b += `<div class="small" style="color:var(--amber);margin-bottom:8px">Nadie en ${esc(r.place)}: te muestro gente de otros lugares.</div>`;
     const list = (xs, label) => (xs.length ? `<div class="section">${label} · ${xs.length}</div>` + xs.slice(0, 15).map((x) => whoCard(C(x.id), opts(x))).join('') + (xs.length > 15 ? `<div class="tiny muted" style="margin:4px 0 10px">y ${xs.length - 15} más</div>` : '') : '');
     b += list(r.hace, 'Lo hacen') + list(r.afines, 'Afines');
-    if (!n) b += `<div class="empty">No encontré a nadie con eso en lo que ofrece, su rubro o sus intereses.${S.ai ? ' Probá "Con IA": entiende sinónimos y oficios parecidos.' : ''}</div>`;
+    if (!n && !extMatches(q).length) b += `<div class="empty">No encontré a nadie con eso en lo que ofrece, su rubro o sus intereses.${S.ai ? ' Probá "Con IA": entiende sinónimos y oficios parecidos.' : ''}</div>`;
   }
   // quiénes lo buscan: oportunidad de presentarlos con quien lo hace
   const seekers = ai ? [...ai.seekers.filter((s) => C(s.id)).map((s) => ({ id: s.id, why: s.why })), ...r.seekers.filter((s) => !ai.seekers.some((x) => x.id === s.id))] : r.seekers;
