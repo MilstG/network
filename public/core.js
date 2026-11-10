@@ -226,9 +226,10 @@
     return CB;
   }
   // Camino más cálido desde vos (id 0). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
-  function warmPath(contacts, adj, targetId) {
+  // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
+  function warmPath(contacts, adj, targetId, linkCost = null) {
     const dist = new Map([[0, 0]]), prev = new Map(), done = new Set();
-    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, 2]));
+    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, linkCost ? linkCost(v, w) : 2]));
     for (;;) {
       let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
       if (u === null || u === +targetId) break; done.add(u);
@@ -276,6 +277,49 @@
       if (worst < 0.1) break;
     }
     return new Map(P.map((p) => [p.id, xy(p).map(r1)]));
+  }
+
+
+  // ---------- datos: vínculos y necesidades ----------
+  // Fuerza de un vínculo (1 apenas · 2 normal · 3 mucho) → costo para el camino más cálido; los viejos sin
+  // novedad pesan un poco más. rel: {strength, date|createdAt}
+  function linkCost(rel, today) {
+    const st = Math.min(3, Math.max(1, +rel?.strength || 2)); const base = { 1: 3.2, 2: 2, 3: 1.2 }[st];
+    const d = rel?.date || String(rel?.createdAt || '').slice(0, 10); if (!d || !today) return base;
+    const yrs = (Date.parse(today) - Date.parse(d)) / (365 * 864e5); return Math.round((base + Math.max(0, Math.min(1, (yrs - 2) / 4)) * 0.8) * 100) / 100;
+  }
+  // Participantes de un chat de grupo exportado de WhatsApp (iOS "[d/m/aa, hh:mm:ss] Nombre: …" o
+  // Android "d/m/aa hh:mm - Nombre: …"). Sin mensajes del sistema; en orden de aparición.
+  function chatParticipants(text) {
+    const out = []; const seen = new Set();
+    String(text || '').split(/\r?\n/).forEach((line) => {
+      const m = line.replace(/^[‎‏﻿]+/, '').match(/^\[?\d{1,4}[\/.-]\d{1,2}[\/.-]\d{1,4},?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s?[ap]\.?\s?m\.?)?\]?\s*(?:-\s*)?([^:]{1,60}?):\s/i);
+      if (!m) return; const name = m[1].replace(/[‎‏‪-‮~]/g, '').trim();
+      if (!name || /^(tú|tu|you|vos)$/i.test(name) || seen.has(norm(name))) return; seen.add(norm(name)); out.push(name);
+    });
+    return out;
+  }
+  // Empareja nombres sueltos con contactos: exacto, o nombre + inicial del apellido, o un solo contacto con ese nombre.
+  // También reconoce teléfonos (+54 9 11 …) contra los teléfonos guardados. → [{name, id|null}]
+  function matchNames(names, contacts) {
+    const full = new Map(); const first = new Map(); const phones = new Map();
+    contacts.forEach((c) => { const n = norm(c.name).trim(); full.set(n, c.id); const f = n.split(/\s+/)[0]; if (!first.has(f)) first.set(f, []); first.get(f).push(c);
+      (c.methods || []).forEach((m) => { if (m.type === 'phone' || m.type === 'whatsapp') { const d = digits(m.value).slice(-8); if (d.length === 8) phones.set(d, c.id); } }); });
+    return names.map((name) => {
+      const n = norm(name).trim(); const dg = digits(name); if (dg.length >= 8 && phones.has(dg.slice(-8))) return { name, id: phones.get(dg.slice(-8)) };
+      if (full.has(n)) return { name, id: full.get(n) };
+      const [f, ...rest] = n.split(/\s+/); const cands = first.get(f) || [];
+      const ini = rest[0]?.[0]; const byIni = ini ? cands.filter((c) => norm(c.name).split(/\s+/)[1]?.[0] === ini) : [];
+      if (byIni.length === 1) return { name, id: byIni[0].id };
+      if (!rest.length && cands.length === 1) return { name, id: cands[0].id };
+      return { name, id: null };
+    });
+  }
+  // Necesidades viejas: gente cercana (3+) con algo que busca y que no se revisó en `days` días.
+  function staleSeeks(contacts, today, days = 90) {
+    const t = Date.parse(today);
+    return contacts.filter((c) => (c.closeness || 2) >= 3 && String(c.seeks || '').trim() && (t - Date.parse(c.seeksAt || String(c.createdAt || today).slice(0, 10))) / 864e5 >= days)
+      .sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || String(a.seeksAt || '').localeCompare(String(b.seeksAt || '')));
   }
 
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
@@ -653,5 +697,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, linkCost, chatParticipants, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
 });

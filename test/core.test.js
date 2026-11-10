@@ -371,3 +371,31 @@ test('likelyPairs: sugiere a quién preguntar si se conocen, sin repetir lo carg
   assert.ok(!out.some((p) => k(p) === '1-3')); // ya cargado
   assert.ok(!K.likelyPairs({ contacts, relations, no: ['1-2'] }).some((p) => k(p) === '1-2'));
 });
+
+test('chatParticipants: saca quién habla en un grupo de WhatsApp (iOS y Android), sin el sistema', () => {
+  const ios = '[12/3/24, 10:15:22] Ana Gómez: hola\n[12/3/24, 10:16:01] Beto: qué tal\nsigue el mensaje\n[12/3/24, 10:17:00] Ana Gómez: dale\n‎[12/3/24, 10:18:00] Beto: ‎imagen omitida';
+  assert.deepEqual(K.chatParticipants(ios), ['Ana Gómez', 'Beto']);
+  const and = '12/3/24 10:15 - Los mensajes están cifrados de extremo a extremo.\n12/3/24 10:16 - Caro: buenas\n12/03/2024 10:17 - +54 9 11 5555-0001: hola';
+  assert.deepEqual(K.chatParticipants(and), ['Caro', '+54 9 11 5555-0001']);
+});
+
+test('matchNames: nombre completo, nombre + inicial, nombre único o teléfono', () => {
+  const cs = [{ id: 1, name: 'Ana Gómez' }, { id: 2, name: 'Beto Ruiz' }, { id: 3, name: 'Beto Paz', methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }] }, { id: 4, name: 'Caro' }];
+  const m = K.matchNames(['ana gomez', 'Beto R', 'Beto', 'Caro', '+54 9 11 5555-0001', 'Nadie'], cs);
+  assert.deepEqual(m.map((x) => x.id), [1, 2, null, 4, 3, null]);
+});
+
+test('linkCost: vínculo fuerte cuesta menos, débil y viejo cuesta más', () => {
+  assert.equal(K.linkCost({}), 2); assert.ok(K.linkCost({ strength: 3 }) < 2); assert.ok(K.linkCost({ strength: 1 }) > 2);
+  assert.ok(K.linkCost({ date: '2018-01-01' }, '2026-01-01') > K.linkCost({ date: '2025-06-01' }, '2026-01-01'));
+  // el camino más cálido prefiere el vínculo fuerte
+  const contacts = [{ id: 1, closeness: 4 }, { id: 2, closeness: 4 }, { id: 3, closeness: 1 }];
+  const adj = new Map([[1, new Set([3])], [2, new Set([3])], [3, new Set([1, 2])]]);
+  const w = (a, b) => (a + b === 5 ? 1.2 : 3.2); // 2-3 fuerte, 1-3 débil
+  assert.deepEqual(K.warmPath(contacts, adj, 3, w).path, [0, 2, 3]);
+});
+
+test('staleSeeks: cercanos con una búsqueda sin revisar hace 90 días', () => {
+  const cs = [{ id: 1, closeness: 4, seeks: 'local', seeksAt: '2025-01-01' }, { id: 2, closeness: 4, seeks: 'socio', seeksAt: '2025-12-20' }, { id: 3, closeness: 2, seeks: 'x', seeksAt: '2024-01-01' }, { id: 4, closeness: 5, seeks: '' }];
+  assert.deepEqual(K.staleSeeks(cs, '2026-01-10').map((c) => c.id), [1]);
+});
