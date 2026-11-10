@@ -127,6 +127,28 @@ test('quad: curva hacia el centro, más curva cuanto más lejos', () => {
   assert.ok(far.my <= 0.55 * 100 / 2 + 0.01); // tope del factor
 });
 
+test('relaxPolar: separa nodos que se pisan sin sacarlos de su sector ni alejarlos de su anillo', () => {
+  // cinco nodos grandes en el mismo anillo de un sector angosto, más uno de otro anillo encima
+  const a1 = 0, a2 = 0.8; const nodes = [];
+  for (let i = 0; i < 5; i++) nodes.push({ id: i, a: 0.4, r: 78, size: 9, a1, a2 });
+  nodes.push({ id: 9, a: 0.4, r: 90, size: 6, a1, a2 });
+  const pos = K.relaxPolar(nodes, 200, 200, { gap: 2, slack: 20, minR: 18 });
+  const P = nodes.map((n) => ({ ...n, p: pos.get(n.id) }));
+  P.forEach((x, i) => P.slice(i + 1).forEach((y) => assert.ok(Math.hypot(x.p[0] - y.p[0], x.p[1] - y.p[1]) >= x.size + y.size + 2 - 0.5, `${x.id} y ${y.id} se pisan`)));
+  P.forEach((x) => {
+    const r = Math.hypot(x.p[0] - 200, x.p[1] - 200), a = Math.atan2(x.p[1] - 200, x.p[0] - 200);
+    assert.ok(Math.abs(r - x.r) <= 20.01 && a >= a1 - 1e-6 && a <= a2 + 1e-6);
+  });
+  // si no se pisan, no se mueven
+  const calm = K.relaxPolar([{ id: 1, a: 0, r: 100, size: 5 }, { id: 2, a: Math.PI, r: 100, size: 5 }], 0, 0);
+  assert.deepEqual(calm.get(1), [100, 0]);
+});
+
+test('quad.at: punto sobre la curva', () => {
+  const q = K.quad(0, 0, 100, 0, 50, 100);
+  assert.deepEqual(q.at(0), [0, 0]); assert.deepEqual(q.at(1), [100, 0]); assert.deepEqual(q.at(0.5), [q.mx, q.my]);
+});
+
 test('placeLabels: ninguna etiqueta se pisa con otra ni con un nodo', () => {
   const items = [];
   for (let i = 0; i < 40; i++) items.push({ id: i, x: 40 + (i % 8) * 22, y: 40 + Math.floor(i / 8) * 22, r: 6, text: 'Nombre' + i, size: 8.5, force: i === 0 });
