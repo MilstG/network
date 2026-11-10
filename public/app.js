@@ -634,8 +634,8 @@ async function peerIndex() {
   if (!allPeers().length || !window.crypto?.subtle) { S.peerIdx = { key: peerKey(), byContact: new Map(), common: new Map(), mineOf: new Map() }; return S.peerIdx; }
   const key = peerKey(); if (S.peerIdx?.key === key) return S.peerIdx;
   const mine = new Map(); for (const c of S.data.contacts) for (const h of await Promise.all(fingerprints(c).map(shaHex))) mine.set(h, c.id);
-  const byContact = new Map(), common = new Map(), mineOf = new Map(); // mineOf: 'idRed:posición' → tu contacto
-  allPeers().forEach((peer) => { const set = new Set(); peer.people.forEach((p, i) => { const id = (p.h || []).map((h) => mine.get(h)).find(Boolean); if (!id) return; set.add(id); mineOf.set(peer.id + ':' + i, id); if (!byContact.has(id)) byContact.set(id, []); byContact.get(id).push({ peer, p }); }); common.set(peer.id, set); });
+  const byContact = new Map(), common = new Map(), mineOf = new Map(); // mineOf: 'idRed:posición' → tu contacto (en las redes de invitados ya viene cruzado del servidor: p.m)
+  allPeers().forEach((peer) => { const set = new Set(); peer.people.forEach((p, i) => { const id = peer.member ? p.m : (p.h || []).map((h) => mine.get(h)).find(Boolean); if (!id) return; set.add(id); mineOf.set(peer.id + ':' + i, id); if (!byContact.has(id)) byContact.set(id, []); byContact.get(id).push({ peer, p }); }); common.set(peer.id, set); });
   S.peerIdx = { key, byContact, common, mineOf }; return S.peerIdx;
 }
 // En ¿Quién hace…?: gente de la red de tu socio que no está en la tuya
@@ -3366,8 +3366,9 @@ async function boot() {
   if (!me.authed) return renderLogin();
   S.ai = !!me.ai; S.authed = true; S.me = { admin: me.admin !== false, name: me.name || '' }; LS.set('red.me', S.me);
   // otra cuenta en este mismo aparato: lo guardado (y lo que esperaba para sincronizar) era de la anterior, no se mezcla
+  // (sin registro previo, lo guardado solo puede ser de quien administra)
   const who = 'u' + (me.uid ?? 0); const before = LS.get('red.who', null); LS.set('red.who', who);
-  if (before != null && before !== who) { ['red.queue', 'red.tmpmap', 'red.jobs'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache').catch(() => {}); cache = null; S.data = normData({}); S.sync = null; invalidate(); }
+  if (before != null ? before !== who : !S.me.admin) { ['red.queue', 'red.tmpmap', 'red.jobs'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache').catch(() => {}); cache = null; S.data = normData({}); S.sync = null; invalidate(); }
   if (cache?.data && cache.sync) { S.data = normData(cache.data); S.sync = cache.sync; } // se completa con los cambios
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }

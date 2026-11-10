@@ -183,6 +183,7 @@ app.post('/api/login', async (req, res, next) => {
     let uid = 0;
     if (email) { // invitado: mail y contraseña
       const u = await userByEmail(email);
+      if (!u) await scrypt(pw, 'sin-cuenta'); // que tarde lo mismo exista o no la cuenta
       const good = !!u && (await checkPassword(pw, u)); // el aviso de pausa, solo a quien puso bien su contraseña
       if (!good || u.status !== 'active') { loginFailed(ip); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
       uid = u.id;
@@ -393,6 +394,16 @@ app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteBy
 app.get('/api/public/invite/:token', async (req, res, next) => {
   try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.name || '' }); } catch (e) { next(e); }
 });
+// Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
+// (si su ficha ya no está, se crea de nuevo como Cercano)
+async function syncMemberContacts() {
+  if (!isAdmin()) return;
+  for (const u of await allUsers()) {
+    const { rows } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND (data->>'memberId')::int = $1 ORDER BY id LIMIT 1`, [u.id]);
+    const cid = rows[0] ? rows[0].id : await linkMember(u.id, null, u.name, u.email);
+    if (cid !== u.contactId) await gq(`UPDATE items SET data = data || jsonb_build_object('contactId', $2::int) WHERE id=$1 AND kind='user'`, [u.id, cid]);
+  }
+}
 // En la red del dueño: el invitado queda como contacto Cercano (o sigue Íntimo si ya lo era), atado a su cuenta
 async function linkMember(uid, contactId, name, email) {
   if (contactId) {
@@ -427,7 +438,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]);
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
     } catch (e) {
-      if (uid) { await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
+      if (uid) { await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]).catch(() => {}); await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
       await gq(`UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
       throw e;
     }
@@ -438,10 +449,12 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
 });
 
 // ---------- red extendida: lo que el dueño ve de la red de cada invitado ----------
-// De cada contacto: nombre, empresa, rubro, rol, qué ofrece, ciudad y cercanía, más una huella (hash) de teléfonos y mails
-// para encontrar a los que conocen los dos. Nunca teléfonos, mails, notas ni contactos privados. Es lo que dice el aviso.
-const fingerprint = (x) => crypto.createHash('sha256').update('red-v1:' + x).digest('hex').slice(0, 24);
-const netCache = new Map(); // uid → { key, people, total, privates }
+// De cada contacto: nombre, empresa, rubro, rol, qué ofrece, ciudad y cercanía. Nunca teléfonos, mails, notas ni contactos
+// privados: es lo que dice el aviso. A quién conocen los dos (y a quién conocen varios invitados) se cruza acá, en el servidor,
+// comparando teléfonos y mails; al navegador solo va el resultado (m: tu contacto, g: número de persona), nunca una huella
+// de la que se pueda sacar el teléfono.
+const contactKeys = (c) => [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
+const netCache = new Map(); // uid → { key, people, keys (no salen del servidor), total, privates }
 async function memberNetwork(uid) {
   return runAs(uid, async () => {
     const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
@@ -449,12 +462,12 @@ async function memberNetwork(uid) {
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
     const cs = rows.map((r) => r.data).filter((c) => !c.host); // quien lo invitó no cuenta como "su red"
-    const people = cs.filter((c) => !c.private && c.name).map((c) => {
+    const shown = cs.filter((c) => !c.private && c.name);
+    const people = shown.map((c) => {
       const rub = (c.rubros || []).filter((r) => r && r.name);
-      const fps = [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
-      return { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)), h: fps.map(fingerprint) };
+      return { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
     });
-    const out = { key, people, total: cs.length, privates: cs.filter((c) => c.private).length };
+    const out = { key, people, keys: shown.map(contactKeys), total: cs.length, privates: cs.filter((c) => c.private).length };
     netCache.set(uid, out); return out;
   });
 }
@@ -463,9 +476,18 @@ async function membersFor() {
   const me = uidNow(); const users = await allUsers();
   const share = !!(await adminSetting('shareOthers'));
   const vis = me === 0 ? users : share ? users.filter((u) => u.id !== me && u.status === 'active') : [];
-  const list = [];
-  for (const u of vis) { const net = await memberNetwork(u.id); list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people: net.people, key: net.key }); }
-  return { key: list.length ? sha256(list.map((x) => [x.member, x.key, x.status, x.from].join(':')).join('|')).slice(0, 16) : '', list, share };
+  const list = []; if (!vis.length) return { key: '', list, share };
+  // los contactos de quien mira, para marcar a quién ya tiene; y un número por persona para juntar a la que conocen varios
+  const { rows: own } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`);
+  const mine = new Map(); own.forEach((r) => contactKeys(r.data).forEach((k) => mine.set(k, r.id)));
+  const vk = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
+  const groups = new Map(); let gi = 0;
+  for (const u of vis) {
+    const net = await memberNetwork(u.id);
+    const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); return { ...p, g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
+    list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people, key: net.key });
+  }
+  return { key: sha256(list.map((x) => [x.member, x.key, x.status, x.from].join(':')).join('|') + '|' + vk.n + '|' + (vk.t ? new Date(vk.t).toISOString() : '')).slice(0, 16), list, share };
 }
 
 // ---------- passkeys (Face ID / huella) ----------
@@ -539,7 +561,9 @@ app.get('/api/jobs/:id', (req, res) => {
 const PRICES = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
 const costOf = (model, u) => { const p = PRICES[model]; return p ? ((+u.tin || 0) * p[0] + (+u.tout || 0) * p[1] + (+u.cr || 0) * p[2] + (+u.cw || 0) * p[0] * 1.25) / 1e6 : null; };
 const DEFAULT_AI_CAP = 300; // consultas a Claude por invitado y por mes
-const aiCapOf = async (u) => (Number.isFinite(+u?.aiCap) && u.aiCap != null && u.aiCap !== '' ? +u.aiCap : +(await adminSetting('aiCap')) || DEFAULT_AI_CAP);
+const globalAiCap = async () => { const g = await adminSetting('aiCap'); return g == null || !Number.isFinite(+g) ? DEFAULT_AI_CAP : +g; }; // 0 es un tope válido: sin IA
+const aiCapOf = async (u) => (Number.isFinite(+u?.aiCap) && u.aiCap != null && u.aiCap !== '' ? +u.aiCap : globalAiCap());
+const capInput = (v) => (/^\d{1,6}$/.test(String(v).trim()) ? +v : null);
 async function usageMonth() {
   const { rows } = await gq(`SELECT COALESCE((data->>'uid')::int, 0) AS uid, COALESCE(data->>'route', '') AS route, COALESCE(data->>'model', '') AS model, (data ? 'bg') AS bg, count(*)::int AS calls,
     COALESCE(sum((data->>'in')::bigint), 0)::float8 AS tin, COALESCE(sum((data->>'out')::bigint), 0)::float8 AS tout, COALESCE(sum((data->>'cr')::bigint), 0)::float8 AS cr, COALESCE(sum((data->>'cw')::bigint), 0)::float8 AS cw
@@ -550,7 +574,7 @@ async function usageMonth() {
 const sumUsage = (rows) => rows.reduce((a, r) => ({ calls: a.calls + r.calls, counted: a.counted + (r.bg ? 0 : r.calls), tokens: a.tokens + r.tin + r.tout + r.cr + r.cw, cost: a.cost + (r.cost || 0), unpriced: a.unpriced || r.cost == null }), { calls: 0, counted: 0, tokens: 0, cost: 0, unpriced: false });
 app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
-    const users = await allUsers(); const usage = await usageMonth(); const cap = +(await getSetting('aiCap')) || DEFAULT_AI_CAP;
+    const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
     for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
     const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
@@ -585,7 +609,7 @@ app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
     const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' });
     const patch = {};
     if (['active', 'paused'].includes(req.body.status)) patch.status = req.body.status;
-    if ('aiCap' in req.body) patch.aiCap = req.body.aiCap === null || req.body.aiCap === '' ? null : Math.max(0, Math.min(100000, Math.round(+req.body.aiCap) || 0));
+    if ('aiCap' in req.body) { const none = req.body.aiCap === null || req.body.aiCap === ''; if (!none && capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); patch.aiCap = none ? null : capInput(req.body.aiCap); }
     await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at = now() WHERE id=$1 AND kind='user'`, [u.id, patch]);
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -605,7 +629,7 @@ app.delete('/api/admin/users/:id', adminOnly, async (req, res, next) => {
 // no ve sus teléfonos, mails ni notas. Cada invitado baja sus datos desde su propio Resumen › Backups.
 app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
-    if ('aiCap' in req.body) await setSetting('aiCap', Math.max(0, Math.min(100000, Math.round(+req.body.aiCap) || 0)));
+    if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
     if ('shareOthers' in req.body) {
       const on = !!req.body.shareOthers, was = !!(await getSetting('shareOthers'));
       await setSetting('shareOthers', on);
@@ -623,6 +647,17 @@ app.get('/api/account', async (req, res, next) => {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
     res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt });
+  } catch (e) { next(e); }
+});
+app.post('/api/account/password', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'La contraseña de quien administra se cambia en la variable APP_PASSWORD' });
+    const u = await userById(uidNow()); const next2 = String(req.body.next || '');
+    if (!(await checkPassword(String(req.body.current || ''), u))) return res.status(401).json({ error: 'La contraseña actual no es esa' });
+    if (next2.length < 8) return res.status(400).json({ error: 'La contraseña nueva tiene que tener al menos 8 caracteres' });
+    const salt = crypto.randomBytes(16).toString('hex');
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { salt, hash: await scrypt(next2, salt) }]);
+    res.json({ ok: true });
   } catch (e) { next(e); }
 });
 app.post('/api/account/delete', async (req, res, next) => {
@@ -712,14 +747,15 @@ app.post('/api/restore', async (req, res, next) => {
       const map = new Map(); const created = [];
       for (const k of KINDS) for (const it of b.data[k + 's'] || []) {
         const { id, createdAt, updatedAt, ...data } = it;
+        if (k === 'intro') delete data.optin; // los links de sí/no se vuelven a generar: un backup armado a mano no puede traer el de otro
+        if (k === 'contact' && !isAdmin()) delete data.memberId;
         const { rows } = await client.query('INSERT INTO items(kind,data,created_at) VALUES ($1,$2,COALESCE($3::timestamptz, now())) RETURNING id', [k, data, createdAt || null]);
         if (id != null) map.set(+id, rows[0].id); created.push([rows[0].id, k, data]);
       }
       for (const [nid, k, data] of created) { const nd = lib.remapAll(k, data, map); if (JSON.stringify(nd) !== JSON.stringify(data)) await client.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2', [nd, nid]); }
       await client.query('COMMIT');
     } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
-    // los ids cambiaron: cada invitado vuelve a quedar atado a su contacto en la red del dueño
-    if (isAdmin()) for (const r of (await pool.query(`SELECT id, (data->>'memberId')::int AS uid FROM items WHERE kind='contact' AND data ? 'memberId'`)).rows) await pool.query(`UPDATE items SET data = data || jsonb_build_object('contactId', $2::int) WHERE id=$1 AND kind='user'`, [r.uid, r.id]);
+    await syncMemberContacts(); // los ids cambiaron (o el backup es de antes de invitarlos)
     const st = b.settings || {};
     for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
     await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); // los ids cambian al restaurar
@@ -785,10 +821,12 @@ async function keepOptinAnswers(id, data) {
 }
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
+// campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
+function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; } return d; }
 
 app.post('/api/:kind', async (req, res, next) => {
   if (!KINDS.includes(req.params.kind)) return next(); // rutas como /api/digest se definen más abajo
-  try { const r = await insert(req.params.kind, clean(req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); res.json(r); } catch (e) { next(e); }
+  try { const r = await insert(req.params.kind, cleanNew(req.params.kind, req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); res.json(r); } catch (e) { next(e); }
 });
 app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
@@ -910,6 +948,7 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     const keep = cs.find((r) => r.id === keepId), drop = cs.find((r) => r.id === dropId);
     if (!keep || !drop) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'No existe' }); }
     const merged = lib.mergeContactData(row(keep), row(drop));
+    if (!merged.memberId && (keep.data.memberId || drop.data.memberId)) merged.memberId = keep.data.memberId || drop.data.memberId; // si uno de los dos usa Red, el que queda también
     const { rows: upd } = await client.query(`UPDATE items SET data=$1, updated_at=now() WHERE id=$2 RETURNING *`, [merged, keepId]);
     await client.query('DELETE FROM items WHERE id=$1', [dropId]);
     // reescribir referencias al contacto borrado (solo las filas que lo mencionan)
@@ -991,6 +1030,7 @@ const CLAUDE_MODEL_FAST = process.env.CLAUDE_MODEL_FAST || 'claude-haiku-5-5';
 // Lo que va antes de esta marca en el mensaje es el contexto de la red: se manda como bloque de sistema con cache,
 // así las consultas seguidas (cualquiera sea la pantalla) lo pagan una vez y después a ~5%.
 const CTX_SPLIT = '\n\u0000\n';
+let fastBroken = false;
 // Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
@@ -1025,9 +1065,9 @@ async function claude(system, user, maxTokens = 1500, opts = {}) {
     });
     return { r, j: await r.json().catch(() => ({})), model };
   };
-  let out = await call(opts.fast ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
+  let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
   // si la cuenta no tiene el modelo barato (o no acepta algún parámetro), se usa el principal
-  if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('claude: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); }
+  if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('claude: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); if (out.r.ok) fastBroken = true; } // no pagar dos llamadas cada vez
   const { r, j } = out;
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
   logUsage(out.model, j.usage, opts);
@@ -1144,7 +1184,8 @@ function shortlistPerson(d, id) {
 // de las notas solo cuenta lo que se le manda a Claude (los primeros 300 caracteres): editar el resto no re-etiqueta
 const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes == null ? c.notes : String(c.notes).slice(0, 300), c.tags])).digest('hex');
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
-async function tagContacts(force = false) {
+// bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
+async function tagContacts(force = false, bg = true) {
   const ts = tstate();
   if (!ANTHROPIC_API_KEY || ts.tagging) return 0;
   ts.tagging = true;
@@ -1159,7 +1200,7 @@ async function tagContacts(force = false) {
         `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
 ${list}
 
-Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000, { fast: true, effort: 'low', route: 'etiquetado', bg: true });
+Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000, { fast: true, effort: 'low', route: 'etiquetado', bg });
       for (const c of batch) {
         const t = out[String(c.id)] || out['#' + c.id]; if (!t) continue;
         const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash: hashContact(c) };
@@ -1170,11 +1211,11 @@ Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors
     return n;
   } finally { ts.tagging = false; }
 }
-app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force) }); } catch (e) { next(e); } });
+app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force && isAdmin(), false) }); } catch (e) { next(e); } }); // re-etiquetar todo: solo el dueño
 
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---
-async function runMatch({ auto = false } = {}) {
-  await tagContacts();
+async function runMatch({ auto = false, bg = auto } = {}) {
+  await tagContacts(false, bg);
   const d = await aiData();
   if (d.contact.length < 2) return { intros: [], ideas: [], at: new Date().toISOString() };
   const ctx = await networkContext(d);
@@ -1190,7 +1231,7 @@ Pensá como el mejor conector de Buenos Aires. Proponé:
 2) "ideas": hasta 5 ideas o proyectos que podrían nacer juntando a 2-4 personas de la red (y al usuario si encaja). Cada una con quiénes y qué rol cumple cada uno.
 3) "gaps": hasta 3 tipos de persona que le faltan a la red para lo que el usuario y sus contactos buscan.
 
-Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000, { route: 'matchmaker', bg: auto });
+Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000, { route: 'matchmaker', bg });
   const ids = new Set(d.contact.map((c) => c.id));
   const today = localDate();
   const known = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today))].map((r) => [+r.a, +r.b].sort((x, y) => x - y).join('-')));
@@ -1512,7 +1553,8 @@ Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo 
 });
 
 // ---------- resumen semanal ----------
-async function buildDigest() {
+// auto: lo arma el servidor los lunes. Pedido a mano por un invitado, cuenta para su tope.
+async function buildDigest(auto = false) {
   const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
   const last = {}; d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
   const cad = (c) => +c.cadence || { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 }[c.closeness || 2];
@@ -1522,7 +1564,7 @@ async function buildDigest() {
   const pendingOutcome = d.intro.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 21);
   const inbox = d.inbox.length;
   let match = await getSetting('aiMatch');
-  if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true }); } catch (e) { console.error('match', e.message); } }
+  if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true, bg: auto }); } catch (e) { console.error('match', e.message); } }
   const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
   const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
   const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
@@ -1544,7 +1586,7 @@ async function buildDigest() {
   if (ANTHROPIC_API_KEY && shareable.length) {
     try {
       text = await claude(SYS_BASE + ' Escribís el resumen semanal del usuario: motivador sin exagerar, concreto.',
-        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400, { effort: 'low', route: 'resumen semanal', bg: true });
+        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400, { effort: 'low', route: 'resumen semanal', bg: auto });
     } catch (e) { console.error('digest', e.message); }
   }
   const digest = { text: text.trim(), items, stats, at: new Date().toISOString() };
@@ -1585,7 +1627,8 @@ const parseIcs = lib.parseIcs;
 async function calendarPoll() {
   const url = icsEnv() || (await getSetting('icsUrl'));
   if (!url) return { added: 0 };
-  const r = await fetch(url); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
+  if (!isAdmin()) await assertPublicUrl(url); // un invitado no puede hacer que el servidor lea direcciones internas
+  const r = await fetch(url, { redirect: isAdmin() ? 'follow' : 'error' }); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
   const evs = parseIcs(await r.text());
   tstate().calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
@@ -1605,6 +1648,13 @@ async function calendarPoll() {
   await setSetting('calSeen', [...seen].slice(-2000));
   if (added) await pushAll({ title: '¿Cómo te fue?', body: newOnes.length === 1 ? `Registrá en 10 segundos: ${newOnes[0]}` : `${added} encuentros para registrar`, url: '/#/bandeja' }).catch(() => {});
   return { added };
+}
+async function assertPublicUrl(url) {
+  let u; try { u = new URL(url); } catch { throw new Error('Esa dirección de calendario no es válida'); }
+  if (u.protocol !== 'https:') throw new Error('La dirección del calendario tiene que empezar con https://');
+  const addrs = await require('dns').promises.lookup(u.hostname, { all: true }).catch(() => []);
+  const priv = (a) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || /^(::1?$|f[cd]|fe[89ab]|::ffff:)/i.test(a);
+  if (!addrs.length || addrs.some((x) => priv(x.address))) throw new Error('No puedo leer esa dirección de calendario');
 }
 // el calendario del servidor (CALENDAR_ICS_URL) es el del dueño; cada invitado carga el suyo en Resumen
 const icsEnv = () => (isAdmin() ? process.env.CALENDAR_ICS_URL || '' : '');
@@ -1696,7 +1746,7 @@ async function tick() {
     if (isAdmin() && (await getSetting('usagePurged')) !== now.date) { await setSetting('usagePurged', now.date); await pool.query(`DELETE FROM items WHERE kind='usage' AND created_at < now() - interval '400 days'`); }
     if (!idle && now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
-      const dg = await buildDigest();
+      const dg = await buildDigest(true);
       await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
     }
     // "Hoy": un aviso a la mañana con lo que hay para hacer (pendientes que vencen, cumpleaños, intros esperando respuesta)

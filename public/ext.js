@@ -13,13 +13,13 @@ const SHARED_FIELDS = 'nombre, empresa, rubro, qué ofrece, ciudad y cuán bien 
 // y por qué te puede interesar: calza con un pedido abierto, con una idea, con lo que busca alguien cercano, cubre un
 // rubro que no tenés o la conocen varios.
 function extIndex() {
-  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.length, S.data.ideas.length, S.data.contacts.length].join('|');
+  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length].join('|');
   if (S.extIdx?.key === key && S.extIdx.src === S.data.members) return S.extIdx; // si llegó otra copia de las redes, se rearma
-  const byHash = new Map(); const list = [];
+  const byG = new Map(); const list = []; S.extP = null; // el índice cambió: lo elegido en el mapa ya no vale
   members().forEach((m) => (m.people || []).forEach((p, i) => {
-    let e = (p.h || []).map((h) => byHash.get(h)).find(Boolean);
+    let e = p.g != null ? byG.get(p.g) : null; // g: la misma persona en la red de varios invitados (lo cruza el servidor)
     if (!e) { e = { n: p.n, co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, why: [], score: 0 }; list.push(e); }
-    (p.h || []).forEach((h) => byHash.set(h, e));
+    if (p.g != null) byG.set(p.g, e);
     if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2 });
     e.cl = Math.max(e.cl, p.cl || 2);
     ['co', 'r', 'ro', 'o', 'ci'].forEach((f) => { if (!e[f] && p[f]) e[f] = p[f]; });
@@ -178,7 +178,7 @@ function extResumen() {
   if (!S.acct && !S.acctBusy && navigator.onLine !== false) { S.acctBusy = true; api('GET', '/api/account').then((a) => { S.acct = a; }).catch(() => {}).finally(() => { S.acctBusy = false; if (route()[0] === 'resumen' && S.acct) render(); }); }
   const a = S.acct;
   return `<div class="section">Tu cuenta</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `<b>${esc(a.host)} ve tu red.</b> De ${plural(a.shared, 'contacto', 'contactos')}: ${SHARED_FIELDS.replace('la conoce', 'lo conocés')}. No ve teléfonos, mails, notas ni encuentros${a.privates ? `, ni tus ${plural(a.privates, 'contacto privado', 'contactos privados')}` : ', ni los contactos que marques como privados'}.<br>${a.shareOthers ? `<b>Los otros invitados de ${esc(firstName(a.host))} también ven eso mismo</b>, y vos ves lo de ellos.` : `Los otros invitados no ven tu red, y vos no ves la de ${esc(firstName(a.host))} ni la de ellos.`}<br>Tus datos se guardan en el servidor de ${esc(firstName(a.host))}. Los bajás cuando quieras en Backups, más abajo.` : 'Quien te invitó ve tu red (sin teléfonos, mails, notas ni privados).'}</div>
-    <button class="btn sm danger" data-act="xacctdel">Borrar mi cuenta y mi red</button></div>`;
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="xpass">Cambiar contraseña</button><button class="btn sm danger" data-act="xacctdel">Borrar mi cuenta y mi red</button></div></div>`;
 }
 
 // ---------- invitar ----------
@@ -276,14 +276,15 @@ document.addEventListener('click', async (e) => {
       case 'xinvitego': el.disabled = true; try { await inviteCreate(el); } finally { el.disabled = false; } return;
       case 'xinvdel': if (!confirm('¿Anular esta invitación? El link deja de servir.')) return; await api('DELETE', '/api/admin/invites/' + d.id); return loadAdmin();
       case 'xuser': { const u = S.adm?.users.find((x) => x.id === +d.id); if (u) sheetUser(u); return; }
-      case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast('Tope guardado'); return loadAdmin(); }
+      case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); if (v !== '' && !/^\d+$/.test(v)) return toast('Poné un número, o dejalo vacío para usar el tope general'); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast('Tope guardado'); return loadAdmin(); }
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? 'Acceso en pausa' : 'Acceso devuelto'); await loadAdmin(); return reload().then(render);
       case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(`¿Borrar la cuenta de ${u.name} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde su Resumen antes.`)) return;
         await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast('Cuenta borrada'); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
-      case 'xcapall': await api('PUT', '/api/admin/settings', { aiCap: +document.getElementById('xcap').value || 0 }); toast('Tope guardado'); return loadAdmin();
+      case 'xcapall': { const v = document.getElementById('xcap').value.trim(); if (!/^\d+$/.test(v)) return toast('Poné un número (0 = sin IA para los invitados)'); await api('PUT', '/api/admin/settings', { aiCap: +v }); } toast('Tope guardado'); return loadAdmin();
       case 'xshare': { const on = el.checked;
         if (on && !confirm('Cada invitado va a ver las redes de los demás (no la tuya), y a todos les llega un aviso del cambio. ¿Seguir?')) { el.checked = false; return; }
         await api('PUT', '/api/admin/settings', { shareOthers: on }); toast(on ? 'Listo: se les avisó a los invitados' : 'Listo: cada invitado ve solo su red'); return loadAdmin(); }
+      case 'xpass': { const cur = prompt('Tu contraseña actual'); if (!cur) return; const nx = prompt('La contraseña nueva (8 caracteres o más)'); if (!nx) return; await api('POST', '/api/account/password', { current: cur, next: nx }); return toast('Contraseña cambiada'); }
       case 'xacctdel': { if (!confirm('¿Borrar tu cuenta y toda tu red? No se puede deshacer. Si querés una copia, bajá un backup antes.')) return; const pw = prompt('Para confirmar, escribí tu contraseña'); if (!pw) return;
         await api('POST', '/api/account/delete', { password: pw }); ['red.queue', 'red.tmpmap', 'red.jobs', 'red.who', 'red.me'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache').catch(() => {}); location.href = '/'; return; }
     }
