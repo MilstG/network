@@ -274,12 +274,13 @@ test('learnedWeights: descartar baja el peso de esas palabras, lo que dio fruto 
     { status: 'descartada', why: 'sin-sentido', tokens: ['vino'] }, { status: 'descartada', why: 'sin-sentido', tokens: ['vino', 'padel'] },
     { status: 'descartada', why: 'miedo', tokens: ['inmobil'] }, { status: 'dio_fruto', tokens: ['padel'] }, { status: 'hecha', tokens: ['x'] },
   ]);
-  assert.ok(Math.abs(f('vino') - 0.36) < 1e-9); assert.ok(Math.abs(f('padel') - 0.69) < 1e-9);
+  assert.ok(f('vino') < 0.75 && f('vino') > 0.4, 'dos descartes bajan, sin hundir: ' + f('vino'));
+  assert.ok(f('padel') > f('vino'), 'un fruto compensa un descarte compartido');
   assert.equal(f('inmobil'), 1); assert.equal(f('x'), 1); assert.equal(f('otra'), 1);
-  const low = K.learnedWeights(Array.from({ length: 10 }, () => ({ status: 'descartada', why: 'sin-sentido', tokens: ['a'] })));
-  assert.equal(low('a'), 0.2);
-  const high = K.learnedWeights(Array.from({ length: 10 }, () => ({ status: 'dio_fruto', tokens: ['a'] })));
-  assert.equal(high('a'), 1.5);
+  const low = K.learnedWeights(Array.from({ length: 30 }, () => ({ status: 'descartada', why: 'sin-sentido', tokens: ['a'] })));
+  assert.ok(low('a') >= 0.2 && low('a') < 0.3);
+  const high = K.learnedWeights(Array.from({ length: 30 }, () => ({ status: 'dio_fruto', tokens: ['a'] })));
+  assert.ok(high('a') <= 1.5 && high('a') > 1.4);
 });
 
 test('buildVcard arma una tarjeta sin notas y escapa caracteres especiales', () => {
@@ -486,7 +487,7 @@ test('staleSeeks: cercanos con una búsqueda sin revisar hace 90 días', () => {
 
 test('outcomeBoost: los cruces de rubros que funcionaron suben, los que no, bajan', () => {
   const g = (id) => ({ 1: 'A', 2: 'B', 3: 'A', 4: 'B', 5: 'C', 6: 'D' })[id];
-  const ok = [1, 2, 3, 4].map(() => ({ a: 1, b: 2, status: 'dio_fruto' })); const bad = [1, 2, 3, 4].map(() => ({ a: 5, b: 6, status: 'descartada' }));
+  const ok = [1, 2, 3, 4].map(() => ({ a: 1, b: 2, status: 'dio_fruto' })); const bad = [1, 2, 3, 4].map(() => ({ a: 5, b: 6, status: 'descartada', why: 'sin-sentido' }));
   const f = K.outcomeBoost([...ok, ...bad, { a: 3, b: 4, status: 'consultando' }], g);
   assert.ok(f('B', 'A') > 1.2); assert.ok(f('C', 'D') < 0.8); assert.equal(f('A', 'C'), 1);
 });

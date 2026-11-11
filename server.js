@@ -1098,7 +1098,7 @@ app.post('/api/restore', async (req, res, next) => {
     await syncMemberContacts(); // los ids cambiaron (o el backup es de antes de invitarlos)
     const st = b.settings || {};
     for (const k of ['about', 'icsUrl', 'bridgeMin', 'sugLevel', 'aiNotes', 'myName']) if (st[k] != null) await setSetting(k, st[k]);
-    await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); await setSetting('extSame', {}); // los ids cambian al restaurar
+    await setSetting('aiMatch', null); await setSetting('notDup', []); await setSetting('notKnown', []); await setSetting('extSame', {}); await setSetting('sugLog', []); // los ids cambian al restaurar
     scheduleTagging();
     res.json({ ok: true, counts: countsOf(b) });
   } catch (e) { next(e); }
@@ -1134,7 +1134,8 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '', sugLog: (await getSetting('sugLog')) || [], shareStats: (await getSetting('shareStats')) === true };
+    out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -1253,6 +1254,24 @@ async function purgeTrash() {
   return rows.length;
 }
 
+// --- lo que les funciona a otros (capa colectiva del predictor de fruto) ---
+// Cuentas por cruce de rubros y tipo de intro, sumadas entre quienes aceptaron compartirlas (Ajustes → Cómo sugiere la
+// app). No viajan personas, nombres ni fechas; los contactos privados no cuentan; y un cruce aparece recién cuando lo
+// aportan al menos dos personas distintas (core.collectiveMerge), así nadie puede deducir lo que hizo otro.
+let collCache = { at: 0, stats: {}, users: 0 };
+async function collectiveStats() {
+  if (Date.now() - collCache.at < 3600e3) return collCache;
+  const uids = [0, ...(await allUsers()).filter((u) => u.status === 'active').map((u) => u.id)]; const list = [];
+  for (const uid of uids) {
+    try { await runAs(uid, async () => { if ((await getSetting('shareStats')) !== true) return; const d = await loadAll(); list.push(core.collectiveCounts(d.intro, d.contact.filter((c) => !c.private))); }); }
+    catch (e) { console.error('colectivo', uid, e.message); }
+  }
+  return (collCache = { at: Date.now(), stats: core.collectiveMerge(list, 2), users: list.length });
+}
+// Señales de una sugerencia que manda el cliente: solo números, redondeados y acotados
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const cleanSig = (g) => { if (!g || typeof g !== 'object') return null; const out = {}; for (const k of ['v', 'biz', 'soft', 'ai', 'cl', 'fr', 'cm', 'sg', 'sc', 'ob', 'co']) { if (g[k] == null) { if (k === 'co') out.co = null; continue; } const n = +g[k]; if (Number.isFinite(n)) out[k] = Math.round(Math.min(1000, Math.max(-1000, n)) * 100) / 100; } return out; };
+
 app.put('/api/settings', async (req, res, next) => {
   try {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
@@ -1267,6 +1286,8 @@ app.put('/api/settings', async (req, res, next) => {
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
     if ('cadences' in req.body) { const c = req.body.cadences && typeof req.body.cadences === 'object' ? req.body.cadences : {}; await setSetting('cadences', Object.fromEntries([1, 2, 3, 4, 5].map((k) => [k, core.cadenceDays(c[k])]).filter((x) => x[1]))); }
+    if ('shareStats' in req.body) { await setSetting('shareStats', req.body.shareStats === true); collCache.at = 0; }
+    if (Array.isArray(req.body.sugLog)) await setSetting('sugLog', req.body.sugLog.filter((x) => x && /^\d+-\d+$/.test(String(x.k)) && DAY_RE.test(x.d) && DAY_RE.test(x.l)).slice(-200).map((x) => ({ k: String(x.k), d: x.d, l: x.l, n: Math.min(999, Math.max(1, Math.round(+x.n) || 1)), sig: cleanSig(x.sig) })));
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }

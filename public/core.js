@@ -13,7 +13,10 @@
     'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho').split(' '));
   // Raíz liviana en castellano: saca plurales y la vocal final (abogado/abogada/abogados → abogad) y se queda con 6 letras.
   // Antes se cortaba a 5 letras y se mezclaban palabras distintas ("comercial" con "comer", "construcción" con "constante").
+  // Palabras que al cortarlas chocaban con otra distinta ("marketplace" quedaba igual que "marketing")
+  const STEM_FIX = { marketplace: 'mktplc', marketplaces: 'mktplc' };
   function stem(w) {
+    if (STEM_FIX[w]) return STEM_FIX[w];
     let s = w;
     if (s.length > 6 && /(ciones|siones)$/.test(s)) s = s.slice(0, -2);
     else if (s.length > 4 && /[^aeiou]es$/.test(s)) s = s.slice(0, -2);
@@ -28,11 +31,14 @@
   }
   // Palabras por frase, separando la principal (la primera: "LOCAL comercial", "SOCIO comercial") de las que la acompañan.
   // Así "socio comercial" y "arquitectura comercial" no coinciden por el adjetivo.
+  // Lo que viene después de una negación no cuenta: "ya no busca socio" no es buscar socio.
+  const NEG = /(^|\s)(ya no|no|nunca|tampoco|ni|dejo de|dejaron de)\s/;
+  const affirmed = (p) => { const m = p.search(NEG); return m < 0 ? p : p.slice(0, m); };
   function phraseTokens(text) {
     const all = new Set(), head = new Set();
     String(text || '').split(/[,;\n|/]+|\s+y\s+|\s+o\s+/i).forEach((ph) => {
       let first = true;
-      norm(ph).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
+      affirmed(norm(ph)).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
     });
     return { all, head };
   }
@@ -324,9 +330,10 @@
   // Camino más cálido desde vos (id 0). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
   // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
   // meCost(c): costo extra de arrancar por c (por ejemplo, si hace mucho que no hablan: ver vigencia).
-  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null) {
-    const dist = new Map([[0, 0]]), prev = new Map(), done = new Set();
-    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0)]) : [...(adj.get(v) || [])].map((w) => [w, linkCost ? linkCost(v, w) : 2]));
+  // skip: personas por las que no se puede pasar (para buscar otro camino).
+  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null, skip = null) {
+    const dist = new Map([[0, 0]]), prev = new Map(), done = new Set(); const no = (v) => skip && v !== +targetId && skip.has(v);
+    const neighbors = (v) => (v === 0 ? contacts.filter((c) => !no(c.id)).map((c) => [c.id, 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0)]) : [...(adj.get(v) || [])].filter((w) => !no(w)).map((w) => [w, linkCost ? linkCost(v, w) : 2]));
     for (;;) {
       let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
       if (u === null || u === +targetId) break; done.add(u);
@@ -336,6 +343,22 @@
     const path = [+targetId]; while (path[0] !== 0) path.unshift(prev.get(path[0]));
     return { path, cost: dist.get(+targetId) };
   }
+  // Hasta k caminos por gente distinta, del más cálido al menos: por si el primero no puede o no contesta.
+  // Cada camino nuevo evita a quienes ya hicieron de puente en los anteriores. El último recurso (escribirle directo,
+  // sin nadie en el medio) aparece una sola vez.
+  function warmPaths(contacts, adj, targetId, linkCost = null, meCost = null, k = 3) {
+    const out = []; const skip = new Set();
+    while (out.length < k) {
+      const p = warmPath(contacts, adj, targetId, linkCost, meCost, skip); if (!p) break;
+      const mid = p.path.slice(1, -1);
+      if (out.some((q) => q.path.join('-') === p.path.join('-'))) break;
+      out.push(p); if (!mid.length) break; mid.forEach((v) => skip.add(v));
+    }
+    return out;
+  }
+  // Cuánto cuesta pedirle algo a alguien, además de la cercanía: si ya le debés favores cuesta más; si las intros que
+  // pasaron por esa persona dieron fruto, menos. owe: favores que recibiste menos los que diste; fruits/failed: intros.
+  const askCost = ({ owe = 0, fruits = 0, failed = 0 } = {}) => Math.round((Math.min(1, Math.max(0, owe - 1) * 0.35) - Math.min(0.8, fruits * 0.3) + Math.min(0.6, failed * 0.2)) * 100) / 100;
 
   // ---------- geometría del mapa ----------
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -503,11 +526,15 @@
   }
 
   // Qué intros te funcionaron: por cada par de rubros, cuántas dieron fruto contra cuántas no (con suavizado).
-  // intros: [{a, b, status}], groupOf(id) → rubro. Devuelve (ga, gb) → factor entre 0.7 y 1.4 para las sugerencias.
-  function outcomeBoost(intros, groupOf) {
+  // intros: [{a, b, status, why}], groupOf(id) → rubro. Devuelve (ga, gb) → factor entre 0.7 y 1.4 para las sugerencias.
+  // Cuenta como fracaso lo que habla del cruce: "no tiene sentido" o "no funcionó". Que alguno haya dicho que no vale la
+  // mitad. "No me animo" y "ya se conocen" no dicen nada del cruce: antes bajaban igual ese par de rubros.
+  function outcomeBoost(intros, groupOf, today) {
     const m = new Map(); const key = (x, y) => [x || '', y || ''].sort().join('|');
-    intros.forEach((i) => { const ok = i.status === 'dio_fruto' ? 1 : i.status === 'descartada' || i.status === 'no_funciono' ? 0 : null; if (ok == null) return;
-      const k = key(groupOf(i.a), groupOf(i.b)); const x = m.get(k) || { ok: 0, n: 0 }; x.ok += ok; x.n += 1; m.set(k, x); });
+    intros.forEach((i) => {
+      const ok = i.status === 'dio_fruto' ? 1 : i.status === 'no_funciono' || (i.status === 'descartada' && (!i.why || i.why === 'sin-sentido')) ? 0 : null; if (ok == null) return;
+      const wt = (i.status === 'descartada' && !i.why ? 0.5 : 1) * decay(today ? daysBetween(i.fruitAt || i.date, today) : 0, 730);
+      const k = key(groupOf(i.a), groupOf(i.b)); const x = m.get(k) || { ok: 0, n: 0 }; x.ok += ok * wt; x.n += wt; m.set(k, x); });
     // neutro = 1; se aleja de 1 según la tasa de éxito y cuántas hubo (con 4 o más pesa del todo)
     return (ga, gb) => { const x = m.get(key(ga, gb)); if (!x) return 1; const rate = (x.ok + 1) / (x.n + 2); return Math.round(Math.min(1.4, Math.max(0.7, 1 + (rate - 0.5) * 0.8 * Math.min(1, x.n / 4))) * 100) / 100; };
   }
@@ -626,13 +653,16 @@
     const S = new Map(); const add = (a, b, pts, why) => { a = +a; b = +b; if (a === b || !ids.has(a) || !ids.has(b)) return; const k = key(a, b); if (have.has(k) || skip.has(k)) return; if (!S.has(k)) S.set(k, { a: Math.min(a, b), b: Math.max(a, b), score: 0, why: [] }); const x = S.get(k); x.score += pts; if (why && !x.why.includes(why)) x.why.push(why); };
     // amigos en común (cierre de triángulos)
     adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, 'amigos en común'); });
-    S.forEach((x) => { const n = [...adj.get(x.a)].filter((y) => adj.get(x.b).has(y)).length; x.common = n; x.score = n >= 2 ? n * 1.5 : 0; if (n < 2) x.why = []; });
+    // un amigo en común que conoce a medio mundo dice poco; uno que conoce a pocos, mucho (Adamic-Adar, tope 1,3 c/u)
+    const aa = (y) => Math.min(1.3, Math.log(4) / Math.log(Math.max(2, adj.get(y).size)));
+    S.forEach((x) => { const cm = [...adj.get(x.a)].filter((y) => adj.get(x.b).has(y)); const n = cm.length; x.common = n; x.score = n >= 2 ? Math.round(cm.reduce((a, y) => a + aa(y), 0) * 150) / 100 : 0; if (n < 2) x.why = []; });
     const byIntro = new Map(); contacts.forEach((c) => { if (c.introducedBy) { if (!byIntro.has(+c.introducedBy)) byIntro.set(+c.introducedBy, []); byIntro.get(+c.introducedBy).push(c.id); } });
     byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, 'los presentó la misma persona'); });
     gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, `estuvieron en ${e.title || 'el mismo evento'}`); });
     interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || 'los viste juntos'); });
     const rub = (c) => norm((c.rubros || [])[0]?.name || ''); const byRub = new Map(); contacts.forEach((c) => { const r = rub(c); if (!r) return; if (!byRub.has(r)) byRub.set(r, []); byRub.get(r).push(c.id); });
-    S.forEach((x) => { if (x.score <= 0) return; const ca = contacts.find((c) => c.id === x.a), cb = contacts.find((c) => c.id === x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
+    const byC = new Map(contacts.map((c) => [c.id, c]));
+    S.forEach((x) => { if (x.score <= 0) return; const ca = byC.get(x.a), cb = byC.get(x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
     return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [`${x.common} amigos en común`] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
   }
   // Sector de corona circular (para teñir cada rubro en los anillos)
@@ -673,11 +703,14 @@
   // Pares que vale la pena evaluar para una intro: comparten alguna palabra entre lo que uno ofrece y el otro busca
   // o le interesa, o intereses en común. items: [{id, o:Set, s:Set, i:Set}] → [[idA, idB], …]
   function candidatePairs(items) {
+    // además de las palabras, cada concepto (grupo de sinónimos) cuenta como una palabra más: "abogado" ↔ "legal"
+    const keys = (set) => { const c = conceptsOf(set); return c.size ? [...set, ...[...c.keys()].map((g) => '=' + g)] : set; };
     const idx = { s: new Map(), i: new Map() }; const add = (m, t, id) => { if (!m.has(t)) m.set(t, []); m.get(t).push(id); };
-    items.forEach((x) => { x.s.forEach((t) => add(idx.s, t, x.id)); x.i.forEach((t) => add(idx.i, t, x.id)); });
+    const K3 = items.map((x) => ({ id: x.id, o: keys(x.o), s: keys(x.s), i: keys(x.i) }));
+    K3.forEach((x) => { x.s.forEach((t) => add(idx.s, t, x.id)); x.i.forEach((t) => add(idx.i, t, x.id)); });
     const seen = new Set(); const out = [];
     const pair = (a, b) => { if (a === b) return; const k = a < b ? a + '-' + b : b + '-' + a; if (seen.has(k)) return; seen.add(k); out.push(a < b ? [a, b] : [b, a]); };
-    items.forEach((x) => {
+    K3.forEach((x) => {
       x.o.forEach((t) => { (idx.s.get(t) || []).forEach((y) => pair(x.id, y)); (idx.i.get(t) || []).forEach((y) => pair(x.id, y)); });
       x.i.forEach((t) => (idx.i.get(t) || []).forEach((y) => pair(x.id, y)));
     });
@@ -698,35 +731,148 @@
     const N = items.length;
     return (t) => Math.min(2.5, Math.max(0.4, Math.log((N + 1) / ((df.get(t) || 0) + 0.5))));
   }
+  // Coincidencias entre dos listas de palabras: las iguales y, además, las que nombran el mismo concepto con otra
+  // palabra (un sinónimo vale 0,85). → [{a, b, k}] con la palabra de cada lado.
+  const SYN_K = 0.85;
+  function hits(A, B) {
+    const out = overlap(A, B).map((t) => ({ a: t, b: t, k: 1 }));
+    const ca = conceptsOf(A); if (!ca.size) return out; const cb = conceptsOf(B); if (!cb.size) return out;
+    const used = new Set(out.map((h) => h.a));
+    ca.forEach((as, g) => { const bs = cb.get(g); if (!bs || as.some((t) => used.has(t)) || bs.some((t) => used.has(t))) return; out.push({ a: as[0], b: bs[0], k: SYN_K }); as.forEach((t) => used.add(t)); });
+    return out;
+  }
+  // Cuánto vale hoy lo que alguien busca, según hace cuánto se confirmó (ver vigencia): viejo pesa menos de la mitad.
+  const SEEKS_FRESH = { vigente: 1, tibia: 0.7, vieja: 0.4, sin_registro: 0.7 };
+  const seeksFactor = (v) => (v && v.seeks ? SEEKS_FRESH[v.seeks] ?? 1 : 1);
   // Coincidencias entre dos personas (ta, tb: {o, s, i} = ofrece, busca, le interesa) y si alcanzan para sugerir la intro.
   // Lo que uno ofrece y el otro busca es lo que más pesa; "le interesa" o intereses en común piden al menos 2 coincidencias.
+  // ta.sf / tb.sf (opcional): cuánto vale lo que busca cada uno según qué tan al día está (seeksFactor).
   function matchPair(ta, tb, w, level = 'normal') {
     const L = SUG_LEVELS[level] || SUG_LEVELS.normal;
     // palabra principal en las dos frases: vale entero; en una sola: 0,6; solo como acompañante en ambas: 0,35
     const isHead = (H, t) => (H ? H.has(t) : true);
-    const sum = (arr, H1, H2) => arr.reduce((acc, t) => acc + w(t) * (isHead(H1, t) && isHead(H2, t) ? 1 : isHead(H1, t) || isHead(H2, t) ? 0.6 : 0.35), 0);
-    const ab = overlap(ta.o, tb.s), ba = overlap(tb.o, ta.s), ai = overlap(ta.o, tb.i), bi = overlap(tb.o, ta.i), shared = overlap(ta.i, tb.i);
-    const biz = 3 * (sum(ab, ta.oh, tb.sh) + sum(ba, tb.oh, ta.sh)), help = sum(ai, ta.oh, tb.ih) + sum(bi, tb.oh, ta.ih), aff = 0.8 * sum(shared, ta.ih, tb.ih);
+    const sum = (arr, H1, H2) => arr.reduce((acc, h) => acc + h.k * ((w(h.a) + w(h.b)) / 2) * (isHead(H1, h.a) && isHead(H2, h.b) ? 1 : isHead(H1, h.a) || isHead(H2, h.b) ? 0.6 : 0.35), 0);
+    const hab = hits(ta.o, tb.s), hba = hits(tb.o, ta.s), hai = hits(ta.o, tb.i), hbi = hits(tb.o, ta.i), hsh = hits(ta.i, tb.i);
+    const side = (hs) => hs.map((h) => h.a);
+    const ab = side(hab), ba = side(hba), ai = side(hai), bi = side(hbi), shared = side(hsh);
+    const biz = 3 * (sum(hab, ta.oh, tb.sh) * (tb.sf ?? 1) + sum(hba, tb.oh, ta.sh) * (ta.sf ?? 1)), help = sum(hai, ta.oh, tb.ih) + sum(hbi, tb.oh, ta.ih), aff = 0.8 * sum(hsh, ta.ih, tb.ih);
     const distinct = new Set([...ab, ...ba, ...ai, ...bi, ...shared]).size;
     const ok = biz >= L.biz || (help + aff >= L.soft && distinct >= L.minSoft);
-    return { ab, ba, ai, bi, shared, score: biz + help + aff, ok };
+    // lo que se guarda para aprender: las palabras de los dos lados
+    const both = [...new Set([hab, hba, hai, hbi, hsh].flat().flatMap((h) => [h.a, h.b]))];
+    return { ab, ba, ai, bi, shared, score: biz + help + aff, ok, biz, soft: help + aff, distinct, both, stale: !!((hab.length && (tb.sf ?? 1) < 1) || (hba.length && (ta.sf ?? 1) < 1)) };
   }
 
   // Palabras que hicieron coincidir a dos personas (para aprender de lo que descartás o de lo que funcionó)
-  const matchTokens = (m) => [...new Set([...(m.ab || []), ...(m.ba || []), ...(m.ai || []), ...(m.bi || []), ...(m.shared || [])])].slice(0, 20);
-  // Aprendizaje: cada sugerencia descartada por "no tiene sentido" baja el peso de sus palabras (×0.6, mínimo 0.2);
-  // cada intro que dio fruto lo sube (×1.15, máximo 1.5)
-  function learnedWeights(intros) {
-    const f = new Map();
+  const matchTokens = (m) => [...new Set(m.both || [...(m.ab || []), ...(m.ba || []), ...(m.ai || []), ...(m.bi || []), ...(m.shared || [])])].slice(0, 20);
+  // Cuánto pesa hoy algo que pasó hace `days` días: a los `half` días vale la mitad (lo viejo enseña menos).
+  const decay = (days, half = 365) => (days > 0 ? Math.pow(0.5, days / half) : 1);
+  const daysBetween = (from, to) => { const a = Date.parse(String(from || '').slice(0, 10)), b = Date.parse(String(to || '').slice(0, 10)); return isNaN(a) || isNaN(b) ? 0 : Math.max(0, (b - a) / 864e5); };
+  // Aprendizaje por palabra: cuántas veces estuvo en un cruce descartado por "no tiene sentido" y cuántas en una intro
+  // que dio fruto. Antes cada descarte multiplicaba ×0,6 todas las palabras del par, para siempre y según el orden.
+  // Ahora es una cuenta con suavizado: la culpa de un descarte se reparte entre las palabras del par (1/√n), lo viejo
+  // pesa menos (mitad por año) y no depende del orden. Devuelve un factor entre 0,2 y 1,5 (1 = no aprendió nada).
+  function learnedWeights(intros, today) {
+    const st = new Map();
     (intros || []).forEach((i) => {
-      const k = i.status === 'descartada' && i.why === 'sin-sentido' ? 0.6 : i.status === 'dio_fruto' ? 1.15 : 0;
-      if (!k || !Array.isArray(i.tokens)) return;
-      i.tokens.forEach((t) => f.set(t, Math.min(1.5, Math.max(0.2, (f.get(t) || 1) * k))));
+      const good = i.status === 'dio_fruto', bad = i.status === 'descartada' && i.why === 'sin-sentido';
+      if ((!good && !bad) || !Array.isArray(i.tokens) || !i.tokens.length) return;
+      const k = decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
+      i.tokens.forEach((t) => { const x = st.get(t) || { g: 0, b: 0 }; if (good) x.g += k; else x.b += k; st.set(t, x); });
     });
+    const f = new Map();
+    st.forEach((x, t) => { const rate = (x.g + 1) / (x.g + x.b + 2); const v = rate < 0.5 ? 0.2 + 1.6 * rate : 1 + (rate - 0.5) * 1.5; if (Math.abs(v - 1) > 0.01) f.set(t, Math.round(Math.min(1.5, Math.max(0.2, v)) * 100) / 100); });
     const fn = (t) => f.get(t) || 1;
     fn.entries = [...f.entries()]; // para mostrar qué aprendió
     return fn;
   }
+
+  // ---------- variedad: que una sola persona no ocupe media lista ----------
+  // items: [{a, b, <key>}] → los mismos, reordenados: cada vez que alguien ya apareció, su próxima sugerencia vale ×rep.
+  function diversify(items, { key = 'score', rep = 0.75, max = 40 } = {}) {
+    const pool = items.slice().sort((x, y) => y[key] - x[key]); const out = []; const seen = new Map(); const n = (id) => seen.get(id) || 0;
+    while (pool.length && out.length < max) {
+      let bi = 0, bv = -Infinity;
+      for (let i = 0; i < pool.length; i++) { const x = pool[i]; if (x[key] <= bv) break; const v = x[key] * Math.pow(rep, n(x.a) + n(x.b)); if (v > bv) { bv = v; bi = i; } }
+      const [x] = pool.splice(bi, 1); out.push(x); seen.set(x.a, n(x.a) + 1); seen.set(x.b, n(x.b) + 1);
+    }
+    return out;
+  }
+
+  // ---------- predictor de fruto ----------
+  // Para un par A×B, la chance de que la intro se acepte y sirva. Junta en una sola escala todo lo que se sabe en el
+  // momento de sugerirla (las "señales") y aprende de lo que pasó después con las tuyas.
+  // Señales (sig), tal como se guardan en la intro: biz (ofrece↔busca), soft (le interesa / intereses), ai (puntaje de
+  // Claude 0-10), cl (cercanía promedio 1-5), fr (qué tan al día está tu vínculo con ambos, 0-1), cm (amigos en común),
+  // sg (mismo grupo), sc (misma ciudad), ob (cómo te fue con ese cruce de rubros, 0,7-1,4), co (tasa colectiva 0-1 o null).
+  const FRUIT_FEATS = [
+    ['biz', 'lo que uno ofrece y el otro busca', (s) => Math.min(1, (+s.biz || 0) / 8), 2.2],
+    ['soft', 'intereses en común', (s) => Math.min(1, (+s.soft || 0) / 6), 0.9],
+    ['ai', 'la lectura de Claude', (s) => Math.min(1, (+s.ai || 0) / 10), 2.0],
+    ['cl', 'qué tan cerca los tenés', (s) => (Math.min(5, Math.max(1, +s.cl || 2)) - 1) / 4, 0.8],
+    ['fr', 'vínculos al día', (s) => Math.min(1, Math.max(0, s.fr == null ? 0.4 : +s.fr)), 0.6],
+    ['cm', 'amigos en común', (s) => Math.min(1, (+s.cm || 0) / 3), 0.5],
+    ['sg', 'ser del mismo grupo', (s) => (s.sg ? 1 : 0), -0.2],
+    ['sc', 'vivir en la misma ciudad', (s) => (s.sc ? 1 : 0), 0.3],
+    ['ob', 'cómo te fue con ese cruce de rubros', (s) => (Math.min(1.4, Math.max(0.7, +s.ob || 1)) - 1) / 0.4, 0.8],
+    ['co', 'lo que les funciona a otros', (s) => (s.co == null ? 0 : (Math.min(1, Math.max(0, +s.co)) - 0.3) / 0.3), 0.6],
+  ];
+  const FRUIT_BIAS = -2.2;
+  const fruitVector = (sig) => FRUIT_FEATS.map((f) => f[2](sig || {}));
+  const sigmoid = (z) => 1 / (1 + Math.exp(-z));
+  // Qué enseña cada intro: {y: 0-1, w: cuánto pesa} o null si todavía no se sabe.
+  function fruitLabel(i, today) {
+    if (!i) return null;
+    if (i.status === 'dio_fruto') return { y: 1, w: 1 };
+    if (i.status === 'no_funciono') return { y: 0.1, w: 1 };
+    if (i.status === 'descartada') return i.why === 'sin-sentido' ? { y: 0, w: 1 } : i.why ? null : { y: 0.15, w: 0.6 }; // sin motivo: alguno dijo que no
+    if (i.status === 'hecha') return today && daysBetween(i.date, today) >= 90 ? { y: 0.4, w: 0.5 } : null; // se hizo y no se supo más
+    if (i.status === 'ignorada') return { y: 0.2, w: 0.3 }; // la viste varios días y no hiciste nada
+    return null;
+  }
+  // examples: [{sig, y, w}] (o intros con sig: se etiquetan con fruitLabel). Regresión logística que arranca en los pesos
+  // de fábrica y se aleja de ellos solo cuando hay evidencia (con pocos ejemplos casi no se mueve). Determinista.
+  function fruitModel(examples, { today, strength = 3 } = {}) {
+    const ex = (examples || []).map((e) => { if (!e || !e.sig) return null; const l = e.y != null ? { y: +e.y, w: e.w == null ? 1 : +e.w } : fruitLabel(e, today); return l ? { x: fruitVector(e.sig), y: l.y, w: l.w * decay(today ? daysBetween(e.fruitAt || e.date, today) : 0, 730) } : null; }).filter(Boolean);
+    const w0 = FRUIT_FEATS.map((f) => f[3]); const w = w0.slice(); let b = FRUIT_BIAS; const n = ex.reduce((a, e) => a + e.w, 0);
+    if (ex.length) for (let it = 0; it < 400; it++) {
+      const g = w.map((v, k) => strength * (v - w0[k])); let gb = strength * (b - FRUIT_BIAS);
+      ex.forEach((e) => { const d = (sigmoid(b + e.x.reduce((a, v, k) => a + v * w[k], 0)) - e.y) * e.w; e.x.forEach((v, k) => { g[k] += d * v; }); gb += d; });
+      const lr = 0.5 / (n + strength); for (let k = 0; k < w.length; k++) w[k] -= lr * g[k]; b -= lr * gb;
+    }
+    const predict = (sig) => { const x = fruitVector(sig); return Math.round(sigmoid(b + x.reduce((a, v, k) => a + v * w[k], 0)) * 1000) / 1000; };
+    // qué señales pesan más o menos que de fábrica (para mostrar qué aprendió)
+    const learned = FRUIT_FEATS.map((f, k) => ({ key: f[0], label: f[1], w: Math.round(w[k] * 100) / 100, base: f[3], delta: Math.round((w[k] - f[3]) * 100) / 100 })).filter((x) => Math.abs(x.delta) >= 0.05).sort((p, q) => Math.abs(q.delta) - Math.abs(p.delta));
+    return { predict, n: ex.length, weights: w, bias: b, learned };
+  }
+  const fruitBand = (p) => (p >= 0.6 ? 'alta' : p >= 0.4 ? 'media' : 'baja');
+
+  // ---------- lo que les funciona a otros (capa colectiva) ----------
+  // Solo viajan cuentas por cruce de rubros y tipo de intro: nunca personas, nombres ni fechas. Y un cruce se comparte
+  // recién cuando lo aportan al menos `minUsers` personas distintas, así no se puede deducir lo que hizo una sola.
+  const rubroKey = (c) => norm(((c && c.rubros) || []).filter((r) => r && r.name).map((r) => r.name)[0] || '').trim().slice(0, 40);
+  const collectiveKey = (ga, gb, type) => [ga || '', gb || ''].sort().join('|') + '#' + (type || 'negocio');
+  // Las cuentas de una persona: por cada cruce, cuántas intros terminaron (n) y cuántas dieron fruto (ok)
+  function collectiveCounts(intros, contacts) {
+    const by = new Map((contacts || []).map((c) => [c.id, c])); const out = {};
+    (intros || []).forEach((i) => {
+      const ok = i.status === 'dio_fruto' ? 1 : i.status === 'no_funciono' || (i.status === 'descartada' && i.why === 'sin-sentido') ? 0 : null; if (ok == null) return;
+      const ga = rubroKey(by.get(+i.a)), gb = rubroKey(by.get(+i.b)); if (!ga || !gb) return;
+      const k = collectiveKey(ga, gb, i.type); const x = out[k] || (out[k] = { n: 0, ok: 0 }); x.n++; x.ok += ok;
+    });
+    return out;
+  }
+  // Junta las cuentas de varias personas y deja solo los cruces que aportaron al menos minUsers
+  function collectiveMerge(list, minUsers = 2) {
+    const m = {}; (list || []).forEach((c) => Object.entries(c || {}).forEach(([k, x]) => { const y = m[k] || (m[k] = { n: 0, ok: 0, u: 0 }); y.n += +x.n || 0; y.ok += +x.ok || 0; y.u++; }));
+    const out = {}; Object.entries(m).forEach(([k, x]) => { if (x.u >= minUsers) out[k] = { n: x.n, ok: x.ok }; });
+    return out;
+  }
+  // (ga, gb, type) → tasa de fruto suavizada (0-1) o null si de ese cruce no hay datos
+  function collectiveRate(stats) {
+    return (ga, gb, type) => { const x = stats && stats[collectiveKey(ga, gb, type)]; return x && x.n >= 3 ? Math.round(((x.ok + 1) / (x.n + 3)) * 100) / 100 : null; };
+  }
+
   // vCard 3.0 para pasar un contacto (sin notas: solo nombre, rubro y medios de contacto)
   function buildVcard(c) {
     const e = (v) => String(v || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1');
@@ -796,6 +942,23 @@
   ].map((g) => g.split(' ').map((w) => [...tokens(w.replace(/-/g, ' '))]).filter((x) => x.length));
   // Para cada palabra (raíz), los grupos de palabras afines
   const synOf = (t) => { const out = []; SYN.forEach((g) => { if (g.some((ws) => ws.length === 1 && ws[0] === t)) g.forEach((ws) => { if (!(ws.length === 1 && ws[0] === t)) out.push(ws); }); }); return out; };
+  // Conceptos: cada grupo de sinónimos es uno. Sirve para cruzar "abogado" con "legal" también en las intros y en los
+  // pedidos repetidos, no solo en "¿Quién hace…?". conceptsOf(set) → Map grupo → palabras de ese set que lo nombran.
+  const CONCEPT_ONE = new Map(); const CONCEPT_MULTI = [];
+  SYN.forEach((g, gi) => g.forEach((ws) => { if (ws.length === 1) { if (!CONCEPT_ONE.has(ws[0])) CONCEPT_ONE.set(ws[0], []); CONCEPT_ONE.get(ws[0]).push(gi); } else CONCEPT_MULTI.push({ ws, gi }); }));
+  const _cc = new WeakMap();
+  function conceptsOf(set) {
+    if (_cc.has(set)) return _cc.get(set);
+    const m = new Map(); const add = (gi, t) => { if (!m.has(gi)) m.set(gi, []); if (!m.get(gi).includes(t)) m.get(gi).push(t); };
+    set.forEach((t) => (CONCEPT_ONE.get(t) || []).forEach((gi) => add(gi, t)));
+    CONCEPT_MULTI.forEach(({ ws, gi }) => { if (ws.every((t) => set.has(t))) ws.forEach((t) => add(gi, t)); });
+    _cc.set(set, m); return m;
+  }
+  // Las mismas palabras, con los sinónimos llevados a una sola (para comparar pedidos: "abogado" y "legal" son lo mismo)
+  function canon(list) {
+    const out = new Set(); [...list].forEach((t) => { const g = CONCEPT_ONE.get(t); out.add(g ? '=' + SYN[g[0]][0].join('+') : t); });
+    return [...out];
+  }
   // Lugar mencionado en la pregunta ("en Madrid", "de Uruguay"), de entre los lugares que ya tenés cargados
   function whoQuery(q, places = []) {
     let s = ' ' + norm(q).replace(/[¿?¡!.]/g, ' ') + ' '; let place = '';
@@ -916,5 +1079,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, askCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
