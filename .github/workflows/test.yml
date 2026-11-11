@@ -14,7 +14,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Sintaxis
-        run: node --check server.js && node --check lib.js && node --check public/app.js && node --check public/core.js && node --check public/sw.js && node --check tools.js && node --check agents.js && node --check public/ext.js && node --check public/pro.js && node --check public/tour.js
+        run: node --check server.js && node --check lib.js && node --check public/app.js && node --check public/core.js && node --check public/sw.js && node --check tools.js && node --check agents.js && node --check public/ext.js && node --check public/pro.js && node --check public/tour.js && node --check public/i18n.js && node --check public/en.js
       - name: Tests
         run: npm test
   e2e:
