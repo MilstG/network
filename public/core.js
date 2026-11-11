@@ -188,9 +188,92 @@
     }).filter((c) => c.name);
   }
 
+  // ---------- ¿es la misma persona? ----------
+  // Parecido entre dos nombres, de 0 a 1: sin acentos ni mayúsculas, en cualquier orden, con apodos (Pancho = Francisco),
+  // segundo nombre de más o de menos y errores de tipeo. Martín y Martina (o Julio y Julia) son personas distintas.
+  const NICK = {}; ('francisco:pancho,paco,fran,panchito,pancha|jose:pepe,pepito|ignacio:nacho,nachito|manuel:manu,manolo|luis:lucho,luchito|martin:tincho|santiago:santi|sebastian:seba,sebas|nicolas:nico|federico:fede|gonzalo:gonza|maximiliano:maxi,max|rodrigo:rodri|agustin:agus|guillermo:guille,guillo,memo|matias:mati|tomas:tomi,tommy|daniel:dani|gabriel:gabi,gaby|alejandro:ale,alex|carolina:caro|florencia:flor,flori|soledad:sole|victoria:vicky,vicki,viky|maria:mary|lucia:lu,luli|camila:cami|sofia:sofi|micaela:mica|gustavo:gus,gusti|eduardo:edu,lalo|fernando:fer,fercho|carlos:charly,charlie,carlitos|alberto:beto|roberto:rober,tito|enrique:quique,kike|marcelo:chelo|rafael:rafa|javier:javi|andres:andy|cristian:cris,christian|leonardo:leo|ricardo:ricky,richard,riki|belen:bel,belu|eugenia:euge|constanza:coni,connie,cony|macarena:maca|milagros:mili|laura:lau|natalia:nati,naty|cecilia:ceci|veronica:vero|monica:moni|silvia:sil|claudia:clau|patricio:pato|joaquin:joaco|facundo:facu|ezequiel:eze|esteban:teban|emiliano:emi|hernan:herni|bernardo:berni|benjamin:benja|franco:franquito|juan:juancho,juani|mariano:marian|alejandra:aleja|gabriela:gabriella|josefina:jose,jopi|magdalena:magda,maggie|agustina:agustinita|guadalupe:guada,lupe|mercedes:mechi,mecha|dolores:lola,loli|pilar:pili|rosario:rochi,charo|antonella:anto|valentina:valen|catalina:cata|jimena:jime,ximena|julieta:juli|pablo:pablito|diego:dieguito|alfredo:fredy,freddy|osvaldo:ova|horacio:hora|jorge:george,coco|miguel:migue|angel:angelito|ramiro:rami|lautaro:lauta|bautista:bauti|felipe:feli,pipe|ines:ine|teresa:tere|susana:susi,susy|graciela:gra,grace|patricia:pato,patri|beatriz:bea|mariana:marian|daniela:dani|gisela:gise|romina:romi|rocio:ro,rochi|paula:pau|pedro:peter|ana:anita,anna|elizabeth:eli,liz|cristina:cris|marcela:marce|marcelo:marce')
+    .split('|').forEach((g) => { const [full, ns] = g.split(':'); ns.split(',').forEach((n) => { (NICK[n] = NICK[n] || []).push(full); }); });
+  const NAME_SKIP = new Set(['de', 'del', 'la', 'las', 'los', 'y', 'da', 'do', 'dos', 'van', 'von', 'di', 'dr', 'dra', 'lic', 'ing', 'sr', 'sra']);
+  const nameParts = (s) => norm(s).replace(/\([^)]*\)/g, ' ').split(/[^a-z0-9ñ]+/).filter((w) => w && !NAME_SKIP.has(w));
+  // distancia de edición (con letras cruzadas: "Gonzlaez"), cortada en 3
+  function editDist(a, b) {
+    if (Math.abs(a.length - b.length) > 2) return 3;
+    let prev2 = null, prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], prev2[j - 2] + 1);
+      }
+      prev2 = prev; prev = cur;
+    }
+    return prev[b.length];
+  }
+  const nickOf = (w) => NICK[w] || [];
+  function wordSim(a, b) {
+    if (a === b) return 1;
+    if (nickOf(a).includes(b) || nickOf(b).includes(a) || nickOf(a).some((x) => nickOf(b).includes(x))) return 0.95;
+    const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+    if (s.length === 1) return l[0] === s ? 0.6 : 0; // inicial: "Juan M. Pérez"
+    // Martín/Martina, Julio/Julia, Mariano/Mariana: otra persona
+    if (l === s + 'a' || (s.length === l.length && s.slice(0, -1) === l.slice(0, -1) && /[ao]/.test(s.slice(-1)) && /[ao]/.test(l.slice(-1)))) return 0.2;
+    if (s.length >= 3 && l.startsWith(s)) return 0.7; // "Nico" de un Nicolás que no está en la lista de apodos
+    const d = editDist(s, l);
+    if (d === 1 && s.length >= 4) return 0.85;
+    if (d === 2 && s.length >= 7) return 0.75;
+    return 0;
+  }
+  function nameSim(x, y) {
+    let A = Array.isArray(x) ? x : nameParts(x), B = Array.isArray(y) ? y : nameParts(y);
+    if (!A.length || !B.length) return 0;
+    if (A.length > B.length) [A, B] = [B, A];
+    const used = new Set(); let sum = 0, weak = false;
+    A.forEach((w) => { let best = 0, bi = -1; B.forEach((v, i) => { if (used.has(i)) return; const s = wordSim(w, v); if (s > best) { best = s; bi = i; } }); if (bi >= 0) used.add(bi); if (best < 0.5) weak = true; sum += best; });
+    let s = sum / A.length;
+    if (weak) return Math.min(0.3, s * 0.5); // una palabra que no coincide con nada: Juan Pérez no es Juan Gómez
+    s *= 1 - 0.08 * Math.min(3, B.length - A.length); // segundo nombre o apellido de más
+    if (A.length === 1) s = Math.min(s, B.length === 1 ? 0.7 : 0.5); // un nombre solo dice poco
+    return s;
+  }
+  // Certeza (0-100) de que dos fichas son la misma persona, sin teléfono ni mail que lo confirme: el nombre manda, y la
+  // misma empresa, ciudad o rubro suman. Un nombre idéntico solo llega a 90: dos personas pueden llamarse igual.
+  const SAME_HIGH = 88, SAME_MID = 60;
+  const sameField = (a, b) => { const x = norm(a).trim(), y = norm(b).trim(); return !!x && x === y; };
+  function samePct(a, b, sim) {
+    const s = sim == null ? nameSim(a.name, b.name) : sim; if (s < 0.5) return 0;
+    let p = s * 90;
+    if (sameField(a.company, b.company)) p += 8;
+    if (sameField(a.city, b.city)) p += 4;
+    if (overlap(tokens(a.rubro), tokens(b.rubro)).length) p += 4;
+    return Math.round(Math.min(97, p));
+  }
+  // Para no comparar todos contra todos: cada nombre se guarda por las 3 primeras letras de cada palabra (y de su nombre
+  // completo si es un apodo). near(nombre) devuelve los que comparten esos comienzos: todos, si los dos tienen 2+ palabras.
+  function nameIndex(list, nameOf = (x) => x.name) {
+    const blocksOf = (parts) => [...new Set(parts.flatMap((w) => [w, ...nickOf(w)]).map((w) => w.slice(0, 3)))];
+    const idx = new Map(); const meta = new Map();
+    list.forEach((it) => { const parts = nameParts(nameOf(it)); if (!parts.length) return; meta.set(it, parts); blocksOf(parts).forEach((b) => (idx.get(b) || idx.set(b, []).get(b)).push(it)); });
+    const near = (name) => {
+      const parts = nameParts(name); const cnt = new Map();
+      blocksOf(parts).forEach((b) => (idx.get(b) || []).forEach((it) => cnt.set(it, (cnt.get(it) || 0) + 1)));
+      const out = [];
+      cnt.forEach((n, it) => { const need = Math.min(2, parts.length, meta.get(it).length); if (n >= need) out.push([it, meta.get(it)]); });
+      return { parts, list: out };
+    };
+    return { near };
+  }
+  // El más parecido de una lista indexada: { item, pct } o null si ninguno llega a `min`
+  function bestSame(index, person, min = SAME_MID, fields = (x) => x) {
+    const { parts, list } = index.near(person.name); let best = null;
+    list.forEach(([it, p2]) => { const s = nameSim(parts, p2); if (s < 0.5) return; const pct = samePct(person, fields(it), s); if (pct >= min && (!best || pct > best.pct)) best = { item: it, pct }; });
+    return best;
+  }
+
   // ---------- duplicados ----------
-  // Devuelve pares [a, b, motivo] de posibles duplicados (mismo nombre, teléfono o email).
-  function findDuplicates(contacts, candidates) {
+  // Devuelve pares [a, b, motivo] de posibles duplicados (mismo nombre, teléfono o email). Con fuzzy, además los de nombre
+  // parecido ("Juan Pérez" y "Juan M. Pérez", "Pancho" y "Francisco"), con el % de certeza en el motivo.
+  function findDuplicates(contacts, candidates, { fuzzy = false } = {}) {
     const pool = candidates || contacts; const out = []; const seen = new Set();
     const keyName = (c) => norm(c.name).replace(/[^a-z0-9ñ ]/g, '').replace(/\s+/g, ' ').trim();
     const idx = { name: new Map(), phone: new Map(), email: new Map() };
@@ -210,6 +293,19 @@
         if (seen.has(k)) return; seen.add(k); out.push([c, x, why]);
       });
     });
+    if (fuzzy) {
+      const ni = nameIndex(contacts); const fld = (c) => ({ name: c.name, company: c.company, city: c.city, rubro: (c.rubros || []).map((r) => r && r.name).join(' ') });
+      pool.forEach((c) => {
+        const { parts, list } = ni.near(c.name);
+        list.forEach(([x, p2]) => {
+          if (x === c || (x.id != null && x.id === c.id)) return;
+          const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
+          if (seen.has(k)) return;
+          const sim = nameSim(parts, p2); if (sim < 0.8) return;
+          seen.add(k); out.push([c, x, `nombre parecido · ${samePct(fld(c), fld(x), sim)}%`]);
+        });
+      });
+    }
     return out;
   }
 
@@ -820,5 +916,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

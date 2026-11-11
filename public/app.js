@@ -30,6 +30,22 @@ function toast(msg, action) {
   if (action) $toast.querySelector('button').onclick = async () => { $toast.classList.add('hidden'); try { await action.fn(); } catch (e) { toast(e.message); } };
   toast.t = setTimeout(() => $toast.classList.add('hidden'), action ? 5000 : 2400);
 }
+// Versión nueva: el servidor dice en cada respuesta qué versión sirve (x-red-build); si no es la de esta página (meta
+// red-build), aparece un aviso chico para actualizar. Se puede cerrar; vuelve a salir al volver a la app.
+const myBuild = () => document.querySelector('meta[name="red-build"]')?.content || '';
+function checkBuild(b) {
+  const mine = myBuild(); if (!b || !mine || b === mine || document.getElementById('upd')) return;
+  if (checkBuild.closed === b && Date.now() - checkBuild.at < 30 * 60e3) return; // lo cerró hace poco: no insistir
+  const el = document.createElement('div'); el.id = 'upd'; el.className = 'upd'; el.setAttribute('role', 'status');
+  el.innerHTML = '<span>Hay una versión nueva de Red.</span><button type="button" class="upd-go">Actualizar</button><button type="button" class="upd-x" aria-label="Ahora no">×</button>';
+  el.querySelector('.upd-go').onclick = async () => { el.querySelector('.upd-go').textContent = 'Actualizando…'; try { const reg = await navigator.serviceWorker?.getRegistration(); if (reg) await reg.update(); } catch (e) { /* se recarga igual */ } location.reload(); };
+  el.querySelector('.upd-x').onclick = () => { checkBuild.closed = b; checkBuild.at = Date.now(); el.remove(); };
+  document.body.appendChild(el);
+}
+// también sin tocar nada: al volver a la app y cada 15 minutos
+const pollBuild = () => { if (navigator.onLine !== false && myBuild()) fetch('/api/version', { cache: 'no-store' }).then((r) => r.json()).then((j) => checkBuild(j.build)).catch(() => {}); };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollBuild(); });
+setInterval(() => { if (document.visibilityState === 'visible') pollBuild(); }, 15 * 60e3);
 const strip = ({ id, createdAt, updatedAt, ...rest }) => rest;
 const pairKey = (a, b) => [+a, +b].sort((x, y) => x - y).join('-');
 
@@ -65,6 +81,7 @@ async function api(method, url, body, headers) {
     if (method !== 'GET' && QUEUEABLE.test(url)) return offlineResult(method, url, body);
     throw new Error(navigator.onLine === false ? 'Sin conexión: probá de nuevo cuando vuelva la señal' : 'No pude conectar con el servidor');
   }
+  checkBuild(r.headers.get('x-red-build'));
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && url !== '/api/login') { renderLogin(); throw new Error('No autorizado'); }
   if (!r.ok) throw Object.assign(new Error(j.error || 'Error'), { status: r.status });
@@ -638,7 +655,7 @@ async function importPeer(text) {
 // Quiénes de tu red conoce también tu socio (por las huellas). S.peerIdx = { byContact: Map id → [{peer, p}], common: Map peerId → Set ids }
 // Redes ajenas que ves: las que sumaste de un socio (archivo) y las de tus invitados (en vivo, las manda el servidor)
 const allPeers = () => [...(S.data.peers || []), ...(S.data.members || [])];
-const peerKey = () => allPeers().map((p) => p.id + ':' + (p.key || p.at)).join('|') + '|' + S.data.contacts.length;
+const peerKey = () => allPeers().map((p) => p.id + ':' + (p.key || p.at)).join('|') + '|' + S.data.contacts.length + '|' + (S.data.membersKey || ''); // membersKey: cambia si contestás "es la misma / no es"
 async function peerIndex() {
   if (!allPeers().length || !window.crypto?.subtle) { S.peerIdx = { key: peerKey(), byContact: new Map(), common: new Map(), mineOf: new Map() }; return S.peerIdx; }
   const key = peerKey(); if (S.peerIdx?.key === key) return S.peerIdx;
@@ -1948,7 +1965,11 @@ function setImport(list) {
 }
 
 // ---------------- DUPLICADOS ----------------
-const dupPairs = () => { const no = new Set(S.data.settings?.notDup || []); return K.findDuplicates(S.data.contacts).filter(([a, b]) => !no.has(pairKey(a.id, b.id))); };
+// Con nombres parecidos además de iguales (y el % de certeza). Se guarda mientras no cambien los contactos: Ajustes lo cuenta en cada dibujo.
+const dupPairs = () => { const no = new Set(S.data.settings?.notDup || []);
+  const key = S.data.contacts.map((c) => c.id + '|' + c.name + '|' + (c.methods || []).length + '|' + (c.updatedAt || '')).join(';');
+  if (S.dupCache?.key !== key) S.dupCache = { key, pairs: K.findDuplicates(S.data.contacts, null, { fuzzy: true }) };
+  return S.dupCache.pairs.filter(([a, b]) => !no.has(pairKey(a.id, b.id))); };
 function vDupes() {
   const P = dupPairs();
   let b = header('Posibles duplicados') + `<p class="sub">Al unir, se suman rubros, medios de contacto, notas, vínculos, encuentros, favores e intros en el que elijas.</p>`;
@@ -2537,7 +2558,7 @@ function vHoy() {
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
   b += sampleBanner() + obCard();
   if (window.RedPro) b += window.RedPro.hoyBanner();
-  b += seedBanner();
+  b += seedBanner() + seedNews();
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
   const ck = goalCards() + rondaCard() + checkinCard();
@@ -3562,7 +3583,7 @@ document.addEventListener('submit', async (e) => {
       const bday = K.parseBirthday(v('f-bday')); if (bday === null) { toast('Cumpleaños: usá dd/mm o dd/mm/aaaa'); document.getElementById('f-more').open = true; document.getElementById('f-bday').focus(); return; }
       const tags = [...new Set(v('f-tags').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean))];
       const obj = { ...old, id: id || undefined, name: v('f-name'), rubros, closeness: on ? +on.dataset.v : 2, canHelp: v('f-help'), seeks: v('f-seeks'), interests: v('f-int'), introducedBy: +v('f-by') || null, metAt: v('f-met') || (id ? old.metAt || '' : today()), cadence: +v('f-cad') || null, methods, ...K.legacyFields(methods), birthday: bday, tags, notes: v('f-notes'), city: v('f-city'), country: v('f-country'), company: v('f-co'), pastCompanies: v('f-pco'), private: document.getElementById('f-priv') ? document.getElementById('f-priv').checked : !!old.private, noOffer: document.getElementById('f-nooffer') ? document.getElementById('f-nooffer').checked : !!old.noOffer };
-      if (!id) { const d = K.findDuplicates(S.data.contacts, [obj])[0]; if (d && !confirm(`Ya tenés a ${d[1].name} (${d[2]}). ¿Crear igual?`)) return; }
+      if (!id) { const d = K.findDuplicates(S.data.contacts, [obj], { fuzzy: true })[0]; if (d && !confirm(`Ya tenés a ${d[1].name} (${d[2]}). ¿Crear igual?`)) return; }
       const r = await save('contact', obj); S.dirty = false;
       if (id) Object.assign(old, r); else S.data.contacts.push(r);
       // quien te lo presentó lo conoce (y viceversa): el vínculo se crea solo
