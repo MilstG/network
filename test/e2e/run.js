@@ -493,6 +493,14 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await mp.check('#ok'); await mp.click('button[type=submit]'); await mp.waitForURL(U, { timeout: 8000 }).catch(() => {}); await mp.waitForTimeout(1500);
     const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
     const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
+    // recorrido: la primera vez arranca solo, sobre la red de ejemplo, y al final la borra
+    ok(await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
+    const seen = []; for (let k = 0; k < 12 && await mp.locator('.tour [data-tour=next]').count(); k++) { await mp.click('.tour [data-tour=next]'); await mp.waitForTimeout(700); seen.push(await mp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
+    ok(seen.join(' ') === 'hoy hoy red dinamicas conectar conectar ideas copiloto hoy hoy:centro', 'el recorrido pasa por cada pantalla y encuentra qué resaltar (' + seen.join(' ') + ')');
+    await mp.click('.tour [data-tour=start]'); await mp.waitForTimeout(1500);
+    ok(await mp.locator('.tour').count() === 0 && await mp.locator('.ob-sample').count() === 0 && await mp.evaluate(() => localStorage.getItem('red.tour.done')) === 'true', 'al terminar borra los ejemplos y deja la guía');
+    await mp.reload(); await mp.waitForTimeout(1500);
+    ok(await mp.locator('.tour').count() === 0, 'el recorrido no vuelve a arrancar solo');
     let md = (await mget('/api/all')).body;
     ok(await mp.locator('h1:has-text("Hola, Laura")').count() === 1 && await mp.locator('.ob .ob-step.cur:has-text("Traé tu agenda")').count() === 1, 'el primer día la guía saluda, y quien te invitó no cuenta como tu agenda');
     ok(md && md.contacts.length === 1 && md.contacts[0].closeness === 4 && md.contacts[0].host === true, 'la invitada arranca con su red aparte: solo quien la invitó, como Cercano');
