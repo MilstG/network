@@ -298,7 +298,7 @@ const TOOLS = [
   {
     name: 'registrar_intro', write: true, title: 'Anotar una intro',
     description: 'Anota una presentación entre dos contactos. estado "consultando" (por defecto): el usuario la está armando y les va a preguntar a los dos si quieren (doble opt-in); la app le hace el seguimiento. "hecha": ya los presentó. No manda ningún mensaje: los textos se los das vos al usuario para que los envíe.',
-    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'favor', 'afinidad'], description: 'Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
+    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'puntual', 'afinidad'], description: 'negocio, puntual (un favor o necesidad concreta) o afinidad. Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
     label: (a, d, env) => `${a.estado === 'hecha' ? 'Anotar la intro hecha' : 'Empezar la intro'}: ${names([a.a, a.b], d, env, ' × ')} · ${str(a.motivo, 90)}`,
     async run(a, d, env) {
       const x = person(a.a, d, env), y = person(a.b, d, env); if (x.id === y.id) throw fail('Una intro es entre dos personas distintas.');
@@ -306,7 +306,7 @@ const TOOLS = [
       if (prev && !x.stub && !y.stub) throw fail(`Ya hay una intro entre ${x.name} y ${y.name} (${prev.status}, intro ${prev.id}).`);
       const status = a.estado === 'hecha' ? 'hecha' : 'consultando';
       if (env.dry) return { text: `Lista para anotar la intro entre ${x.name} y ${y.name}.` };
-      const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'favor', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });
+      const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'puntual', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });
       if (status === 'hecha') await link(x.id, y.id, d, env);
       return { text: `Intro anotada (${status}): ${x.name} × ${y.name}.`, id: row.id, kind: 'intro' };
     },
