@@ -104,6 +104,9 @@ h2{font-family:'Space Grotesk',sans-serif;font-size:18px;margin:0 0 8px}
 .sheet .panel{animation:up .22s ease-out;background:var(--card);border-top-left-radius:20px;border-top-right-radius:20px;width:100%;max-width:560px;max-height:calc(92vh - var(--safe-t));overflow:auto;padding:16px 16px calc(20px + var(--safe-b))}
 .hidden{display:none!important}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(150px + var(--safe-b));background:var(--tx);color:var(--on-tx);padding:10px 16px;border-radius:12px;font-size:14px;font-weight:600;z-index:30;width:max-content;max-width:min(90vw,520px);display:flex;align-items:center;gap:14px;box-shadow:0 6px 20px var(--shadow);animation:fade .18s ease-out}
+.upd{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top, 0px));background:var(--tx);color:var(--on-tx);padding:8px 8px 8px 14px;border-radius:12px;font-size:14px;font-weight:600;z-index:40;width:max-content;max-width:min(94vw,520px);display:flex;align-items:center;gap:10px;box-shadow:0 6px 24px rgba(0,0,0,.28)}
+.upd button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:6px 8px;min-height:36px;white-space:nowrap;cursor:pointer}
+.upd .upd-x{color:inherit;opacity:.7;font-size:20px;line-height:1;padding:6px 10px}
 .toast button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:4px 0;white-space:nowrap}
 .login{max-width:360px;margin:calc(20vh + var(--safe-t)) auto 0;padding:0 20px}
 svg text{font-family:Inter,sans-serif}

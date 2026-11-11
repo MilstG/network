@@ -27,13 +27,19 @@ function extIndex() {
   const byG = new Map(); const list = []; S.extP = null; // el índice cambió: lo elegido en el mapa ya no vale
   members().forEach((m) => (m.people || []).forEach((p, i) => {
     let e = p.g != null ? byG.get(p.g) : null; // g: la misma persona en la red de varios invitados (lo cruza el servidor)
-    if (!e) { e = { n: p.n || '', co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, why: [], score: 0 }; list.push(e); }
+    if (!e) { e = { n: p.n || '', co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, pct: 0, maybe: null, seed: [], ks: [], why: [], score: 0 }; list.push(e); }
     if (p.g != null) byG.set(p.g, e);
     if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2, vg: p.vg || null }); // vg: si el invitado está en contacto con esa persona (si lo aceptó)
     e.cl = Math.max(e.cl, p.cl || 2);
     ['n', 'co', 'r', 'ro', 'o', 'ci'].forEach((f) => { if (!e[f] && p[f]) e[f] = p[f]; });
-    const mine = S.peerIdx?.mineOf?.get(m.id + ':' + i); if (mine && C(mine)) e.mine = mine;
+    const mine = p.m || S.peerIdx?.mineOf?.get(m.id + ':' + i); if (mine && C(mine)) { e.mine = mine; if (p.c) e.pct = Math.max(e.pct, p.c); else e.sure = true; } // sin c: lo confirma un teléfono, un mail o vos
+    // k: la clave de esa persona para contestar "es la misma / no es"; pm + c: se parece a un contacto tuyo (c: % de certeza);
+    // s: tu invitado la sumó porque vos marcaste que la conoce
+    if (p.k) e.ks.push(p.k);
+    if (p.pm && C(p.pm) && (!e.maybe || p.c > e.maybe.pct)) e.maybe = { id: p.pm, pct: p.c || 0 };
+    if (p.s && !e.seed.includes(m)) e.seed.push(m);
   }));
+  list.forEach((e) => { if (e.mine) e.maybe = null; if (e.sure) e.pct = 0; });
   const fresh = list.filter((e) => !e.mine);
   const short = (t) => (String(t).length > 60 ? String(t).slice(0, 58) + '…' : String(t));
   const tag = (text, why, kind, w, max = 6) => K.peerMatches(fresh, text || '').slice(0, max).forEach((e, i) => { if (e.why.some((x) => x.text === why)) return; e.why.push({ kind, text: why }); e.score += Math.max(0.5, w - i * 0.3); });
@@ -51,15 +57,30 @@ function extIndex() {
   S.extIdx = { key, list, fresh, src: S.data.members };
   return S.extIdx;
 }
-const EXT_CHIPS = [['todos', __('Interesantes')], ['pedido', __('Para tus pedidos')], ['hueco', __('Huecos de tu red')], ['varios', __('Los conocen 2 o más')], ['comun', __('Ya están en tu red')]];
+const EXT_CHIPS = [['todos', __('Interesantes')], ['pedido', __('Para tus pedidos')], ['hueco', __('Huecos de tu red')], ['varios', __('Los conocen 2 o más')], ['quizas', __('Puede que ya conozcas')], ['comun', __('Ya están en tu red')]];
 function extResults(q, chip, uid) {
   let L = extIndex().list;
   if (uid) L = L.filter((e) => e.via.some((v) => v.m.member === +uid));
   L = chip === 'comun' ? L.filter((e) => e.mine) : L.filter((e) => !e.mine);
   if (chip === 'varios') L = L.filter((e) => e.via.length > 1);
+  else if (chip === 'quizas') L = L.filter((e) => e.maybe);
   else if (chip === 'pedido' || chip === 'hueco') L = L.filter((e) => e.why.some((w) => w.kind === chip));
   if (String(q || '').trim()) return K.peerMatches(L, q);
   return L.slice().sort((a, b) => b.score - a.score || peerTitle(a).localeCompare(peerTitle(b)));
+}
+// Si ya está en tu red (y con qué certeza, cuando salió del nombre y no de un teléfono o mail) o si se parece a alguien tuyo
+function sameLine(e) {
+  const ks = esc(e.ks.join(','));
+  const no = `<button class="btn sm" data-act="xsame" data-ks="${ks}" data-id="0">${__('No es')}</button>`;
+  if (e.mine) {
+    const who = `<b>${esc(cname(e.mine))}</b>`;
+    if (e.seed.length) return `<div class="tiny" style="color:var(--teal)">${__('Ya está en tu red: {0}. {1} la {2?sumaron:sumó} porque marcaste que se conocen.', who, esc(e.seed.map((m) => firstName(m.from)).join(', ')), e.seed.length > 1 ? 's' : '')}</div>`;
+    if (!e.pct) return `<div class="tiny" style="color:var(--teal)">${__('Ya está en tu red: {0}', who)}</div>`;
+    return `<div class="tiny" style="color:var(--teal)">${__('Ya está en tu red: {0} · {1}% de certeza, por el nombre', who, e.pct)}</div><div class="row" style="gap:6px;margin-top:4px">${no}</div>`;
+  }
+  if (e.maybe) return `<div class="tiny" style="color:var(--amber)">${__('Puede que ya la conozcas: se parece a {0} · {1}% de certeza', `<b>${esc(cname(e.maybe.id))}</b>`, e.maybe.pct)}</div>
+    <div class="row" style="gap:6px;margin-top:4px"><button class="btn sm" data-act="xsame" data-ks="${ks}" data-id="${e.maybe.id}">${__('Es la misma')}</button>${no}</div>`;
+  return '';
 }
 function extRow(e) {
   const best = bestVia(e); const bl = memberLink(best.m);
@@ -69,7 +90,8 @@ function extRow(e) {
     <div class="tiny" style="color:var(--tx2)">${e.via.map((v) => `<span aria-hidden="true" style="color:${memberColor(v.m)}">●</span> ${__('Vía {0} · {1}{2}', esc(firstName(v.m.from)), esc(CLOSE[(v.cl || 2) - 1].toLowerCase()), VG_SHOWN.has(v.vg) ? ' · ' + esc(K.VIG_LINK_LABEL[v.vg]) : '')}`).join(' &nbsp; ')}</div>
     ${bl === 'tibia' || bl === 'vieja' ? `<div class="tiny muted">${__('Con {0}: {1}', esc(firstName(best.m.from)), esc(K.VIG_LINK_LABEL[bl]))}</div>` : ''}
     ${e.why.slice(0, 2).map((w) => `<div class="tiny" style="color:var(--teal)">${esc(w.text)}</div>`).join('')}
-    ${e.o ? `<div class="tiny muted">${__('Ofrece: {0}', esc(e.o))}</div>` : ''}</div>
+    ${e.o ? `<div class="tiny muted">${__('Ofrece: {0}', esc(e.o))}</div>` : ''}
+    ${sameLine(e)}</div>
     ${e.mine ? `<button class="btn sm" data-go="contacto/${e.mine}">${__('Ver ficha')}</button>` : `<button class="btn sm" data-act="peerask" data-peer="${best.m.id}" data-n="${esc(peerDesc(e))}"${e.n ? '' : ' data-anon="1"'} data-k="${k}">${__('Pedir intro')}</button>`}</div>`;
 }
 function drawExt() {
@@ -127,7 +149,7 @@ function extMapSvg() {
 }
 function memberStats(m) {
   const L = extIndex().list.filter((e) => e.via.some((v) => v.m === m));
-  return { all: L, total: L.length, common: L.filter((e) => e.mine).length, fresh: L.filter((e) => !e.mine).length };
+  return { all: L, total: L.length, common: L.filter((e) => e.mine).length, fresh: L.filter((e) => !e.mine).length, maybe: L.filter((e) => !e.mine && e.maybe).length, seeded: L.filter((e) => e.mine && e.seed.includes(m)) };
 }
 function vExtMap() {
   const ms = members(); const idx = extIndex(); const m = S.extSel ? memberById(S.extSel) : null; const e = S.extP != null ? idx.list[S.extP] : null;
@@ -157,10 +179,15 @@ function vExtMember(uid) {
   setTimeout(() => { const q = document.getElementById('xmq'); const box = document.getElementById('xmres'); if (!q || !box) return;
     const draw = () => { const L = q.value.trim() ? K.peerMatches(st.all, q.value) : st.all.slice().sort((a, b) => !!a.mine - !!b.mine || b.score - a.score); box.innerHTML = L.slice(0, 80).map(extRow).join('') + (L.length > 80 ? `<div class="tiny muted" style="text-align:center;padding:8px">${__('Y {0} más: escribí para filtrar.', L.length - 80)}</div>` : '') || `<div class="card small muted">${__('Nadie coincide.')}</div>`; };
     q.addEventListener('input', draw); draw(); });
+  seedAck(m); // ya viste a quiénes sumó: el aviso de Hoy se va
+  const maybe = st.all.filter((e) => !e.mine && e.maybe).sort((a, b) => b.maybe.pct - a.maybe.pct);
   let b = header(__('La red de {0}', esc(firstName(m.from)))) + `<div class="small" style="color:var(--tx2)">${__('{0} · {1} en común · {2} nuevas para vos', plural(st.total, __('persona'), __('personas')), st.common, st.fresh)}</div>`;
   if (m.contactId && C(m.contactId)) b += `<button class="btn sm" style="margin-top:8px" data-go="contacto/${m.contactId}">${__('Ficha de {0}', esc(firstName(m.from)))}</button>`;
   if (top.length) b += `<div class="section">${__('Sus grupos')}</div><div class="card col">${top.map((g) => `<div><div class="row small" style="gap:8px"><span class="grow">${esc(g.name)}</span>${g.gap ? `<span class="tag" style="background:var(--tv-bg);color:var(--tv)">${__('hueco en tu red')}</span>` : ''}<span class="muted">${g.n}</span></div><div style="height:6px;border-radius:3px;background:var(--line);margin-top:4px"><div style="height:6px;border-radius:3px;background:${memberColor(m)};width:${Math.max(4, Math.round((100 * g.n) / max))}%"></div></div></div>`).join('')}</div>`;
   if (good.length) b += `<div class="section">${__('Cubren algo que hoy buscás')}</div>` + good.map(extRow).join('');
+  if (m.seedN) b += `<div class="section">${__('Los que marcaste que conoce')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Le sugerimos {0} de tu red.', plural(m.seedN, __('persona'), __('personas')))} ${st.seeded.length ? __('Sumó a <b>{0}</b>: ya figuran en su red y acá, en común.', st.seeded.length) : __('Todavía no sumó a ninguna.')}</div>
+    ${st.seeded.length ? `<div class="tags">${st.seeded.slice(0, 40).map((e) => `<button class="tag clickable" style="border:none" data-go="contacto/${e.mine}">${esc(cname(e.mine))}</button>`).join('')}</div>` : ''}</div>`;
+  if (maybe.length) b += `<div class="section">${__('Puede que ya los conozcas · {0}', maybe.length)}</div><div class="tiny muted" style="margin:-4px 0 8px;line-height:1.45">${__('Se parecen a alguien de tu red por el nombre, sin un teléfono o mail que lo confirme. Decí si es la misma persona y no te la vuelvo a ofrecer para una intro.')}</div>` + maybe.slice(0, 8).map(extRow).join('');
   if (common.length) b += `<div class="section">${__('En común · {0}', common.length)}</div><div class="card"><div class="tags">${common.slice(0, 30).map((e) => `<button class="tag clickable" style="border:none" data-go="contacto/${e.mine}">${esc(cname(e.mine))}</button>`).join('')}</div></div>`;
   b += `<div class="section">${__('Toda su red')}</div><input id="xmq" type="search" placeholder="${__('Filtrar por rubro, rol, empresa o ciudad')}" aria-label="${__('Filtrar la red de {0}', esc(m.from))}" style="margin-bottom:8px"><div id="xmres"></div>${extNote()}`;
   return shell(b, 'form');
@@ -175,7 +202,7 @@ const extSearchLink = () => (members().length ? `<button class="btn sm full" sty
 function extContactCard(c) {
   if (!isOwner()) return c.host ? `<div class="card small" style="margin-top:14px;color:var(--tx2);line-height:1.45">${__('{0} te invitó a Red y ve tu red, sin nombres salvo que vos los muestres ({1}). El detalle está en Ajustes › Tu cuenta.', esc(firstName(c.name)), SHARED_FIELDS.replace('la conoce', __('conocés a cada persona')))}</div>` : '';
   const m = c.memberId ? memberById(c.memberId) : null;
-  if (m) { const st = memberStats(m); return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>${__('Usa Red')}</b><div class="tiny muted">${__('Ves su red: {0}, {1} nuevas para vos', plural(st.total, __('persona'), __('personas')), st.fresh)}</div></div><button class="btn sm primary" data-go="extendida/${m.member}">${__('Ver su red')}</button></div>`; }
+  if (m) { const st = memberStats(m); return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>${__('Usa Red')}</b><div class="tiny muted">${__('Ves su red: {0}, {1} nuevas para vos', plural(st.total, __('persona'), __('personas')), st.fresh)}${st.seeded.length ? ' · ' + __('sumó a {0} de los que marcaste que conoce', st.seeded.length) : ''}</div></div><button class="btn sm primary" data-go="extendida/${m.member}">${__('Ver su red')}</button></div>`; }
   if (c.memberId || c.private) return '';
   if ((c.closeness || 2) < 3 && !(c.canHelp || c.seeks || c.interests)) return ''; // apenas lo conocés y la ficha está vacía: todavía no es momento de invitarlo
   return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>${__('¿Lo sumás a Red?')}</b><div class="tiny muted">${__('Tiene su propia red, queda como Cercano y ves su red extendida')}</div></div><button class="btn sm" data-act="xinvite" data-id="${c.id}">${__('Invitar')}</button></div>`;
@@ -219,6 +246,19 @@ function sheetHost() {
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">${__('Cerrar')}</button><button type="button" class="btn primary grow" data-act="xhostgo">${__('Guardar')}</button></div>`);
 }
 
+// Para quien administra: qué invitados sumaron a gente que marcaste que conocen. Se muestra en Hoy hasta que lo ves
+// (lo visto queda en el teléfono: cuántos había sumado cada uno).
+const seedSeen = () => { try { return JSON.parse(localStorage.getItem('red.seedAck') || '{}'); } catch (e) { return {}; } };
+function seedAck(m) { const n = memberStats(m).seeded.length; const seen = seedSeen(); if ((seen[m.member] || 0) === n) return; seen[m.member] = n; try { localStorage.setItem('red.seedAck', JSON.stringify(seen)); } catch (e) { /* sin lugar: se vuelve a avisar */ } }
+function seedNews() {
+  if (!isOwner() || !members().length) return '';
+  const seen = seedSeen();
+  return members().map((m) => { const L = memberStats(m).seeded; const fresh = L.length - (seen[m.member] || 0); if (fresh <= 0) return '';
+    const names = L.slice(-fresh).map((e) => firstName(cname(e.mine)));
+    const who = `<b>${esc(firstName(m.from))}</b>`;
+    return `<button class="banner" data-go="extendida/${m.member}">${fresh === 1 ? __('{0} sumó a su red a {1}, que marcaste que conoce ›', who, esc(names[0])) : __('{0} sumó a su red a {1} personas{2}, que marcaste que conoce ›', who, fresh, fresh <= 3 ? ` (${esc(names.join(', '))})` : '')}</button>`; }).join('');
+}
+
 // Gente que quien te invitó marcó que conocés: solo los nombres, para que sumes sus fichas a tu red con un toque
 function seedBanner() {
   if (isOwner() || S.offline) return '';
@@ -228,7 +268,7 @@ function seedBanner() {
 }
 function sheetSeeds() {
   const r = S.seeds; if (!r || !r.list.length) return;
-  openSheet(`<h2>${__('¿Conocés a esta gente?')}</h2><div class="small muted" style="margin:-4px 0 10px;line-height:1.45">${__('En la red de {0} figura que los conocés. Tildá a quienes conozcas y se crea su ficha en tu red, solo con el nombre ({1} no comparte teléfonos, mails ni notas). Las fichas son tuyas: completalas como quieras.', esc(firstName(r.from)), esc(firstName(r.from)))}</div>
+  openSheet(`<h2>${__('¿Conocés a esta gente?')}</h2><div class="small muted" style="margin:-4px 0 10px;line-height:1.45">${__('En la red de {0} figura que los conocés. Tildá a quienes conozcas y se crea su ficha en tu red, solo con el nombre ({1} no comparte teléfonos, mails ni notas). Las fichas son tuyas: completalas como quieras.', esc(firstName(r.from)), esc(firstName(r.from)))} ${__('{0} va a ver a quiénes sumaste, así no te pide que le presentes a alguien que ya conoce.', esc(firstName(r.from)))}</div>
   <div class="col" style="gap:0;max-height:46vh;overflow:auto">${r.list.map((x) => `<label class="check" style="margin:0;padding:8px 0;border-bottom:1px solid var(--line)"><input type="checkbox" name="xseed" value="${esc(x.k)}" checked><span>${esc(x.n)}</span></label>`).join('')}</div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="xseedsgo" data-v="none">${__('No conozco a ninguno')}</button><button type="button" class="btn primary grow" data-act="xseedsgo">${__('Agregar')}</button></div>`);
 }
@@ -265,7 +305,7 @@ function sheetInvite(c) {
   openSheet(`<h2>${__('Invitar a {0} a usar Red', who)}</h2><div class="small muted" style="margin:-4px 0 10px">${__('Cuando acepte la invitación:')}</div>
   <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">${__('Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.')}</li>
   <li><b style="color:var(--tx)">${__('Queda como Cercano en tu red</b>{0}, y vos sos su primer contacto{1}.', c && (c.closeness || 2) < 4 ? (' ' + __('(hoy es {0})', CLOSE[(c.closeness || 2) - 1])) : '', myName() ? `: <b style="color:var(--tx)">${__('{0}</b>, con lo que elegiste compartir en Administración', esc(myName()))}` : '')}</li>
-  <li><b style="color:var(--tx)">${__('Le sugerimos sumar a quienes marcaste que conoce</b> (solo los que marcaste vos, no los que salen solos de un encuentro o un grupo): solo los nombres, sin teléfonos, mails ni notas. Nunca tus privados.')}</li>
+  <li><b style="color:var(--tx)">${__('Le sugerimos sumar a quienes marcaste que conoce</b> (solo los que marcaste vos, no los que salen solos de un encuentro o un grupo): solo los nombres, sin teléfonos, mails ni notas. Nunca tus privados.')} ${__('A quienes sume los ves en su red como «en común», y te avisamos.')}</li>
   <li><b style="color:var(--tx)">${__('Ves su red extendida, sola.</b> De sus contactos: {0}. Sin nombres (salvo que elija mostrártelos), teléfonos, mails, notas ni privados. Y, salvo que lo apague, si está en contacto con cada uno (en rangos, nunca fechas). Se le avisa antes de crear la cuenta.', SHARED_FIELDS.replace('la conoce', __('los conoce')))}</li></ol>
   ${myName() ? '' : `<label for="xi-me">${__('Tu nombre')}</label><input id="xi-me" placeholder="${__('Ej: Gustavo Milstein')}" autocomplete="name"><div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Así te ve en su red: la ficha que se crea para vos lleva tu nombre.')}</div>`}
   ${c ? '' : `<label for="xi-name">${__('Cómo se llama')}</label><input id="xi-name" placeholder="${__('Nombre y apellido')}" autocomplete="off">
@@ -403,6 +443,8 @@ document.addEventListener('click', async (e) => {
         await api('PUT', `/api/admin/users/${u.id}/contact`, { contactId: cid, merge }); closeSheet(); toast(__('Listo: la ficha de {0} ahora es {1}', firstName(u.name), C(cid).name)); await loadAdmin(); return reload(true).then(render); }
       case 'xhost': return sheetHost();
       case 'xseeds': return sheetSeeds();
+      case 'xsame': { const id = +d.id || 0; await api('POST', '/api/ext/same', { ks: String(d.ks || '').split(',').filter(Boolean), id });
+        toast(id ? __('Listo: es {0}, ya está en tu red', cname(id)) : __('Listo, no es la misma persona')); S.extP = null; return reload(true).then(render); }
       case 'xseedsgo': { const boxes = [...document.querySelectorAll('input[name=xseed]')]; const none = d.v === 'none';
         const add = none ? [] : boxes.filter((b) => b.checked).map((b) => b.value); const skip = boxes.map((b) => b.value).filter((k) => !add.includes(k));
         const r = await api('POST', '/api/account/seeds', { add, skip }); S.seeds = undefined; closeSheet();

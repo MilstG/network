@@ -89,6 +89,51 @@ test('findDuplicates: por nombre, teléfono o email', () => {
   assert.equal(K.findDuplicates(cs, [{ name: 'Paula Rios' }])[0][1].id, 1);
 });
 
+test('nameSim: mismo nombre con acentos, orden, apodos, segundo nombre o errores de tipeo', () => {
+  assert.equal(K.nameSim('Juan Pérez', 'PEREZ, juan'), 1);
+  assert.ok(K.nameSim('Pancho López', 'Francisco Lopez') >= 0.95);
+  assert.ok(K.nameSim('Juan Pérez', 'Juan Martín Pérez') > 0.9 && K.nameSim('Juan Pérez', 'Juan Martín Pérez') < 1);
+  assert.ok(K.nameSim('Juan Pérez', 'Juan M. Pérez') > 0.9);
+  assert.ok(K.nameSim('Gonzalo Gonzales', 'Gonzalo Gonzalez') > 0.9);
+  // otra persona: otro apellido, o el mismo nombre en femenino
+  assert.ok(K.nameSim('Juan Pérez', 'Juan Gómez') < 0.5);
+  assert.ok(K.nameSim('Martín López', 'Martina López') < 0.5);
+  assert.ok(K.nameSim('Julio Paz', 'Julia Paz') < 0.5);
+  // un nombre solo dice poco
+  assert.ok(K.nameSim('Juan', 'Juan Pérez') <= 0.5);
+  assert.equal(K.nameSim('', 'Juan'), 0);
+});
+
+test('samePct: el nombre manda y la empresa, la ciudad o el rubro suman; nunca 100 sin teléfono ni mail', () => {
+  const a = { name: 'Juan Pérez', company: 'Acme', city: 'Rosario' };
+  assert.equal(K.samePct(a, { name: 'Juan Perez' }), 90);
+  assert.ok(K.samePct(a, { name: 'Juan Perez', company: 'ACME', city: 'rosario' }) > 90 && K.samePct(a, { name: 'Juan Perez', company: 'ACME', city: 'rosario' }) < 100);
+  const mid = K.samePct({ name: 'Juan Pérez' }, { name: 'Juan Martín Pérez' });
+  assert.ok(mid >= K.SAME_MID && mid < K.SAME_HIGH);
+  assert.ok(K.samePct(a, { name: 'Juan Martín Pérez', company: 'Acme' }) >= K.SAME_HIGH); // con la misma empresa ya es casi seguro
+  assert.equal(K.samePct(a, { name: 'Juan Gómez', company: 'Acme', city: 'Rosario' }), 0);
+});
+
+test('bestSame: encuentra al más parecido sin comparar contra todos', () => {
+  const mine = [{ id: 1, name: 'Francisco Ruiz' }, { id: 2, name: 'Ana Abre' }, { id: 3, name: 'Francisco Ruiz Díaz', company: 'Acme' }, { id: 4, name: 'Martina Sosa' }];
+  const ni = K.nameIndex(mine);
+  assert.equal(K.bestSame(ni, { name: 'Pancho Ruiz' }).item.id, 1);
+  assert.equal(K.bestSame(ni, { name: 'Pancho Ruiz', company: 'Acme' }).item.id, 3);
+  assert.equal(K.bestSame(ni, { name: 'Martín Sosa' }), null);
+  assert.equal(K.bestSame(ni, { name: 'Zoe Nadie' }), null);
+  assert.equal(K.bestSame(ni, { name: 'Ana Abre Gil' }, K.SAME_HIGH), null); // parecido, pero no casi seguro
+});
+
+test('findDuplicates con fuzzy: suma los de nombre parecido, con su % de certeza', () => {
+  const cs = [{ id: 1, name: 'Juan Pérez' }, { id: 2, name: 'Juan M. Perez' }, { id: 3, name: 'Pancho Ruiz' }, { id: 4, name: 'Francisco Ruiz' }, { id: 5, name: 'Juan Gómez' }, { id: 6, name: 'juan perez' }];
+  assert.deepEqual(K.findDuplicates(cs).map(([a, b]) => [a.id, b.id].sort().join('-')), ['1-6']);
+  const pairs = K.findDuplicates(cs, null, { fuzzy: true }).map(([a, b, w]) => [[a.id, b.id].sort().join('-'), w]);
+  assert.deepEqual(pairs.map((x) => x[0]).sort(), ['1-2', '1-6', '2-6', '3-4']);
+  assert.equal(pairs.find((x) => x[0] === '1-6')[1], 'mismo nombre');
+  assert.match(pairs.find((x) => x[0] === '3-4')[1], /^nombre parecido · \d+%$/);
+  assert.match(K.findDuplicates(cs, [{ name: 'Fran Ruiz' }], { fuzzy: true })[0][2], /nombre parecido/);
+});
+
 test('betweenness: el puente entre dos grupos tiene el valor más alto', () => {
   const adj = new Map([[1, new Set([2, 3])], [2, new Set([1, 3])], [3, new Set([1, 2, 4])], [4, new Set([3, 5])], [5, new Set([4])]]);
   const bc = K.betweenness(adj);

@@ -782,6 +782,40 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await mget('/api/account/seeds')).body.list.length === 0 && await mp.locator('[data-act=xseeds]').count() === 0, 'lo agregado o descartado no se vuelve a sugerir');
       const tomi = await api('POST', '/api/contact', { name: 'Tomi Nuevo', closeness: 2 }); await api('POST', '/api/relation', { a: lau.id, b: tomi.id, source: 'manual', date: '2026-11-02' });
       ok((await mget('/api/account/seeds')).body.list.map((x) => x.n).join() === 'Tomi Nuevo', 'si después marcás a alguien más, se le sugiere');
+      // a quién sumó: quien la invitó lo ve como en común (aunque la ficha nueva no tenga teléfono ni mail) y se entera
+      let od = await data(); let lmem = od.members.find((x) => x.member === lm.member);
+      ok(lmem.seedN === 4 && lmem.people.filter((x) => x.s).length === 1 && lmem.people.find((x) => x.s).m === juan.id && !lmem.people.some((x) => x.n), 'quien la invitó ve a quién sumó de los que le sugirió, como en común y sin que viajen nombres');
+      ok(!JSON.stringify((await mget('/api/all')).body.members || []).includes('"s":1'), 'eso lo ve solo quien la invitó');
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(1800);
+      ok(await p.locator(`button.banner[data-go="extendida/${lm.member}"]:has-text("Juan")`).count() === 1, 'y se lo avisa en Hoy');
+      await p.click(`button.banner[data-go="extendida/${lm.member}"]`); await wait(900);
+      ok(await p.locator('.card:has-text("Sumó a") .tag:has-text("Juan Común")').count() === 1 && await p.locator('#xmres .card:has-text("porque marcaste que se conocen")').count() === 1, 'en su red figura quiénes sumó por tu sugerencia');
+      await p.goto(U + '#/hoy'); await wait(700);
+      ok(await p.locator(`button.banner[data-go="extendida/${lm.member}"]`).count() === 0, 'una vez visto, el aviso de Hoy se va');
+      // versión nueva: si el servidor sirve otra versión que la de la página abierta, avisa y pide actualizar
+      const build = await p.evaluate(() => document.querySelector('meta[name="red-build"]').content);
+      ok(/^[0-9a-f]{12}$/.test(build) && (await p.evaluate(() => fetch('/api/version').then((r) => r.json()))).build === build && await p.locator('#upd').count() === 0, 'la página sabe con qué versión se armó y, si es la del servidor, no avisa nada');
+      await p.evaluate(() => { document.querySelector('meta[name="red-build"]').content = 'vieja'; return fetch('/api/all'); }); await api('GET', '/api/settings').catch(() => {});
+      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await wait(600);
+      ok(await p.locator('#upd:has-text("Hay una versión nueva")').count() === 1 && await p.locator('#upd .upd-go').count() === 1, 'si quedó vieja, aparece el aviso de versión nueva con el botón para actualizar');
+      await p.click('#upd .upd-go'); await wait(2000);
+      ok(await p.locator('#upd').count() === 0 && await p.evaluate(() => document.querySelector('meta[name="red-build"]').content) === build, 'al actualizar se recarga con la versión nueva y el aviso se va');
+      // la misma persona sin teléfono ni mail en común: se cruza por el nombre, con un % de certeza
+      const fran = await api('POST', '/api/contact', { name: 'Francisco Lejano', closeness: 2 }); const marta = await api('POST', '/api/contact', { name: 'Marta Similar', closeness: 2 }); await api('POST', '/api/contact', { name: 'Martín Distinto', closeness: 2 });
+      await msend('POST', '/api/contact', { name: 'Pancho Lejano', closeness: 2, company: 'Lejanos SA' }); await msend('POST', '/api/contact', { name: 'Marta Similar Gómez', closeness: 2, company: 'Similares SRL' }); await msend('POST', '/api/contact', { name: 'Martina Distinto', closeness: 2, company: 'Distintos' });
+      od = await data(); lmem = od.members.find((x) => x.member === lm.member); const by = (co) => lmem.people.find((x) => x.co === co);
+      ok(by('Lejanos SA').m === fran.id && by('Lejanos SA').c >= 88 && by('Lejanos SA').c < 100, 'un apodo y el mismo apellido alcanzan para darla por conocida, con su % de certeza');
+      ok(!by('Similares SRL').m && !by('Similares SRL').pm && !by('Distintos').m && !by('Distintos').pm, 'sin ver los nombres solo se dice lo casi seguro; Martín y Martina no son la misma persona');
+      await msend('POST', '/api/account/names', { on: true }); od = await data(); lmem = od.members.find((x) => x.member === lm.member);
+      ok(by('Similares SRL').pm === marta.id && by('Similares SRL').c >= 60 && by('Similares SRL').c < 88 && !by('Similares SRL').m && !by('Distintos').pm, 'si muestra los nombres, un nombre parecido se ofrece como "puede que ya la conozcas"');
+      await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500); await p.click('[data-act=xchip][data-v=quizas]'); await wait(400);
+      ok(await p.locator('#xres .card').count() === 1 && await p.locator('#xres .card:has-text("se parece a")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1, 'en la búsqueda avisa antes de pedir la intro');
+      await p.click('#xres [data-act=xsame]:has-text("Es la misma")'); await wait(1500);
+      od = await data(); lmem = od.members.find((x) => x.member === lm.member);
+      ok(by('Similares SRL').m === marta.id && !by('Similares SRL').c && await p.locator('#xres .card:has-text("se parece a")').count() === 0 && await p.locator('#xres [data-act=peerask]').count() === 0, '"Es la misma" la deja como en común y ya no se ofrece para una intro');
+      ok((await api('POST', '/api/ext/same', { ks: [by('Lejanos SA').k], id: 0 })).ok && !(lmem = (await data()).members.find((x) => x.member === lm.member), by('Lejanos SA')).m && !by('Lejanos SA').pm, '"No es" la vuelve a dejar como nueva y no se pregunta más');
+      ok(!!(await api('POST', '/api/ext/same', { ks: [by('Lejanos SA').k], id: 99999999 })).error && !!(await api('POST', '/api/ext/same', { ks: ['x'], id: 0 })).error, 'solo contra un contacto propio');
+      await msend('POST', '/api/account/names', { on: false });
       // cómo te ven tus invitados: tu nombre siempre; lo demás, si lo compartís. Se completa sin pisar lo que cambiaron
       ok((await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ hostCard: { email: 'no-es-mail' } }) })).status === 400, 'tu ficha para invitados valida el mail');
       await api('PUT', '/api/admin/settings', { hostCard: { email: 'gus@ejemplo.com', city: 'Rosario', company: 'Otra empresa' } }); md2 = (await mget('/api/all')).body; let hh = md2.contacts.find((c) => c.host);
