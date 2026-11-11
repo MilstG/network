@@ -84,6 +84,13 @@ test('"cercano" solo si hay alguien cercano con quien el dueño habla', () => {
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 3, v: { link: 'vigente' } }]), 'conocido', 'el vigente no es cercano');
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 4, v: { link: 'vigente' } }]), 'cercano');
   assert.equal(A.strengthOf([]), 'conocido');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }], false), 'cercano', 'si el dueño no comparte su vigencia, "cercano" sale solo de la cercanía');
+  assert.equal(A.strengthOf([{ cl: 3, v: { link: 'vigente' } }], false), 'conocido');
+});
+test('"responde solo": si con todos los que encajan hace más de un año que no habla, pregunta antes', () => {
+  assert.equal(A.autoOk([{ v: { link: 'vieja' } }, { v: 'vieja' }]), false);
+  assert.equal(A.autoOk([{ v: { link: 'vieja' } }, { v: { link: 'sin_registro' } }]), true);
+  assert.equal(A.autoOk([{ v: { link: 'tibia' } }]), true);
 });
 test('aviso para el dueño (solo lo ve él): vínculo frío o datos viejos', () => {
   assert.equal(A.staleNote({ link: 'vigente', profile: 'vigente', seeks: null }), '');

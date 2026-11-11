@@ -579,6 +579,17 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('PUT', '/api/pro/settings', { mode: 'auto' });
       await post('/api/pro/quest', { need: 'una arquitecta de locales gastronómicos' }); mine = await proOf();
       ok(mine.quests[0].offers.length === 1 && mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'cercano' && !JSON.stringify(mine.quests).includes('Inés'), 'en modo "responde solo", el agente dice que hay camino sin revelar a nadie');
+      // vigencia en "responde solo": si con quien encaja no habla hace más de un año, pregunta antes y el camino es "conocido"
+      await msend('POST', '/api/contact', { name: 'Teo Tornero', closeness: 5, metAt: '2020-01-01', canHelp: 'piezas de tornería de precisión' });
+      const teo = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Teo Tornero');
+      await msend('POST', '/api/interaction', { date: '2024-03-01', contactIds: [teo.id], summary: 'asado' });
+      await post('/api/pro/quest', { need: 'alguien de tornería de precisión' }); mine = await proOf();
+      const tin = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.candidates.some((c) => c.name === 'Teo Tornero'));
+      ok(mine.quests[0].offers.length === 0 && mine.quests[0].waiting === true && !!tin && /más de un año/.test(tin.candidates.find((c) => c.name === 'Teo Tornero').note || ''), 'en "responde solo", si con quien encaja no habla hace más de un año, le pregunta antes y se lo dice');
+      await msend('POST', '/api/pro/answer', { q: tin.q, o: tin.o, ok: true }); mine = await proOf();
+      ok(mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'conocido' && !JSON.stringify(mine.quests).includes('Teo'), 'con su OK hay camino, pero figura como "conocido", no "cercano"');
+      await post(`/api/pro/quest/${mine.quests[0].id}/close`, {}); // cerrada, y fuera del cupo del mes para el resto de la prueba
+      { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`UPDATE items SET data = data || '{"at":"2000-01-01T00:00:00Z"}'::jsonb WHERE kind='quest' AND data->>'need'='alguien de tornería de precisión'`); await c.end(); }
       // memoria: a un pedido que no tuvo respuesta, insistir con otras palabras no le cambia la respuesta aunque ahora haya alguien
       await post('/api/pro/quest', { need: 'un veterinario de caballos de carrera' });
       await msend('POST', '/api/contact', { name: 'Vera Vet', closeness: 4, canHelp: 'veterinaria de caballos de carrera' });

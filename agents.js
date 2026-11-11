@@ -64,9 +64,13 @@ const STALE = { profile: 1, seeks: 0.5 };
 const priority = ({ cl, v }) => (cl || 2) - core.vigenciaCost(linkOf(v)) - (v && v.profile === 'vieja' ? STALE.profile : 0) - (v && v.seeks === 'vieja' ? STALE.seeks : 0);
 // Orden estable: con la misma prioridad queda el orden de relevancia del pedido (whoDoes)
 const rankCands = (list) => (list || []).map((x, i) => [x, priority(x), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((x) => x[0]);
-// 'cercano' solo si alguien que encaja es cercano (4+) y el dueño habla con esa persona (vínculo vigente o tibio)
+// 'cercano' solo si alguien que encaja es cercano (4+) y el dueño habla con esa persona (vínculo vigente o tibio).
+// vig: si la vigencia del dueño puede cambiar lo que ven otros (quien administra siempre; un invitado, solo si aceptó
+// mostrar si está en contacto con su gente). Si no, "cercano" sale solo de la cercanía, como antes.
 const WARM = new Set(['vigente', 'tibia']);
-const strengthOf = (list) => ((list || []).some((x) => (x.cl || 2) >= 4 && WARM.has(linkOf(x.v))) ? 'cercano' : 'conocido');
+const strengthOf = (list, vig = true) => ((list || []).some((x) => (x.cl || 2) >= 4 && (!vig || WARM.has(linkOf(x.v)))) ? 'cercano' : 'conocido');
+// En "Responde solo", contesta sin preguntar solo si con alguien que encaja no pasó más de un año sin hablar
+const autoOk = (list) => (list || []).some((x) => linkOf(x.v) !== 'vieja');
 // Para el dueño, al decidir a quién presentar: si el vínculo está frío o sus datos pueden estar viejos
 function staleNote(v) {
   const out = []; const l = linkOf(v);
@@ -104,7 +108,8 @@ module.exports = function makeAgents(d) {
     if (topic) { row.topics = row.topics || {}; row.topics[topic] = { ...emptyStats(), ...(row.topics[topic] || {}) }; row.topics[topic][field] += 1; }
     await save('trust', row.id, row);
   }
-  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active' })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
+  // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
+  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   const prefs = (node) => runAs(uidOf(node), async () => ({ mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')) }));
   // Con quién habla el agente de cada uno: quien administra con todos sus invitados (y al revés), más sus vínculos con otras redes
   function peersOf(node, P) {
@@ -176,7 +181,7 @@ module.exports = function makeAgents(d) {
     const near = via.length ? via[via.length - 1] : asker;
     let t = trustOf(ctx.L.get(holder + '>' + near), { prior: await priorOf(holder, near, ctx.P), topic: net.list[0].topic });
     if (via.length) t *= 0.8 * trustOf(ctx.L.get(near + '>' + asker), { prior: await priorOf(near, asker, ctx.P) });
-    return { holder, via, strength: strengthOf(net.list), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: pf.mode === 'auto' && t >= AUTO_MIN ? 'disponible' : 'preguntando' };
+    return { holder, via, strength: strengthOf(net.list, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: pf.mode === 'auto' && t >= AUTO_MIN && autoOk(net.list) ? 'disponible' : 'preguntando' };
   }
   // ¿Todavía no hizo nada con nadie? Arranca a un solo salto.
   async function newcomer(node, ctx) {
@@ -257,7 +262,7 @@ module.exports = function makeAgents(d) {
     return {
       enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
-      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.trust - a.trust || a.hops - b.hops).map((o, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
+      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.trust - a.trust || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map((o, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
   }
@@ -443,4 +448,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

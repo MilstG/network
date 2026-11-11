@@ -157,7 +157,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
 - A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
-- A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano.
+- A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. En *Responde solo*, si con todos los que encajan hace más de un año que no hablás, te pregunta antes. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano. Para un invitado, la vigencia cambia si es cercano solo si eligió mostrar si está en contacto con su gente (Resumen → Tu cuenta); si no, se usa solo la cercanía.
 
 **Confianza**
 - Es de cada uno sobre cada uno, no un número de la persona. Sale de hechos: intros que llegaron, las que dieron fruto, pedidos sin respuesta, pedidos basura.
