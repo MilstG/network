@@ -130,9 +130,10 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Queda como Cercano:** al aceptar, esa persona pasa a Cercano en tu red (si ya era Íntimo, sigue igual) y vos sos su primer contacto.
 - **Red extendida** (Red → *Red extendida*, o Resumen): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
 - **Buscar en redes extendidas:** escribís un rubro, rol, empresa o ciudad y busca en las redes de todos tus invitados. Sin escribir nada arranca con **Interesantes**: quién calza con un pedido abierto, con una idea o con lo que busca alguien cercano, quién cubre un rubro que no tenés y a quién conocen dos o más. Cada resultado dice por quién llegás y tiene **Pedir intro**. ¿Quién hace…? y la ficha de cada contacto también miran esas redes.
-- **Qué ves de su red:** de cada contacto, nombre, empresa, rubro, rol, qué ofrece, ciudad y cuán bien lo conoce. Nunca teléfonos, mails, notas, encuentros ni los contactos que marque como privados.
+- **Qué ves de su red:** de cada contacto, empresa, rubro, rol, qué ofrece, ciudad y cuán bien lo conoce. Nunca teléfonos, mails, notas, encuentros ni los contactos que marque como privados.
+- **Sin nombres:** los nombres de los contactos de un invitado no se comparten. Ves "abogada laboral · Rosario · vía Laura" y *Pedir intro* arma el mensaje describiendo a la persona. Cada invitado puede mostrarte los nombres desde Ajustes → Tu cuenta (apagado por defecto, también para quien ya tenía cuenta); no se prende desde Administración, y los otros invitados nunca los ven. En Administración figura quién los comparte.
 - **Administración** (Ajustes → Atajos y conexiones → Administración, solo vos): quién usa Red, cuántos contactos tiene, cuándo aceptó el aviso y cuánta IA usó; pausar el acceso, cambiar su tope de IA o borrar su cuenta; anular invitaciones; habilitar que los invitados vean las redes de los demás (apagado por defecto; al prenderlo se les avisa); tope de consultas a Claude por invitado y por mes (300 por defecto), y el gasto estimado del mes por función.
-- **Si está en contacto (vigencia):** además, el invitado te puede mostrar en rangos si habló con cada contacto hace poco, hace meses o hace más de un año (sale de sus encuentros; nunca fechas ni lo que hablaron). Así la red extendida sabe por quién conviene pedir la intro y te lo dice en cada resultado ("Vía Laura · cercano · hablaron hace poco"). Viene prendido para quien entra con el aviso actual (versión 2) y se apaga en Ajustes → Tu cuenta. A quien entró con el aviso anterior se le pregunta una vez al abrir Red; sin su sí no se comparte. Solo lo ve quien administra, nunca los otros invitados. En Administración figura quién lo comparte.
+- **Si está en contacto (vigencia):** además, el invitado te puede mostrar en rangos si habló con cada contacto hace poco, hace meses o hace más de un año (sale de sus encuentros; nunca fechas ni lo que hablaron). Así la red extendida sabe por quién conviene pedir la intro y te lo dice en cada resultado ("Vía Laura · cercano · hablaron hace poco"). Viene prendido para quien entra con el aviso actual (versión 2 en adelante) y se apaga en Ajustes → Tu cuenta. A quien entró con el aviso anterior se le pregunta una vez al abrir Red; sin su sí no se comparte. Solo lo ve quien administra, nunca los otros invitados. En Administración figura quién lo comparte.
 - **Su cuenta:** cada invitado ve en Ajustes → Tu cuenta qué se comparte de su red y puede borrar su cuenta. Sus datos completos solo los baja esa persona (Backups).
 
 ## IA (Claude)
@@ -219,6 +220,7 @@ La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca
    - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
    - `APP_PASSWORD` = tu contraseña
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
+   - Recomendado: `DATA_KEY` = una frase larga y al azar (por ejemplo, la salida de `openssl rand -base64 32`). Cifra los datos personales en la base; ver *Cifrado en la base*, más abajo. Guardala también fuera de Railway.
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
    - Opcional: `CLAUDE_MODEL_FAST` (por defecto `claude-haiku-5-5`): el modelo para tareas simples (etiquetar contactos, armar una ficha dictada, ordenar un perfil). Para usar el principal en todo, poné el mismo que `CLAUDE_MODEL`.
    - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
@@ -239,6 +241,16 @@ Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé p
 Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Ajustes → Calendario.
 
 Para cruzar los invitados con tus contactos, cargá el email en la ficha. Los eventos recurrentes solo cuentan en su primera ocurrencia.
+
+## Cifrado en la base
+
+Con la variable `DATA_KEY` definida, Red guarda cifrados (AES-256-GCM) los datos personales de tu red y de la de cada invitado:
+
+- **Qué se cifra:** teléfonos, mails y redes de cada contacto, sus notas, el resumen de cada encuentro, lo que cae en la bandeja (chats y mails compartidos), las respuestas de Claude guardadas y los backups internos.
+- **Qué queda en claro:** nombre, empresa, rubro, ciudad, fechas y quién conoce a quién. De ahí salen la búsqueda, el mapa y los cruces; el mail con el que entra cada invitado tampoco se cifra.
+- **De qué protege:** de que alguien se lleve la base o un backup de Postgres: sin la clave no lee nada de lo cifrado. No protege de quien tenga acceso al servidor en marcha (que tiene la clave), y no cambia lo que ve la app, Claude ni tus invitados.
+- **Prenderlo:** definí `DATA_KEY` y reiniciá. Lo que ya estaba cargado se cifra solo al arrancar (el log dice cuántos registros). En Ajustes → Atajos y conexiones → Administración → Privacidad y uso figura si está cifrado.
+- **La clave no se puede perder ni cambiar:** si falta o es otra, Red no arranca (para no mostrar ni guardar basura), y sin ella lo cifrado no se recupera. Guardala en un gestor de contraseñas. Los backups que bajás desde la app (Ajustes → Tus datos) van en claro, como siempre: son tu copia legible.
 
 ## Local
 ```

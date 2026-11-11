@@ -180,4 +180,49 @@ function matchEventContacts(e, contacts) {
   return [...ids];
 }
 
-module.exports = { emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// ---------- cifrado de los datos personales en la base ----------
+// Con DATA_KEY, estos campos se guardan cifrados (AES-256-GCM) dentro del JSON de cada fila: quien se lleve la base o
+// un backup de Postgres sin la clave no lee teléfonos, mails, notas, lo que se habló ni los backups internos.
+// Cada campo se cifra por separado para que los `data || parche` de SQL sigan funcionando. El nombre, el rubro y la
+// ciudad quedan en claro: de ahí salen la búsqueda y los cruces.
+const crypto = require('crypto');
+const SEAL_PREFIX = 'red:enc:v1:';
+const SEAL_KEYS = ['methods', 'phone', 'email', 'notes', 'summary', 'text', 'data'];
+const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
+const isPlainObject = (v) => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+function makeSealer(secret) {
+  const on = !!String(secret || '').trim();
+  if (!on) return { on, isSealed, seal: (v) => v, open: (v) => v, sealData: (d) => d, openDeep: (v) => v };
+  const key = crypto.scryptSync(String(secret).trim(), 'red-data-v1', 32);
+  const seal = (v) => {
+    if (v == null || v === '' || isSealed(v)) return v;
+    const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ct = Buffer.concat([c.update(JSON.stringify(v), 'utf8'), c.final()]);
+    return SEAL_PREFIX + Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64');
+  };
+  // Si no se puede abrir (otra clave, o un texto que solo se parece), devuelve lo que había
+  const open = (s) => {
+    if (!isSealed(s)) return s;
+    try {
+      const b = Buffer.from(s.slice(SEAL_PREFIX.length), 'base64'); const d = crypto.createDecipheriv('aes-256-gcm', key, b.subarray(0, 12));
+      d.setAuthTag(b.subarray(12, 28));
+      return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
+    } catch (_) { return s; }
+  };
+  // Los campos sensibles de un objeto que va a la base. Devuelve el mismo objeto si no hay nada para cifrar.
+  const sealData = (d) => {
+    if (!isPlainObject(d)) return d; let out = d;
+    for (const k of SEAL_KEYS) { const v = d[k]; if (v == null || v === '' || isSealed(v)) continue; if (out === d) out = { ...d }; out[k] = seal(v); }
+    return out;
+  };
+  // Lo que vuelve de la base: abre cualquier valor cifrado, esté donde esté
+  const openDeep = (v) => {
+    if (typeof v === 'string') return isSealed(v) ? open(v) : v;
+    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) { const x = v[i]; if (typeof x === 'string' ? isSealed(x) : x && typeof x === 'object') v[i] = openDeep(x); } return v; }
+    if (isPlainObject(v)) { for (const k in v) { const x = v[k]; if (typeof x === 'string' ? isSealed(x) : x && typeof x === 'object') v[k] = openDeep(x); } }
+    return v;
+  };
+  return { on, isSealed, seal, open, sealData, openDeep };
+}
+
+module.exports = { makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

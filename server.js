@@ -47,11 +47,21 @@ const tstates = new Map();
 const tstate = () => { const u = uidNow(); if (!tstates.has(u)) tstates.set(u, { calCache: { at: 0, events: [] }, calPolling: null, lastCal: 0, tagTimer: null, tagging: false }); return tstates.get(u); };
 // Una conexión con el esquema del usuario ya elegido. Cada conexión recuerda el último que usó para no repetir el SET.
 async function tclient() {
-  const schema = schemaOf(uidNow()); const c = await pg.connect();
+  const schema = schemaOf(uidNow()); const c = await pg.connect(); sealClient(c);
   if (c.__schema !== schema) {
     try { await c.query(`SET search_path TO ${schema}`); c.__schema = schema; } catch (e) { c.__schema = null; c.release(e); throw e; }
   }
   return c;
+}
+// Cifrado en la base (DATA_KEY): todo pasa por acá. Al escribir, los campos sensibles de cada objeto JSON salen
+// cifrados; al leer, lo cifrado vuelve en claro. El resto del código nunca ve texto cifrado. Las filas de usuarios no
+// se tocan: el mail de la cuenta se busca en SQL.
+const sealer = lib.makeSealer(process.env.DATA_KEY);
+const sealParams = (sql, params) => (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql) ? params : params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(p) : p)));
+const openResult = (r) => { if (r && Array.isArray(r.rows)) for (const row of r.rows) for (const k in row) { const v = row[k]; if (typeof v === 'string' ? sealer.isSealed(v) : v && typeof v === 'object') row[k] = sealer.openDeep(v); } return r; };
+function sealClient(c) {
+  if (c.__raw) return; const raw = c.query.bind(c); c.__raw = raw; // __raw: sin cifrar ni abrir (para migrar y verificar la clave)
+  if (sealer.on) c.query = (sql, params) => (typeof sql === 'string' ? raw(sql, sealParams(sql, params)).then(openResult) : raw(sql, params));
 }
 const pool = {
   async query(sql, params) { const c = await tclient(); try { return await c.query(sql, params); } finally { c.release(); } },
@@ -378,11 +388,14 @@ app.post('/api/public/request/:token', asTenant(byRequestLink, async (req, res, 
 
 // ---------- usuarios e invitaciones ----------
 // Cada invitado es una fila kind='user' en public (nombre, mail, contraseña con scrypt, estado) y tiene su red en el esquema u<id>.
-const NOTICE_VERSION = 2; // versión del aviso que aceptan al crear la cuenta (qué ve de su red quien los invitó)
+const NOTICE_VERSION = 3; // versión del aviso que aceptan al crear la cuenta (qué ve de su red quien los invitó)
 // Versión 2: además, en rangos, si el invitado está en contacto con cada persona (vigencia del vínculo). Quien entró con
 // la versión 1 lo elige (vig: true/false; sin elegir no se comparte); cualquiera lo puede apagar en Tu cuenta.
 const VIG_NOTICE = 2;
 const sharesVig = (u) => !!u && u.vig === true;
+// Versión 3: los nombres de los contactos no se comparten. Quien quiere se los muestra a quien lo invitó (names: true,
+// en Tu cuenta); sin elegir, o apagado, viajan sin nombre. Vale también para quien aceptó un aviso anterior.
+const sharesNames = (u) => !!u && u.names === true;
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
 async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
@@ -489,8 +502,8 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
 });
 
 // ---------- red extendida: lo que el dueño ve de la red de cada invitado ----------
-// De cada contacto: nombre, empresa, rubro, rol, qué ofrece, ciudad y cercanía. Nunca teléfonos, mails, notas ni contactos
-// privados: es lo que dice el aviso. A quién conocen los dos (y a quién conocen varios invitados) se cruza acá, en el servidor,
+// De cada contacto: empresa, rubro, rol, qué ofrece, ciudad y cercanía; el nombre (n) solo si el invitado eligió mostrarlo.
+// Nunca teléfonos, mails, notas ni contactos privados: es lo que dice el aviso. A quién conocen los dos (y a quién conocen varios invitados) se cruza acá, en el servidor,
 // comparando teléfonos y mails; al navegador solo va el resultado (m: tu contacto, g: número de persona), nunca una huella
 // de la que se pueda sacar el teléfono.
 const contactKeys = (c) => [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
@@ -498,10 +511,10 @@ const netCache = new Map(); // uid → { key, people, keys (no salen del servido
 // vg (solo si el invitado lo aceptó): qué tan vigente está su vínculo con esa persona, en rangos ('vigente', 'tibia',
 // 'vieja', 'sin_registro'). Sale de sus encuentros, pero nunca viajan fechas ni lo que hablaron.
 async function memberNetwork(uid) {
-  const vig = sharesVig(await userById(uid)); const today = localDate();
+  const usr = await userById(uid); const vig = sharesVig(usr); const names = sharesNames(usr); const today = localDate();
   return runAs(uid, async () => {
     const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact', 'interaction')`)).rows[0];
-    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : ''); // la vigencia cambia con los días
+    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : '') + (names ? '|n' : '|sin'); // la vigencia cambia con los días
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
     const cs = rows.filter((r) => !r.data.host).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red"
@@ -513,11 +526,11 @@ async function memberNetwork(uid) {
     }
     const people = shown.map((c) => {
       const rub = (c.rubros || []).filter((r) => r && r.name);
-      const p = { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
+      const p = { ...(names ? { n: String(c.name).slice(0, 120) } : {}), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
       if (vig) p.vg = core.vigencia(c, { today, last: last.get(c.id), cadence: core.cadenceOf(c, cads) }).link;
       return p;
     });
-    const out = { key, people, keys: shown.map(contactKeys), total: cs.length, privates: cs.filter((c) => c.private).length, vig };
+    const out = { key, people, keys: shown.map(contactKeys), total: cs.length, privates: cs.filter((c) => c.private).length, vig, names };
     netCache.set(uid, out); return out;
   });
 }
@@ -534,9 +547,9 @@ async function membersFor() {
   const groups = new Map(); let gi = 0;
   for (const u of vis) {
     const net = await memberNetwork(u.id);
-    // la vigencia (vg) la aceptaron mostrársela a quien los invitó, no a los otros invitados
-    const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); const { vg, ...rest } = p; return { ...(me === 0 ? p : rest), g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
-    list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people, key: net.key });
+    // la vigencia (vg) y los nombres (n) los aceptaron mostrar a quien los invitó, no a los otros invitados
+    const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); const { vg, n, ...rest } = p; return { ...(me === 0 ? p : rest), g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
+    list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, names: me === 0 && net.names, people, key: net.key });
   }
   return { key: sha256(list.map((x) => [x.member, x.key, x.status, x.from, x.contactId].join(':')).join('|') + '|' + vk.n + '|' + (vk.t ? new Date(vk.t).toISOString() : '')).slice(0, 16), list, share };
 }
@@ -703,7 +716,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
     const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
     res.json({
@@ -713,7 +726,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
-      noticeVersion: NOTICE_VERSION,
+      noticeVersion: NOTICE_VERSION, sealed: sealer.on,
     });
   } catch (e) { next(e); }
 });
@@ -817,7 +830,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
       await setSetting('shareOthers', on);
       if (on && !was) { // cambia lo que aceptaron al crear la cuenta: se les avisa
         const host = await hostName();
-        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Resumen.`, url: '/#/resumen' })).catch(() => {});
+        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Ajustes › Tu cuenta.`, url: '/#/ajustes/cuenta' })).catch(() => {});
       }
     }
     res.json({ ok: true });
@@ -828,7 +841,7 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null });
+    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u) });
   } catch (e) { next(e); }
 });
 // Compartir o no con quien te invitó si estás en contacto con cada persona (en rangos). Aceptarlo es aceptar el aviso 2.
@@ -839,6 +852,15 @@ app.post('/api/account/vig', async (req, res, next) => {
     const patch = on ? { vig: true, notice: { v: Math.max(VIG_NOTICE, +u.notice?.v || 0), at: new Date().toISOString() } } : { vig: false };
     await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, patch]);
     netCache.delete(u.id); res.json({ ok: true, vig: on });
+  } catch (e) { next(e); }
+});
+// Mostrarle o no a quien te invitó el nombre de cada contacto. Apagado si nadie lo prende; solo lo elige el invitado.
+app.post('/api/account/names', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'Esto lo elige cada invitado' });
+    const on = req.body.on === true; const u = als.getStore().user;
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { names: on }]);
+    netCache.delete(u.id); res.json({ ok: true, names: on });
   } catch (e) { next(e); }
 });
 // Del lado del invitado, lo mismo que hace quien administra con su ficha: quien lo invitó (la ficha "host", que se crea
@@ -1277,7 +1299,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       if (b.country != null) d.country = String(b.country).trim().slice(0, 80);
       return [r.id, d];
     });
-    const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(x[1]))]) : { rows: [] };
+    const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1])))]) : { rows: [] };
     const out = u.map(row);
     if (b.addTag || b.removeTag || b.private != null) scheduleTagging();
     res.json({ updated: out });
@@ -2334,8 +2356,35 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
 
+// Al arrancar: verifica que DATA_KEY sea la clave con la que se cifró (una marca en public) y cifra lo que todavía
+// esté en claro, en la red del dueño y en la de cada invitado. Si los datos están cifrados y la clave falta o es otra,
+// no arranca: seguir sería mostrar y guardar basura.
+async function sealStored() {
+  const c0 = await runAs(0, tclient);
+  try {
+    const tok = (await c0.__raw(`SELECT data FROM items WHERE kind='setting' AND data->>'key'='sealCheck' LIMIT 1`)).rows[0]?.data?.value;
+    if (!sealer.on) { if (tok) throw new Error('Los datos están cifrados y falta DATA_KEY: poné la misma clave con la que se cifraron.'); return; }
+    if (tok && sealer.open(tok) !== 'red') throw new Error('DATA_KEY no es la clave con la que se cifraron los datos.');
+    if (!tok) await c0.__raw(`INSERT INTO items(kind,data) VALUES ('setting',$1)`, [{ key: 'sealCheck', value: sealer.seal('red') }]);
+  } finally { c0.release(); }
+  let n = 0;
+  for (const uid of [0, ...(await allUsers()).map((u) => u.id)]) await runAs(uid, async () => {
+    const c = await tclient();
+    try {
+      for (let last = 0; ;) {
+        const { rows } = await c.__raw(`SELECT id, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
+        for (const r of rows) { const d = sealer.sealData(r.data); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
+        last = rows[rows.length - 1].id;
+      }
+    } finally { c.release(); }
+  });
+  if (n) console.log(`Cifrado: ${n} registros que estaban en claro quedaron cifrados.`);
+}
+
 migrate().then(async () => {
   for (const u of await allUsers()) await ensureSchema(u.id);
+  await sealStored();
+  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails y notas se guardan sin cifrar.');
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
   setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
   for (const uid of await tenantIds()) runAs(uid, scheduleTagging);
