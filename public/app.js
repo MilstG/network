@@ -1986,7 +1986,7 @@ function vAjustes(g) {
     b += `<div class="section">Para empezar</div><div class="card slist">${row('avisos', 'Lo del día a la mañana y el resumen del lunes', tag(pushGranted(), 'Activos', 'Activar'))}${row('calendario', 'Después de cada reunión te pregunto cómo fue', tag(!!(st.icsUrl || st.icsEnv), 'Conectado', 'Conectar'))}</div>`;
     b += installCard();
     b += `<div class="section">Todo lo demás</div><div class="card slist">${row('cuenta', 'Nombre, seguridad, apariencia')}${row('datos', `Importar, duplicados${dupes ? ` (${dupes})` : ''}, papelera, backups`)}${row('sugerencias', 'Ritmo de contacto, intros, puentes del mapa')}${S.ai ? row('ia', 'Qué sabe Claude de vos y qué no ve') : ''}${row('conexiones', owner ? 'Siri, mail, Claude (MCP), links, invitados' : 'Siri, mail, Claude (MCP), links')}</div>`;
-    b += `<div class="card slist" style="margin-top:8px"><button class="srow clickable" data-go="resumen"><span class="grow"><span class="b small">Tu semana</span><br><span class="tiny muted">El resumen de los lunes</span></span><span class="muted">›</span></button><button class="srow clickable" data-act="glos" data-v=""><span class="grow"><span class="b small">Glosario</span><br><span class="tiny muted">Puentes, temperatura, ronda, vigencia…</span></span><span class="muted">›</span></button></div>`;
+    b += `<div class="card slist" style="margin-top:8px"><button class="srow clickable" data-go="resumen"><span class="grow"><span class="b small">Tu semana</span><br><span class="tiny muted">El resumen de los lunes</span></span><span class="muted">›</span></button><button class="srow clickable" data-act="tour"><span class="grow"><span class="b small">Recorrido de la app</span><br><span class="tiny muted">Lo principal, paso a paso, en 1 minuto</span></span><span class="muted">›</span></button><button class="srow clickable" data-act="glos" data-v=""><span class="grow"><span class="b small">Glosario</span><br><span class="tiny muted">Puentes, temperatura, ronda, vigencia…</span></span><span class="muted">›</span></button></div>`;
     b += `<button class="btn full" style="margin-top:16px" data-act="logout">Cerrar sesión</button>`;
     return shell(b, 'form');
   }
@@ -2368,6 +2368,8 @@ function obCard() {
     ${o.steps.agenda ? '<button class="btn sm full" style="margin-top:4px;border:none;color:var(--mut)" data-act="obhide">Ocultar esta guía</button>' : ''}</div>`;
   return b;
 }
+// Recorrido guiado (tour.js): con la red vacía, Hoy lo ofrece arriba de la guía. Después queda en Ajustes.
+const tourCard = () => `<div class="card row tour-invite"><span class="grow"><span class="b">¿Primera vez acá?</span><br><span class="small muted">Mirá cómo funciona con una red de ejemplo. 1 minuto.</span></span><button class="btn primary" data-act="tour">Ver el recorrido</button></div>`;
 // Datos de ejemplo: una red chica para ver el mapa, las sugerencias y Hoy antes de cargar nada. Se borran con un toque.
 const SAMPLE_PEOPLE = [
   ['Ana Abre', 5, 'Finanzas', 'inversora', 'capital, contactos en bancos', 'startups de salud', 'vinos, pádel', 20],
@@ -2530,7 +2532,7 @@ function vHoy() {
   const ob = obState(); const hello = !ob.hidden && !Object.values(ob.steps).some(Boolean) && S.data.settings?.myName; // el primer día, la guía saluda
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>${hello ? `Hola, ${esc(firstName(S.data.settings.myName))}` : 'Hoy'}</h1></div>
     <div class="row m-only" style="gap:8px">${S.ai ? `<button class="icon-btn" data-go="copiloto" aria-label="Copiloto">${I.spark}</button>` : ''}<button class="icon-btn" data-go="ajustes" aria-label="Ajustes">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
-  if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.</p>` + seedBanner() + obCard() + `<button class="btn full ob-demo" data-act="sampleload">Primero quiero verla con datos de ejemplo</button>`, 'hoy');
+  if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.</p>` + seedBanner() + tourCard() + obCard() + `<button class="btn full ob-demo" data-act="sampleload">Primero quiero verla con datos de ejemplo</button>`, 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
   b += sampleBanner() + obCard();
   if (window.RedPro) b += window.RedPro.hoyBanner();
@@ -3718,6 +3720,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
+window.RedApp = { LS, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();

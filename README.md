@@ -6,6 +6,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Primeros pasos**
 - La primera vez, Hoy muestra la guía **Armá tu red** con el avance: traer la agenda (importar o cargar a mano), completar a tus 5 más cercanos, contar un encuentro y, opcional, activar avisos y calendario. Se queda hasta que la terminás o la ocultás. El primer día te saluda por tu nombre. Quien te invitó a Red no cuenta como "tu agenda": ese paso se tilda cuando cargás a tu gente.
+- **Recorrido:** con la red vacía, Hoy ofrece **Ver el recorrido**: un minuto, paso a paso, sobre una red de ejemplo (Hoy, contar un encuentro, el mapa, a quién presentar, ¿Quién hace…? y el botón de agregar). Resalta una cosa por vez y la explica; al final borra los ejemplos y te deja en la guía. Se puede saltar, y queda en Ajustes para verlo de nuevo.
 - **Datos de ejemplo:** un toque carga una red chica para ver el mapa, las sugerencias y Hoy antes de cargar nada, y otro la borra (son los contactos de la lista `ejemplo`).
 - **Tus más cercanos:** después de importar, elegís de la lista a quién completar y contás en una línea qué hace y qué busca. Arriba van los cercanos y después con los que más hablás; el orden queda fijo mientras completás, así la lista no salta. Con 3 completos podés tocar **Con 3 alcanza** y el paso queda hecho.
 - **Alta rápida:** el contacto nuevo pide nombre, cercanía, rubro, qué ofrece y qué busca; el resto está en *Más detalles*. *Guardar y cargar otro* para cargar varios seguidos.
