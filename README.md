@@ -113,6 +113,10 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Invitados y red extendida**
 - **Invitar:** desde la ficha de un contacto (o desde Resumen → Administración) creás un link de invitación, de un solo uso y que vence en 7 días. Quien lo abre lee el aviso de qué vas a ver de su red, lo acepta y crea su cuenta con mail y contraseña.
+- **Su ficha en tu red:** quien acepta queda atado a la ficha desde la que lo invitaste. Si lo invitaste desde Administración, al crear el link (o después, en *Ficha*, mientras no se use) elegís si ya lo tenías cargado; si no, se crea una ficha nueva. Y si alguien que ya usa Red quedó con una ficha nueva, en *Opciones* lo atás a la que ya tenías: por defecto se unen las dos (pasan encuentros, vínculos e intros), o la nueva queda como un contacto más. Una ficha no puede ser de dos personas que usan Red.
+- **Cómo te ven tus invitados:** al aceptar, en la red del invitado se crea una ficha tuya, marcada como quien lo invitó. Siempre lleva tu nombre (sin nombre no se puede invitar), así entiende que sos vos. En Administración elegís si además compartís mail, teléfono, rubro, empresa y ciudad; lo que dejes vacío no se comparte. Si lo cambiás, se completa en las fichas que ya tienen sin pisar lo que cada uno haya cambiado.
+- **La gente que marcaste que conoce:** al entrar, el invitado ve en Hoy a quiénes marcaste vos en tu red que conoce (a mano en su ficha, confirmado en el grafo, una intro que hiciste, "te lo presentó" o el copiloto con tu OK; no los vínculos que salen solos de un encuentro o un grupo de WhatsApp) y elige a quiénes sumar a su red. Solo viajan los nombres: ni teléfonos, ni mails, ni notas; nunca tus privados ni quien pidió no ser ofrecido, ni a quien ya tiene. La ficha nueva queda vinculada a la tuya en su red. Si después marcás a alguien más, se le sugiere; lo que agregó o descartó no se le vuelve a preguntar.
+- **Y al revés:** al aceptar, en la red del invitado se crea una ficha para quien lo invitó. Si ya la tenía (por ejemplo, la importó de su agenda), en Resumen → Tu cuenta la ata a esa: se unen las dos o la nueva queda como un contacto más. Si parece haber otra ficha con el mismo nombre, se lo avisa. Esa ficha nunca cuenta como su red: quien administra no se ve a sí mismo en la red extendida.
 - **Cada invitado tiene su Red aparte:** sus contactos, notas, pendientes, backups y notificaciones son suyos. No ve tus contactos ni los de otros invitados.
 - **Queda como Cercano:** al aceptar, esa persona pasa a Cercano en tu red (si ya era Íntimo, sigue igual) y vos sos su primer contacto.
 - **Red extendida** (Red → *Red extendida*, o Resumen): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
@@ -153,6 +157,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
 - A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
+- A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. En *Responde solo*, si con todos los que encajan hace más de un año que no hablás, te pregunta antes. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano. Para un invitado, la vigencia cambia si es cercano solo si eligió mostrar si está en contacto con su gente (Resumen → Tu cuenta); si no, se usa solo la cercanía.
 
 **Confianza**
 - Es de cada uno sobre cada uno, no un número de la persona. Sale de hechos: intros que llegaron, las que dieron fruto, pedidos sin respuesta, pedidos basura.
@@ -166,7 +171,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras no cambia la respuesta.
 - Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red).
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
-- Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana.
+- Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana (alguien cercano con quien hablaste en el último año; si hace más que no hablan, dice "conocido"; si no anotaste ningún encuentro, cuenta la cercanía que le pusiste). Nunca fechas ni cuánto hace.
 
 **Los terceros**
 - Nada sobre alguien sale de la red de quien lo cargó hasta que esa persona dice que sí a esa intro puntual.

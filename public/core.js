@@ -43,9 +43,9 @@
   const handle = (s) => String(s || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/\/+$/, '');
   const url = (s) => { const v = String(s || '').trim(); return /^https?:\/\//i.test(v) ? v : 'https://' + v; };
   const METHODS = {
-    phone: { label: 'Teléfono', input: 'tel', ph: '+54 9 11 5555 5555', href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
-    whatsapp: { label: 'WhatsApp', input: 'tel', ph: '+54 9 11 5555 5555', href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
-    email: { label: 'Email', input: 'email', ph: 'nombre@mail.com', href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
+    phone: { label: 'Teléfono', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
+    whatsapp: { label: 'WhatsApp', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
+    email: { label: 'Email', input: 'email', ph: 'Ej: nombre@mail.com', href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
     instagram: { label: 'Instagram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://instagram.com/' + handle(v) : null) },
     linkedin: { label: 'LinkedIn', input: 'url', ph: 'linkedin.com/in/usuario', href: (v) => (/linkedin\./i.test(v) ? url(v) : handle(v) ? 'https://www.linkedin.com/in/' + handle(v) : null) },
     telegram: { label: 'Telegram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://t.me/' + handle(v) : null) },
