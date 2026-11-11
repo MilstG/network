@@ -5,9 +5,9 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 ## Qué hace
 
 **Primeros pasos**
-- La primera vez, Hoy muestra la guía **Armá tu red** con el avance: traer la agenda (importar o cargar a mano), completar a tus 5 más cercanos, contar un encuentro y, opcional, activar avisos y calendario. Se queda hasta que la terminás o la ocultás.
+- La primera vez, Hoy muestra la guía **Armá tu red** con el avance: traer la agenda (importar o cargar a mano), completar a tus 5 más cercanos, contar un encuentro y, opcional, activar avisos y calendario. Se queda hasta que la terminás o la ocultás. El primer día te saluda por tu nombre. Quien te invitó a Red no cuenta como "tu agenda": ese paso se tilda cuando cargás a tu gente.
 - **Datos de ejemplo:** un toque carga una red chica para ver el mapa, las sugerencias y Hoy antes de cargar nada, y otro la borra (son los contactos de la lista `ejemplo`).
-- **Tus más cercanos:** después de importar, elegís de la lista a quién completar y contás en una línea qué hace y qué busca.
+- **Tus más cercanos:** después de importar, elegís de la lista a quién completar y contás en una línea qué hace y qué busca. Arriba van los cercanos y después con los que más hablás; el orden queda fijo mientras completás, así la lista no salta. Con 3 completos podés tocar **Con 3 alcanza** y el paso queda hecho.
 - **Alta rápida:** el contacto nuevo pide nombre, cercanía, rubro, qué ofrece y qué busca; el resto está en *Más detalles*. *Guardar y cargar otro* para cargar varios seguidos.
 - **Encuentro:** en *Con quién* escribís un nombre y, si no está, lo creás ahí mismo.
 - **Red chica:** con menos de 15 contactos el mapa arranca solo, sin vistas ni filtros (se abren con *Vistas y filtros*).
@@ -100,7 +100,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Backups:** uno automático por semana (se guardan los últimos 8, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Ajustes → Tu cuenta).
 - **Contacto por voz:** "Conocí a Juan Pérez en el cumple de Ana, es abogado societario, arma sociedades para startups, vive en Palermo, su WhatsApp es…". Lo dictás (o escribís) y Claude arma la ficha y la **guarda sola**: nombre, rubro y rol, qué ofrece, qué busca, qué le interesa, ciudad y país, teléfono, WhatsApp, mail y redes (entiende números dichos en palabras y "juan arroba gmail punto com"), cumpleaños, cercanía, quién te lo presentó (y los vincula) y dónde se conocieron. Te abre la ficha con un **Deshacer** por si algo salió mal. Si ya lo tenías cargado, te pregunta si sumar los datos (sin pisar nada) o crear otra persona. Está en Hoy (**Contacto**), en el **+** y en el formulario de contacto nuevo, y como acceso directo de la app instalada.
-- **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
+- **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar. A mano: cuándo (Hoy, Ayer o una fecha), con quién y qué quedó pendiente, con fechas rápidas (Mañana, El viernes, En una semana) para que quede con aviso.
 - **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
 - **Cerrar el círculo:** cuando una intro da fruto, Hoy te propone contarle y agradecerle a quien te presentó a esa persona.
 - **Pedidos sin novedad:** un pedido abierto hace más de 2 semanas aparece en Hoy para preguntar si sigue en pie (con el mensaje listo) o cerrarlo.
