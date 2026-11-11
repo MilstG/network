@@ -15,6 +15,13 @@ const ok = (cond, msg) => { checks++; if (!cond) { fails.push(msg); console.log(
 const mock = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
     const j = JSON.parse(b || '{}'); const sys = typeof j.system === 'string' ? j.system : JSON.stringify(j.system || ''); const msg = JSON.stringify(j.messages || '') + (typeof j.system === 'string' ? '' : sys); // el contexto de la red llega como bloque de sistema
+    if (j.tools) { // copiloto: pide herramientas una vez y después responde con lo que le devolvieron
+      const last = j.messages[j.messages.length - 1]; const results = Array.isArray(last.content) && last.content.some((c) => c.type === 'tool_result');
+      const q = typeof last.content === 'string' ? last.content : ''; let out = { content: [{ type: 'text', text: 'Respuesta lenta de prueba.' }], stop_reason: 'end_turn' };
+      if (results) out = { content: [{ type: 'text', text: 'Encontré a ' + (JSON.stringify(last.content).match(/Caro Chef/) || ['nadie'])[0] + '. Te dejé listo el contacto y el pendiente.' }], stop_reason: 'end_turn' };
+      else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
+      return setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out)); }, /lento/.test(q) ? 1500 : 0);
+    }
     let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
@@ -186,18 +193,60 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const tok = it2.optin.a.token; const r = await fetch(U + 'api/public/optin/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: 'no' }) });
       ok(r.status === 409, 'una intro cerrada no acepta respuestas por link'); }
 
-    console.log('Claude en segundo plano');
+    console.log('Copiloto');
     await p.goto(U + '#/conectar'); await wait(400);
     await p.fill('#ask', '¿A quién le presento a Ana? (lento)'); await p.click('[data-act=ask]'); await wait(300);
+    ok(/#\/copiloto/.test(p.url()) && await p.locator('.msg.me:has-text("presento a Ana")').count() === 1, 'preguntar desde Conectar abre el copiloto con la pregunta');
     ok(await p.locator('#jobs:not(.hidden)').count() === 1, 'se ve que Claude está pensando');
     await p.click('.nav [data-go=red]'); await wait(3500);
-    ok(/#\/red/.test(p.url()) && await p.locator('#toast:has-text("Claude respondió")').count() === 1, 'cambiar de pestaña no corta el pedido: avisa al terminar');
+    ok(/#\/red/.test(p.url()) && await p.locator('#toast:has-text("El copiloto te respondió")').count() === 1, 'cambiar de pestaña no corta el pedido: avisa al terminar');
     ok(await p.locator('#jobs.hidden').count() === 1, 'al terminar deja de decir que está pensando');
     await p.click('#toast button'); await wait(600);
-    ok(/#\/conectar/.test(p.url()) && await p.locator('.answer:has-text("Respuesta lenta")').count() === 1 && await p.inputValue('#ask') === '¿A quién le presento a Ana? (lento)', '"Ver" vuelve a la respuesta con la pregunta');
+    ok(/#\/copiloto/.test(p.url()) && await p.locator('.answer:has-text("Respuesta lenta")').count() === 1, '"Ver" vuelve a la conversación con la respuesta');
+    await p.fill('#chat-q', '¿Y a Beto? (lento)'); await p.click('#fchat button[type=submit]'); await wait(300); await p.reload(); await wait(3500);
+    ok(await p.locator('.answer:has-text("Respuesta lenta")').count() === 2 && await p.locator('.msg.me').count() === 2, 'si la app se recarga, retoma el pedido y la conversación sigue ahí');
+    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier'); await p.click('#fchat button[type=submit]'); await wait(1500);
+    ok(await p.locator('.chat-act').count() === 2 && await p.locator('.chat-act:has-text("Crear el contacto Nico Nuevo")').count() === 1 && await p.locator('.answer:has-text("Caro Chef")').count() === 1, 'el copiloto consulta la red y propone acciones');
+    ok(!(await data()).contacts.some((c) => c.name === 'Nico Nuevo'), 'lo que propone no se hace hasta que lo confirmás');
+    await p.click('[data-act=chatdo][data-k=all]'); await wait(1200);
+    { const dd = await data(); const nico = dd.contacts.find((c) => c.name === 'Nico Nuevo'); const tk = nico && dd.tasks.find((t) => t.contactId === nico.id && t.title === 'Escribirle a Nico');
+      ok(!!nico && !!tk && await p.locator('.chat-act:has-text("Hecho")').count() === 2, 'al confirmar crea el contacto y el pendiente que dependía de él');
+      if (tk) await api('DELETE', '/api/task/' + tk.id); if (nico) await api('DELETE', `/api/contact/${nico.id}?hard=1`); }
+    await p.click('[data-act=chatnew]'); await wait(300);
+    ok(await p.locator('.msg').count() === 0 && await p.locator('[data-act=chatq]').count() >= 3, '"Nueva" empieza otra conversación');
 
-    await p.fill('#ask', '¿Y a Beto? (lento)'); await p.click('[data-act=ask]'); await wait(300); await p.reload(); await wait(3500);
-    ok(await p.locator('.answer:has-text("Respuesta lenta")').count() === 1 && await p.inputValue('#ask') === '¿Y a Beto? (lento)', 'si la app se recarga, retoma el pedido y muestra la respuesta');
+    console.log('Ritmo por persona');
+    await p.goto(U + '#/contacto/' + ana.id); await wait(500);
+    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadset][data-v="90"]'); await wait(700);
+    ok((await data()).contacts.find((c) => c.id === ana.id).cadence === 90 && /cada 3 meses/.test(await p.locator('[data-act=cadence]').innerText()), 'el ritmo se elige con un toque desde la ficha');
+    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadquiet]'); await wait(700);
+    ok((await data()).contacts.find((c) => c.id === ana.id).quiet === true && await p.locator('.big:has-text("En pausa")').count() === 1, 'se puede dejar de recibir avisos por una persona');
+    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadset][data-v="0"]'); await wait(700);
+    { const c = (await data()).contacts.find((x) => x.id === ana.id); ok(!c.cadence && !c.quiet && /una vez por mes/.test(await p.locator('[data-act=cadence]').innerText()), 'y volver al ritmo de su cercanía'); }
+    await api('PUT', '/api/settings', { cadences: { 4: 21 } });
+    ok((await data()).settings.cadences[4] === 21 && (await data()).settings.cadences[5] === 14, 'el ritmo de cada cercanía se puede cambiar');
+    await api('PUT', '/api/settings', { cadences: {} });
+
+    console.log('Conector MCP');
+    { const mk = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); const sk = await api('POST', '/api/tokens', { name: 'Siri' });
+      const rpc = async (tok, body) => { const r = await fetch(U + 'mcp/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => null) }; };
+      const call = (name, args) => rpc(mk.token, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name, arguments: args } }).then((r) => r.json.result);
+      ok((await rpc(sk.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status === 401 && (await rpc('red_' + '0'.repeat(40), { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status === 401, 'el token de un atajo (o uno inventado) no sirve para leer la red');
+      const init = await rpc(mk.token, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '1' } } });
+      const hdr = await fetch(U + 'mcp', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + mk.token }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) }).then((r) => r.json());
+      ok(init.json.result.protocolVersion === '2025-06-18' && hdr.result.tools.length >= 10 && hdr.result.tools.every((t) => t.inputSchema && t.description), 'el conector se presenta y lista sus herramientas (token en la URL o en el header)');
+      ok((await rpc(mk.token, { jsonrpc: '2.0', method: 'notifications/initialized' })).status === 202, 'las notificaciones no esperan respuesta');
+      const priv = await api('POST', '/api/contact', { name: 'Priscila Vedada', private: true, canHelp: 'cocina' });
+      const found = await call('buscar_contactos', { consulta: 'cocina' });
+      ok(/Caro Chef/.test(found.content[0].text) && !/Priscila/.test(found.content[0].text) && (await call('ver_contacto', { id: priv.id })).isError === true, 'Claude encuentra gente por lo que hace, y nunca ve a los privados');
+      await api('DELETE', `/api/contact/${priv.id}?hard=1`);
+      const made = await call('crear_pendiente', { titulo: 'Desde Claude', contacto_id: ana.id, fecha: days(3) });
+      const tk = (await data()).tasks.find((t) => t.title === 'Desde Claude');
+      ok(made.isError === false && !!tk && tk.contactId === ana.id, 'desde Claude se puede anotar un pendiente');
+      if (tk) await api('DELETE', '/api/task/' + tk.id);
+      ok((await fetch(U + '.well-known/oauth-authorization-server')).status === 404, 'no anuncia OAuth: se entra con el token');
+      for (const t of await api('GET', '/api/tokens')) if ([mk.id, sk.id].includes(t.id)) await api('DELETE', '/api/tokens/' + t.id);
+      ok((await rpc(mk.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status === 401, 'al revocar el token, el conector deja de andar'); }
 
     console.log('¿Quién hace…?');
     const gabi = await api('POST', '/api/contact', { name: 'Gabi Gastro', closeness: 3, seeks: 'un local comercial' });

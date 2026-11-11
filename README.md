@@ -9,6 +9,12 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Botones para contar un encuentro, sacarle una foto a una tarjeta o nota, y anotar un pendiente.
 - Aviso a la mañana con lo del día (se puede apagar en Resumen → Hoy).
 
+**Copiloto** (Claude con herramientas)
+- En vez de una pregunta suelta, una conversación: "almorcé con Paula, quedé en pasarle un contador el viernes", "¿a quién estoy descuidando?", "armame una cena de 6 que no se conozcan". Claude busca en tu red las veces que haga falta (contactos, fichas, pendientes, pedidos, intros, caminos) y contesta con nombres concretos.
+- **Propone, no ejecuta:** lo que cambia algo (crear o actualizar un contacto, registrar un encuentro, un pendiente, un pedido, una intro, un favor, el ritmo de alguien) aparece debajo de la respuesta como una acción con **Hacer** / **No**, o **Hacer las N** de una. Nada cambia sin tu OK, y no puede borrar nada.
+- Se abre desde Hoy (el ícono de chispa), el **+**, la barra lateral o "Preguntale a tu red" en Conectar e Ideas. Si cambiás de pantalla sigue pensando y te avisa. La conversación queda guardada en el teléfono.
+- Cuenta como una consulta de IA por pedido, sin importar cuántas búsquedas haga.
+
 **Pendientes**: lo que quedaste en hacer, con fecha y aviso. Se crean a mano, desde un encuentro o los detecta Claude cuando contás qué pasó ("le mando el contador el viernes").
 
 **Red**
@@ -52,6 +58,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Rubros múltiples con su rol, cercanía, qué ofrece, qué busca ahora y qué le interesa.
 - **Medios de contacto:** varios teléfonos, WhatsApp, emails, Instagram, LinkedIn, Telegram, X, web u otros. Botones para escribir, llamar o copiar.
 - **Ciudad y país:** en el formulario (con sugerencias de lo que ya cargaste; al elegir una ciudad conocida se completa el país). Se ven en la ficha y en Buscar (filtro por lugar). Se pueden cambiar en lote, se importan de vCard y CSV, y Claude los toma de lo que contás. En Dinámicas, *Dónde está tu red*; el mapa se colorea por país; la mesa óptima filtra por ciudad. Para un pedido se prioriza a quien está en la misma ciudad.
+- **Ritmo:** cada cuánto querés hablar con esa persona. Sale de su cercanía (los días de cada nivel se ajustan en Resumen → Ritmo de contacto) o se elige en la ficha con un toque: cada semana, cada mes, cada 3 meses… Si ya tenés varios encuentros registrados, te muestra cada cuánto se hablan de verdad y te ofrece usar eso. **No avisarme** saca a alguien de "se enfría" sin tocar su cercanía. También en lote desde Buscar → Elegir varios → Ritmo.
 - **Cumpleaños** (con o sin año) y **listas** propias (por ejemplo, "cena" o "inversores") para filtrar en la búsqueda y en la mesa óptima.
 - **Excusa para escribir:** para los que se enfrían, un mensaje listo (cumpleaños, algo que busca y alguien de tu red que lo ayuda, o un pendiente). Con IA, lo redacta Claude.
 - Quién te lo presentó y a quién te presentó.
@@ -121,6 +128,20 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Resumen → Administración. Para gastar menos: las preguntas sobre una persona o una búsqueda mandan un resumen corto de toda la red y la ficha completa solo de quienes tienen que ver; el contexto de la red va en cache, así las consultas seguidas lo pagan una vez; las tareas simples usan un modelo más barato; el matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
+## Tu red desde Claude (MCP)
+
+Red tiene un conector [MCP](https://modelcontextprotocol.io): la conectás una vez y le pedís cosas a Claude desde cualquier conversación ("¿a quién le presento a este tipo?", "anotá que almorcé con Paula"), sin abrir la app.
+
+1. En Red: **Resumen → Claude (MCP) → + Conectar Claude**. Copiá la dirección (`https://tu-red…/mcp/red_…`); se muestra una sola vez.
+2. **App de Claude (web, escritorio, teléfono):** Configuración → Conectores → Agregar conector personalizado → pegá la dirección. No hay que completar OAuth.
+3. **Claude Code:** `claude mcp add --transport http red https://tu-red…/mcp/red_…` (o `https://tu-red…/mcp` con el header `Authorization: Bearer red_…`).
+
+Qué puede hacer: las mismas herramientas que el copiloto. Leer (buscar contactos, ver una ficha, qué hay para hoy, listar pendientes, pedidos, intros, ideas, encuentros, objetivos, viajes y eventos, cómo llegar a alguien) y escribir (crear o actualizar contactos, registrar encuentros, pendientes, pedidos, intros, vínculos, favores, ritmo). Acá las acciones se ejecutan cuando Claude las llama: quien te pide permiso es la app de Claude. No hay ninguna herramienta que borre.
+
+Qué no ve: los contactos privados, ni teléfonos ni mails de nadie, y tus notas solo si las compartís con Claude (Resumen → Privacidad con Claude).
+
+La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca desde el mismo lugar. Los tokens de los atajos de Siri y mail no sirven para esto (solo pueden dejar cosas en la bandeja), y cada invitado conecta su propia red con su propio token.
+
 ## Deploy en Railway
 
 1. Subí esta carpeta a un repo privado de GitHub.
@@ -157,7 +178,7 @@ npm install
 DATABASE_URL=postgres://... APP_PASSWORD=algo ANTHROPIC_API_KEY=... npm start
 ```
 
-Tests (sin base de datos): `npm test`. También corren solos en GitHub en cada cambio.
+Tests (sin base de datos): `npm test`. Incluyen las herramientas del copiloto y del conector (`tools.js`), que corren contra una red en memoria. También corren solos en GitHub en cada cambio.
 
 Prueba en el navegador (levanta el servidor con un Claude simulado y recorre los flujos principales; necesita Playwright y una base **de prueba**, que se borra al empezar):
 ```
