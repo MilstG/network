@@ -384,9 +384,10 @@ module.exports = function makeAgents(d) {
     const l = (await links()).find((x) => x.status === 'pendiente' && x.tokenHash === sha256(String(b.token || '')));
     if (!l) throw fail('Ese código ya se usó o no existe.', 404);
     let url; try { url = new URL(String(b.url)); } catch (_) { throw fail('Dirección inválida.'); }
+    if (!/^[0-9a-f]{32,200}$/.test(String(b.secret || ''))) throw fail('Pedido inválido.');
     if (process.env.FED_ALLOW_LOCAL !== '1') await d.assertPublicUrl(url.href).catch(() => { throw fail('No puedo llegar a esa dirección.'); });
     const mine = crypto.randomBytes(24).toString('hex');
-    Object.assign(l, { status: 'activo', url: url.origin, out: String(b.secret || ''), inHash: sha256(mine), name: String(b.name || '').slice(0, 80), tokenHash: null, code: null });
+    Object.assign(l, { status: 'activo', url: url.origin, out: String(b.secret || '').slice(0, 200), inHash: sha256(mine), name: String(b.name || '').slice(0, 80), tokenHash: null, code: null });
     await save('fedlink', l.id, l);
     notify(U(l.owner), { title: 'Se conectó otra red', body: `${l.name} conectó su Red con la tuya.` });
     const owner = +l.owner; const name = (await runAs(owner, () => getSetting('myName'))) || (owner === 0 ? await hostName() : (await allUsers()).find((u) => u.id === owner)?.name) || '';
