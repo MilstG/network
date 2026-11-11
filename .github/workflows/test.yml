@@ -41,5 +41,6 @@ jobs:
         run: npm run e2e
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/red_e2e
+          DATA_KEY: clave-de-prueba-para-el-cifrado
           E2E_RESET: '1'
           APP_TZ: America/Argentina/Buenos_Aires

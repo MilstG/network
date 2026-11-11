@@ -47,11 +47,21 @@ const tstates = new Map();
 const tstate = () => { const u = uidNow(); if (!tstates.has(u)) tstates.set(u, { calCache: { at: 0, events: [] }, calPolling: null, lastCal: 0, tagTimer: null, tagging: false }); return tstates.get(u); };
 // Una conexión con el esquema del usuario ya elegido. Cada conexión recuerda el último que usó para no repetir el SET.
 async function tclient() {
-  const schema = schemaOf(uidNow()); const c = await pg.connect();
+  const schema = schemaOf(uidNow()); const c = await pg.connect(); sealClient(c);
   if (c.__schema !== schema) {
     try { await c.query(`SET search_path TO ${schema}`); c.__schema = schema; } catch (e) { c.__schema = null; c.release(e); throw e; }
   }
   return c;
+}
+// Cifrado en la base (DATA_KEY): todo pasa por acá. Al escribir, los campos sensibles de cada objeto JSON salen
+// cifrados; al leer, lo cifrado vuelve en claro. El resto del código nunca ve texto cifrado. Las filas de usuarios no
+// se tocan: el mail de la cuenta se busca en SQL.
+const sealer = lib.makeSealer(process.env.DATA_KEY);
+const sealParams = (sql, params) => (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql) ? params : params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(p) : p)));
+const openResult = (r) => { if (r && Array.isArray(r.rows)) for (const row of r.rows) for (const k in row) { const v = row[k]; if (typeof v === 'string' ? sealer.isSealed(v) : v && typeof v === 'object') row[k] = sealer.openDeep(v); } return r; };
+function sealClient(c) {
+  if (c.__raw) return; const raw = c.query.bind(c); c.__raw = raw; // __raw: sin cifrar ni abrir (para migrar y verificar la clave)
+  if (sealer.on) c.query = (sql, params) => (typeof sql === 'string' ? raw(sql, sealParams(sql, params)).then(openResult) : raw(sql, params));
 }
 const pool = {
   async query(sql, params) { const c = await tclient(); try { return await c.query(sql, params); } finally { c.release(); } },
@@ -690,7 +700,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
-      noticeVersion: NOTICE_VERSION,
+      noticeVersion: NOTICE_VERSION, sealed: sealer.on,
     });
   } catch (e) { next(e); }
 });
@@ -1142,7 +1152,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       if (b.country != null) d.country = String(b.country).trim().slice(0, 80);
       return [r.id, d];
     });
-    const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(x[1]))]) : { rows: [] };
+    const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1])))]) : { rows: [] };
     const out = u.map(row);
     if (b.addTag || b.removeTag || b.private != null) scheduleTagging();
     res.json({ updated: out });
@@ -2199,8 +2209,35 @@ app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
 
+// Al arrancar: verifica que DATA_KEY sea la clave con la que se cifró (una marca en public) y cifra lo que todavía
+// esté en claro, en la red del dueño y en la de cada invitado. Si los datos están cifrados y la clave falta o es otra,
+// no arranca: seguir sería mostrar y guardar basura.
+async function sealStored() {
+  const c0 = await runAs(0, tclient);
+  try {
+    const tok = (await c0.__raw(`SELECT data FROM items WHERE kind='setting' AND data->>'key'='sealCheck' LIMIT 1`)).rows[0]?.data?.value;
+    if (!sealer.on) { if (tok) throw new Error('Los datos están cifrados y falta DATA_KEY: poné la misma clave con la que se cifraron.'); return; }
+    if (tok && sealer.open(tok) !== 'red') throw new Error('DATA_KEY no es la clave con la que se cifraron los datos.');
+    if (!tok) await c0.__raw(`INSERT INTO items(kind,data) VALUES ('setting',$1)`, [{ key: 'sealCheck', value: sealer.seal('red') }]);
+  } finally { c0.release(); }
+  let n = 0;
+  for (const uid of [0, ...(await allUsers()).map((u) => u.id)]) await runAs(uid, async () => {
+    const c = await tclient();
+    try {
+      for (let last = 0; ;) {
+        const { rows } = await c.__raw(`SELECT id, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
+        for (const r of rows) { const d = sealer.sealData(r.data); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
+        last = rows[rows.length - 1].id;
+      }
+    } finally { c.release(); }
+  });
+  if (n) console.log(`Cifrado: ${n} registros que estaban en claro quedaron cifrados.`);
+}
+
 migrate().then(async () => {
   for (const u of await allUsers()) await ensureSchema(u.id);
+  await sealStored();
+  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails y notas se guardan sin cifrar.');
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
   setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
   for (const uid of await tenantIds()) runAs(uid, scheduleTagging);

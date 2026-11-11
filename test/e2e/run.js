@@ -479,6 +479,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(!lmJson.includes('5550199') && !lmJson.includes('0300') && !lmJson.includes('nota secreta') && !lmJson.includes('Pedro') && lm.people.every((x) => !('h' in x)), 'sin teléfonos, notas, contactos privados ni huellas de las que sacar un teléfono');
     ok(lm.names === false && lm.people.every((x) => !('n' in x)) && !lmJson.includes('Inés') && !lmJson.includes('Carlos C.') && lm.people.some((x) => x.ro === 'arquitecta de locales' && x.co === 'Estudio Sur'), 'sin nombres: solo a qué se dedica cada persona');
     ok((await mget('/api/account')).body.names === false && (await api('GET', '/api/admin')).users[0].names === false, 'los nombres arrancan apagados, y se ve en Tu cuenta y en Administración');
+    if (process.env.DATA_KEY) { // cifrado en la base: lo sensible no se lee mirando Postgres, ni en la red del dueño ni en la de la invitada
+      const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+      const dump = async (schema) => (await c.query(`SELECT string_agg(data::text, ' ') AS t FROM ${schema}.items WHERE kind <> 'user'`)).rows[0].t || '';
+      const pub = await dump('public'); const inv = await dump('u' + lm.member); await c.end();
+      ok(!/5555|@abre\.com/.test(pub) && pub.includes('red:enc:v1:') && pub.includes('Laura Invitada'), 'en la base, tus teléfonos y mails están cifrados (los nombres no)');
+      ok(!inv.includes('nota secreta') && !/555\s?0199/.test(inv) && inv.includes('Inés Arquitecta'), 'y las notas y teléfonos de la red de tu invitada también');
+    }
     const lc = d.contacts.find((c) => c.id === lau.id);
     ok(lc && lc.closeness === 4 && lc.memberId === lm.member, 'tu invitada queda como Cercano en tu red');
     // vigencia: con el aviso nuevo, ve en rangos si está en contacto; nunca fechas ni lo que hablaron

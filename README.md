@@ -206,6 +206,7 @@ La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca
    - `DATABASE_URL` = `${{Postgres.DATABASE_URL}}`
    - `APP_PASSWORD` = tu contraseña
    - `ANTHROPIC_API_KEY` = tu key de console.anthropic.com
+   - Recomendado: `DATA_KEY` = una frase larga y al azar (por ejemplo, la salida de `openssl rand -base64 32`). Cifra los datos personales en la base; ver *Cifrado en la base*, más abajo. Guardala también fuera de Railway.
    - Opcional: `CLAUDE_MODEL` (por defecto `claude-sonnet-5-5`)
    - Opcional: `CLAUDE_MODEL_FAST` (por defecto `claude-haiku-5-5`): el modelo para tareas simples (etiquetar contactos, armar una ficha dictada, ordenar un perfil). Para usar el principal en todo, poné el mismo que `CLAUDE_MODEL`.
    - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
@@ -226,6 +227,16 @@ Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé p
 Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Resumen → Calendario.
 
 Para cruzar los invitados con tus contactos, cargá el email en la ficha. Los eventos recurrentes solo cuentan en su primera ocurrencia.
+
+## Cifrado en la base
+
+Con la variable `DATA_KEY` definida, Red guarda cifrados (AES-256-GCM) los datos personales de tu red y de la de cada invitado:
+
+- **Qué se cifra:** teléfonos, mails y redes de cada contacto, sus notas, el resumen de cada encuentro, lo que cae en la bandeja (chats y mails compartidos), las respuestas de Claude guardadas y los backups internos.
+- **Qué queda en claro:** nombre, empresa, rubro, ciudad, fechas y quién conoce a quién. De ahí salen la búsqueda, el mapa y los cruces; el mail con el que entra cada invitado tampoco se cifra.
+- **De qué protege:** de que alguien se lleve la base o un backup de Postgres: sin la clave no lee nada de lo cifrado. No protege de quien tenga acceso al servidor en marcha (que tiene la clave), y no cambia lo que ve la app, Claude ni tus invitados.
+- **Prenderlo:** definí `DATA_KEY` y reiniciá. Lo que ya estaba cargado se cifra solo al arrancar (el log dice cuántos registros). En Resumen → Administración → Privacidad y uso figura si está cifrado.
+- **La clave no se puede perder ni cambiar:** si falta o es otra, Red no arranca (para no mostrar ni guardar basura), y sin ella lo cifrado no se recupera. Guardala en un gestor de contraseñas. Los backups que bajás desde la app (Resumen → Backups) van en claro, como siempre: son tu copia legible.
 
 ## Local
 ```
