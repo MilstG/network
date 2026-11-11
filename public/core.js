@@ -394,10 +394,11 @@
     return out;
   }
   const cadenceOf = (c, custom) => cadenceDays(c && c.cadence) || cadenceDefaults(custom)[Math.min(5, Math.max(1, Math.round(+(c && c.closeness) || 2)))];
-  function cadenceLabel(days) {
+  // tr: traductor a otro idioma (el servidor lo pasa para escribirle a cada uno en el suyo)
+  function cadenceLabel(days, tr = __) {
     const n = cadenceDays(days); if (!n) return '';
-    const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return p[1].toLowerCase();
-    return n % 30 === 0 ? __('cada {0} meses', n / 30) : n % 7 === 0 ? __('cada {0} semanas', n / 7) : __('cada {0} días', n);
+    const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return tr(p[1]).toLowerCase();
+    return n % 30 === 0 ? tr('cada {0} meses', n / 30) : n % 7 === 0 ? tr('cada {0} semanas', n / 7) : tr('cada {0} días', n);
   }
   // Cada cuánto se hablan de verdad: la mediana de los días entre encuentros (hacen falta 3 o más), llevada al ritmo más parecido.
   function suggestCadence(dates) {

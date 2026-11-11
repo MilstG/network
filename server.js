@@ -1014,7 +1014,7 @@ async function snapshot(reason) {
 async function mailBackup(data) {
   if (!isAdmin() || !process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false; // el mail de backups es del dueño: la red de un invitado no se le manda
   const t = nodemailer.createTransport(process.env.SMTP_URL);
-  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Ajustes → Tus datos → Restaurar desde archivo.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
+  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: i18n.to(await langNow())('Backup automático de Red: {0}.\nPara restaurarlo: Ajustes → Tus datos → Restaurar desde archivo.', Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')), attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
   return true;
 }
 app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
@@ -1113,7 +1113,7 @@ async function keepTrashedRefs(kind, id, data) {
   if (kind === 'idea' && Array.isArray(out.needs)) { const was = new Map((old.needs || []).filter((n) => g(n.contactId)).map((n) => [n.label, n.contactId])); out.needs = out.needs.map((n) => (!n.contactId && was.has(n.label) ? { ...n, contactId: was.get(n.label) } : n)); }
   return out;
 }
-const taskTitle = (t, byId) => { const c = t.contactId && byId[t.contactId]; return t.type === 'escribir' && c ? `Escribirle a ${c.name.split(' ')[0]}${t.reason ? ': ' + t.reason : ''}` : t.title; };
+const taskTitle = (t, byId, __ = i18n.to('es')) => { const c = t.contactId && byId[t.contactId]; return t.type === 'escribir' && c ? __('Escribirle a {0}{1}', c.name.split(' ')[0], t.reason ? ': ' + t.reason : '') : t.title; };
 // Una intro respondida por link: si la app manda una copia sin esa respuesta, se conserva la del link
 async function keepOptinAnswers(id, data) {
   const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='intro'`, [id]); const o = rows[0]?.data?.optin; if (!o) return;
@@ -1774,6 +1774,7 @@ app.post('/api/ai/ask', async (req, res, next) => {
 async function toolEnv(extra = {}) {
   let cache = null; const touched = (kind) => { cache = null; if (kind === 'contact') scheduleTagging(); };
   return {
+    __: i18n.to(als.getStore()?.lang || 'es'), // el renglón de cada acción, en el idioma de quien la confirma
     today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
     pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // Red PRO: la red de agentes
     data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
@@ -2105,15 +2106,16 @@ async function buildDigest(auto = false) {
   const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
+  const __ = i18n.to(await langNow());
   const items = [
-    ...intros.map((x) => ({ kind: 'intro', a: x.a, b: x.b, type: x.type, text: `Presentá a ${names[x.a]} con ${names[x.b]}: ${x.reason}` })),
-    ...open.slice(0, 3).map((r) => ({ kind: 'request', id: r.id, text: `${r.fromId ? names[r.fromId] : 'Vos'} necesita ${r.need}` })),
-    ...cooling.map((c) => ({ kind: 'cooling', id: c.id, text: `${c.name}: ${daysSince(last[c.id])} días sin hablar` })),
-    ...pendingOutcome.slice(0, 3).map((i) => ({ kind: 'outcome', id: i.id, text: `¿Qué pasó con la intro de ${names[i.a]} y ${names[i.b]}?` })),
+    ...intros.map((x) => ({ kind: 'intro', a: x.a, b: x.b, type: x.type, text: __('Presentá a {0} con {1}: {2}', names[x.a], names[x.b], x.reason) })),
+    ...open.slice(0, 3).map((r) => ({ kind: 'request', id: r.id, text: r.fromId ? __('{0} necesita {1}', names[r.fromId], r.need) : __('Vos necesitás {0}', r.need) })),
+    ...cooling.map((c) => ({ kind: 'cooling', id: c.id, text: __('{0}: {1} días sin hablar', c.name, daysSince(last[c.id])) })),
+    ...pendingOutcome.slice(0, 3).map((i) => ({ kind: 'outcome', id: i.id, text: __('¿Qué pasó con la intro de {0} y {1}?', names[i.a], names[i.b]) })),
   ];
-  core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? `Hoy cumple ${x.c.name}` : `${x.c.name} cumple en ${x.inDays} día${x.inDays > 1 ? 's' : ''}` }));
-  if (inbox) items.push({ kind: 'inbox', text: `${inbox} encuentro${inbox > 1 ? 's' : ''} o chat${inbox > 1 ? 's' : ''} para registrar` });
-  let text = `Semana: ${stats.encuentros} encuentros, ${stats.intros} intros, ${stats.nuevos} contactos nuevos.`;
+  core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? __('Hoy cumple {0}', x.c.name) : __('{0} cumple en {1} día{2}', x.c.name, x.inDays, x.inDays > 1 ? 's' : '') }));
+  if (inbox) items.push({ kind: 'inbox', text: __('{0} encuentro{1} o chat{2} para registrar', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '') });
+  let text = __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
   const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
   const shareable = items.filter((i) => !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
     && !(i.kind === 'request' && priv.has(d.request.find((r) => r.id === i.id)?.fromId))
@@ -2241,7 +2243,7 @@ async function timedReminders() {
   const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c]));
   for (const r of due) {
     const t = r.data; const c = t.contactId && nm[t.contactId];
-    await pushAll({ title: taskTitle(t, nm).slice(0, 80), body: t.reason ? t.reason.slice(0, 160) : c ? tx('Con {0}', c.name) : tx('Pendiente de hoy'), url: c ? `/#/contacto/${c.id}` : '/#/hoy', tag: 'task-' + r.id }).catch(() => {});
+    await pushAll({ title: t.type === 'escribir' && c ? tx('Escribirle a {0}{1}', c.name.split(' ')[0], t.reason ? ': ' + t.reason : '') : taskTitle(t, nm).slice(0, 80), body: t.reason ? t.reason.slice(0, 160) : c ? tx('Con {0}', c.name) : tx('Pendiente de hoy'), url: c ? `/#/contacto/${c.id}` : '/#/hoy', tag: 'task-' + r.id }).catch(() => {});
     await pool.query(`UPDATE items SET data = data || jsonb_build_object('pushed', $2::text), updated_at = now() WHERE id=$1`, [r.id, now.date]);
   }
   return due.length;
@@ -2251,15 +2253,16 @@ async function timedReminders() {
 const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); };
 async function todayItems(date) {
   const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const byId = Object.fromEntries(d.contact.map((c) => [c.id, c])); const out = [];
-  d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? 'Vencido: ' : ''}${t.time && t.due === date ? t.time + ' ' : ''}${taskTitle(t, byId)}${t.contactId && nm[t.contactId] && t.type !== 'escribir' ? ' (' + nm[t.contactId] + ')' : ''}`));
+  const __ = i18n.to(await langNow()); // el aviso va en el idioma de quien lo recibe
+  d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? __('Vencido:') + ' ' : ''}${t.time && t.due === date ? t.time + ' ' : ''}${taskTitle(t, byId, __)}${t.contactId && nm[t.contactId] && t.type !== 'escribir' ? ' (' + nm[t.contactId] + ')' : ''}`));
   const until = (x) => Math.round((Date.parse(x + 'T12:00:00Z') - Date.parse(date + 'T12:00:00Z')) / 864e5);
-  d.trip.filter((t) => t.from && until(t.from) >= 1 && until(t.from) <= 3).forEach((t) => out.push(`Viaje a ${t.city || t.country} en ${until(t.from)} día${until(t.from) > 1 ? 's' : ''}`));
-  d.gathering.filter((e) => e.date && until(e.date) >= 0 && until(e.date) <= 1).forEach((e) => out.push(`${until(e.date) ? 'Mañana' : 'Hoy'}: ${e.title}`));
+  d.trip.filter((t) => t.from && until(t.from) >= 1 && until(t.from) <= 3).forEach((t) => out.push(__('Viaje a {0} en {1} día{2}', t.city || t.country, until(t.from), until(t.from) > 1 ? 's' : '')));
+  d.gathering.filter((e) => e.date && until(e.date) >= 0 && until(e.date) <= 1).forEach((e) => out.push(`${until(e.date) ? __('Mañana') : __('Hoy')}: ${e.title}`));
   const stale = d.request.filter((r) => r.status !== 'resuelto' && r.date && daysSince(r.date) >= 14 && (!r.checkedAt || daysSince(r.checkedAt) >= 14)).length;
-  if (stale) out.push(`${stale} pedido${stale > 1 ? 's' : ''} sin novedad`);
-  core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(`Cumple ${x.c.name}`));
+  if (stale) out.push(__('{0} pedido{1} sin novedad', stale, stale > 1 ? 's' : ''));
+  core.upcomingBirthdays(d.contact, date, 0).forEach((x) => out.push(__('Cumple {0}', x.c.name)));
   const late = (i, s) => i[s + 'Asked'] && i[s + 'Ok'] == null && daysSince(i[s + 'AskedAt'] || i.askedAt || i.date) >= 3;
-  d.intro.filter((i) => i.status === 'consultando' && (late(i, 'a') || late(i, 'b'))).forEach((i) => out.push(`Intro ${nm[i.a] || '¿?'} × ${nm[i.b] || '¿?'}: falta respuesta`));
+  d.intro.filter((i) => i.status === 'consultando' && (late(i, 'a') || late(i, 'b'))).forEach((i) => out.push(__('Intro {0} × {1}: falta respuesta', nm[i.a] || '¿?', nm[i.b] || '¿?')));
   if (d.inbox.length) out.push(`${d.inbox.length} para registrar`);
   const rev = (await getSetting('reviewAt')) || '';
   const fresh = (c) => !c.reviewedAt || daysSince(c.reviewedAt) >= 30; // mismo criterio que reviewList() en la app
@@ -2375,6 +2378,14 @@ app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POS
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------
+// El manifest (nombre de la app instalada, accesos directos) sale en el idioma de quien la instala
+const MANIFEST = require('./public/manifest.json');
+app.get('/manifest.json', (req, res) => {
+  const __ = req.__; const m = req.lang === 'es' ? MANIFEST : { ...MANIFEST, lang: 'en', name: __(MANIFEST.name), description: __(MANIFEST.description),
+    shortcuts: MANIFEST.shortcuts.map((x) => ({ ...x, name: __(x.name), ...(x.short_name ? { short_name: __(x.short_name) } : {}) })),
+    screenshots: MANIFEST.screenshots.map((x) => ({ ...x, label: __(x.label) })) };
+  res.set('Vary', 'Cookie, Accept-Language').type('application/manifest+json').send(JSON.stringify(m));
+});
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });

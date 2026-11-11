@@ -42,6 +42,7 @@
       const d = dicts[m.lang], doc = root.document; if (!d || !doc) return;
       const one = (s) => { const k = String(s).replace(/\s+/g, ' ').trim(); return k && d[k] ? String(s).replace(/^(\s*)[\s\S]*?(\s*)$/, (x, a, b) => a + d[k] + b) : null; };
       if (one(doc.title)) doc.title = one(doc.title);
+      const meta = doc.querySelector('meta[name=description]'); if (meta && one(meta.content)) meta.content = one(meta.content);
       const w = doc.createTreeWalker(doc.body, 4); const nodes = []; while (w.nextNode()) nodes.push(w.currentNode);
       nodes.forEach((n) => { if (n.parentNode && /^(SCRIPT|STYLE)$/.test(n.parentNode.nodeName)) return; const t = one(n.nodeValue); if (t) n.nodeValue = t; });
       doc.querySelectorAll('[placeholder],[aria-label],[title]').forEach((el) => ['placeholder', 'aria-label', 'title'].forEach((at) => { const t = el.hasAttribute(at) && one(el.getAttribute(at)); if (t) el.setAttribute(at, t); }));

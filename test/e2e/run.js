@@ -843,6 +843,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(await en.evaluate(() => document.documentElement.lang) === 'es' && /idioma/i.test(await text(en)) && !/language/i.test(await text(en)) && await en.evaluate(() => localStorage.getItem('red.lang')) === 'es', 'elegir Español a mano le gana al idioma del sistema');
       await en.goto(U + '#/ajustes/cuenta'); await en.waitForTimeout(700); await en.click('[data-act=lang][data-v=""]'); await en.waitForTimeout(1500);
       ok(await en.evaluate(() => document.documentElement.lang) === 'en' && await en.evaluate(() => localStorage.getItem('red.lang')) === null, 'Automático vuelve a seguir al sistema');
+      const man = (q) => q.evaluate(() => fetch('/manifest.json').then((r) => r.json()));
+      const mEn = await man(en), mEs = await man(es);
+      ok(mEn.lang === 'en' && /your network/.test(mEn.name) && mEn.shortcuts[0].name === 'Log a meeting' && mEn.icons.length === mEs.icons.length && /tu red/.test(mEs.name) && mEs.shortcuts[0].name === 'Registrar encuentro', 'el manifest (nombre de la app instalada y accesos directos) sale en el idioma de cada uno');
+      ok(await en.evaluate(() => document.querySelector('meta[name=description]').content.includes('Your network')), 'la descripción de la página también');
       const pub = await open('en-GB'); await pub.goto(U + 'no-ofrecer'); await pub.waitForTimeout(600);
       ok(/Stop suggesting me/.test(await text(pub)) && !/propongan/.test(await text(pub)), 'las páginas públicas también salen en inglés'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
