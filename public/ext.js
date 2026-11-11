@@ -1,5 +1,5 @@
 /* Red — invitados, red extendida y administración. Usa lo que define app.js (S, K, api, esc, openSheet…). */
-const { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB } = window.RedApp;
+const { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal } = window.RedApp;
 const MEMBER_COLORS = ['var(--amber)', 'var(--teal)', 'var(--violet)', 'var(--pink)', 'var(--green)', 'var(--frost)', 'var(--red)', 'var(--t-ok)'];
 const members = () => S.data.members || [];
 const isOwner = () => !S.me || S.me.admin !== false; // quien administra esta Red (el resto son invitados)
@@ -94,7 +94,7 @@ function vExtSearch() {
   const chip = S.extChip || 'todos'; const ms = members();
   setTimeout(() => { const q = document.getElementById('xq'); if (!q) return; q.addEventListener('input', () => { S.extQ = q.value; drawExt(); }); drawExt(); if (matchMedia('(pointer:fine)').matches) q.focus(); });
   return shell(header('Red extendida') + extTabs('buscar') + `
-  <input id="xq" type="search" placeholder="abogada societaria, vinos en Mendoza, una empresa…" value="${esc(S.extQ || '')}" aria-label="Buscar en las redes de tus invitados">
+  <input id="xq" type="search" placeholder="Ej: abogada societaria, vinos en Mendoza, una empresa…" value="${esc(S.extQ || '')}" aria-label="Buscar en las redes de tus invitados">
   <div class="chips" style="margin-top:8px">${EXT_CHIPS.map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-act="xchip" data-v="${k}" aria-pressed="${chip === k}">${l}</button>`).join('')}</div>
   ${ms.length > 1 ? `<div class="chips"><button class="chip ${!S.extMem ? 'on' : ''}" data-act="xmem" data-v="" aria-pressed="${!S.extMem}">Todas las redes</button>${ms.map((m) => `<button class="chip ${S.extMem === m.member ? 'on' : ''}" data-act="xmem" data-v="${m.member}" aria-pressed="${S.extMem === m.member}"><span aria-hidden="true" style="color:${memberColor(m)}">●</span>${esc(firstName(m.from))}</button>`).join('')}</div>` : ''}
   <div class="count" id="xcount"></div><div id="xres"></div>${extNote()}`, 'form');
@@ -190,7 +190,44 @@ function extResumen() {
   return `<div class="section">Tu cuenta</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `<b>${esc(a.host)} ve tu red.</b> De ${plural(a.shared, 'contacto', 'contactos')}: ${SHARED_FIELDS.replace('la conoce', 'lo conocés')}. No ve teléfonos, mails, notas ni el detalle de tus encuentros${a.privates ? `, ni tus ${plural(a.privates, 'contacto privado', 'contactos privados')}` : ', ni los contactos que marques como privados'}.<br>${a.shareOthers ? `<b>Los otros invitados de ${esc(firstName(a.host))} también ven eso mismo</b>, y vos ves lo de ellos.` : `Los otros invitados no ven tu red, y vos no ves la de ${esc(firstName(a.host))} ni la de ellos.`}<br>Tus datos se guardan en el servidor de ${esc(firstName(a.host))}. Los bajás cuando quieras en Backups, más abajo.` : 'Quien te invitó ve tu red (sin teléfonos, mails, notas ni privados).'}</div>
     ${a ? `<div class="small" style="line-height:1.5;border-top:1px solid var(--line);padding-top:10px">${a.vig ? `<b>También ve si estás en contacto</b> con cada uno, en rangos (hace poco, hace meses, hace más de un año), para pedirte intros por el camino más cálido. Nunca fechas ni lo que hablaron. Los otros invitados no lo ven.` : `<b>No ve si estás en contacto con tu gente.</b> Si se lo mostrás, ve en rangos (hace poco, hace meses, hace más de un año) cuándo hablaste con cada uno, y te pide intros por el camino más cálido. Nunca fechas ni lo que hablaron.`}</div>
     <button class="btn sm${a.vig ? '' : ' primary'}" data-act="xvig" data-v="${a.vig ? 'off' : 'on'}">${a.vig ? 'Dejar de mostrarle si estoy en contacto' : `Mostrarle a ${esc(firstName(a.host))} si estoy en contacto`}</button>` : ''}
+    ${hostRow(a)}
     <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="xpass">Cambiar contraseña</button><button class="btn sm danger" data-act="xacctdel">Borrar mi cuenta y mi red</button></div></div>`;
+}
+
+// Quien te invitó, en tu red: la ficha que se creó sola al aceptar, o una que ya tenías (lo mismo que hace quien
+// administra con la tuya, al revés)
+const hostFicha = () => S.data.contacts.find((c) => c.host && !c.deletedAt);
+const nameWords = (s) => norm(s).split(/[^a-z0-9ñ]+/).filter(Boolean);
+const sameName = (x, y) => { const A = nameWords(x), B = nameWords(y); return !!A.length && !!B.length && A[0] === B[0] && (A.length === 1 || B.length === 1 || A[A.length - 1] === B[B.length - 1]); };
+function hostRow(a) {
+  const h = hostFicha(); const who = a ? firstName(a.host) : 'Quien te invitó';
+  const dup = h && S.data.contacts.some((c) => c.id !== h.id && !c.deletedAt && sameName(c.name, h.name));
+  return `<div class="row small" style="border-top:1px solid var(--line);padding-top:10px;gap:8px;align-items:flex-start"><span class="grow" style="line-height:1.45"><b>${esc(who)} en tu red:</b> ${h ? esc(h.name) : 'sin ficha'}
+    <div class="tiny ${dup ? '' : 'muted'}" ${dup ? 'style="color:var(--amber)"' : ''}>${dup ? 'Parece que ya tenías otra ficha suya: atalas y queda una sola.' : 'Si ya lo tenías cargado, atalo a esa ficha y queda una sola.'}</div></span>
+    <button class="btn sm" data-act="xhost" aria-label="Elegir la ficha de quien te invitó">Cambiar</button></div>`;
+}
+function sheetHost() {
+  const h = hostFicha(); const name = S.acct ? S.acct.host : h ? h.name : '';
+  const sug = S.data.contacts.filter((c) => !c.host && !c.deletedAt && sameName(c.name, name)).map((c) => c.id);
+  openSheet(`<h2>${esc(firstName(name) || 'Quien te invitó')} en tu red</h2><div class="small muted" style="margin:-4px 0 10px;line-height:1.45">Al aceptar la invitación se creó una ficha para quien te invitó. Si ya tenías la suya, elegila y queda una sola.</div>
+  <label for="xh-c-q">Es esta persona de tu red</label>${cpick('xh-c', { value: h ? h.id : null, suggest: sug, label: 'La ficha de quien te invitó' })}
+  ${h ? `<label class="check" style="margin:6px 0 0;padding:0"><input type="checkbox" id="xh-merge" checked><span class="small">Unir con la ficha que tiene hoy (${esc(h.name)}): pasan sus encuentros, vínculos e intros</span></label>` : ''}
+  <div class="tiny muted" style="margin-top:4px;line-height:1.45">Sin unir, la ficha de hoy queda como un contacto más. La ficha de quien te invitó no cuenta como tu red: no la ve en tu red extendida.</div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" data-act="xhostgo">Guardar</button></div>`);
+}
+
+// Gente que quien te invitó marcó que conocés: solo los nombres, para que sumes sus fichas a tu red con un toque
+function seedBanner() {
+  if (isOwner() || S.offline) return '';
+  if (S.seeds === undefined && !S.seedsBusy) { S.seedsBusy = true; api('GET', '/api/account/seeds').then((r) => { S.seeds = r; }).catch(() => { S.seeds = null; }).finally(() => { S.seedsBusy = false; if (S.seeds && S.seeds.list.length && route()[0] === 'hoy') render(); }); }
+  const r = S.seeds; if (!r || !r.list.length) return '';
+  return `<button class="banner" data-act="xseeds"><b>${esc(firstName(r.from))}</b> marcó que conocés a ${plural(r.list.length, 'persona', 'personas')} de su red. ¿Las sumás a la tuya? →</button>`;
+}
+function sheetSeeds() {
+  const r = S.seeds; if (!r || !r.list.length) return;
+  openSheet(`<h2>¿Conocés a esta gente?</h2><div class="small muted" style="margin:-4px 0 10px;line-height:1.45">En la red de ${esc(firstName(r.from))} figura que los conocés. Tildá a quienes conozcas y se crea su ficha en tu red, solo con el nombre (${esc(firstName(r.from))} no comparte teléfonos, mails ni notas). Las fichas son tuyas: completalas como quieras.</div>
+  <div class="col" style="gap:0;max-height:46vh;overflow:auto">${r.list.map((x) => `<label class="check" style="margin:0;padding:8px 0;border-bottom:1px solid var(--line)"><input type="checkbox" name="xseed" value="${esc(x.k)}" checked><span>${esc(x.n)}</span></label>`).join('')}</div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="xseedsgo" data-v="none">No conozco a ninguno</button><button type="button" class="btn primary grow" data-act="xseedsgo">Agregar</button></div>`);
 }
 
 // Al entrar, a quien todavía no eligió (entró antes de esta opción): una sola pregunta. Cerrarla sin elegir la vuelve a hacer otro día.
@@ -204,20 +241,43 @@ function askVig(me) {
 }
 
 // ---------- invitar ----------
+const myName = () => (S.data.settings && S.data.settings.myName) || '';
+// Cómo te ven tus invitados: la ficha tuya que se crea en su red al aceptar. El nombre siempre (es lo que hace que entiendan
+// que sos vos); lo demás solo si lo completás.
+function hostCardForm(A) {
+  const h = A.settings.hostCard || {}; const f = (id, label, v, ph, extra = '') => `<div><label for="hc-${id}">${label}</label><input id="hc-${id}" value="${esc(v || '')}" placeholder="${ph}" autocomplete="off" ${extra}></div>`;
+  return `<div class="section">Cómo te ven tus invitados</div><div class="card col">
+    <div class="tiny muted" style="line-height:1.45">Al aceptar, en su red se crea una ficha tuya, marcada como quien lo invitó. Siempre lleva tu nombre, para que entienda que sos vos. Lo demás es opcional: lo que dejes vacío no se comparte.</div>
+    ${f('name', 'Tu nombre', A.settings.myName, 'Ej: Gustavo Milstein', 'autocomplete="name"')}
+    <div class="grid2">${f('email', 'Mail', h.email, 'Ej: vos@mail.com', 'inputmode="email"')}${f('phone', 'Teléfono', h.phone, 'Ej: +54 9 11 …', 'inputmode="tel"')}</div>
+    <div class="grid2">${f('rubro', 'Rubro', h.rubro, 'Ej: Inversiones')}${f('role', 'Rol', h.role, 'Ej: socio')}</div>
+    <div class="grid2">${f('company', 'Empresa', h.company, 'Ej: Mi empresa')}${f('city', 'Ciudad', h.city, 'Ej: Buenos Aires')}</div>
+    <div class="tiny muted" style="line-height:1.45">Si lo cambiás, se completa en las fichas que ya tienen, sin pisar lo que cada uno haya cambiado. Lo que ya compartiste no se borra de sus redes.</div>
+    <button class="btn sm primary" data-act="xhostcard">Guardar</button></div>`;
+}
+// Fichas que ya son de alguien que usa Red (salvo la de uid): no se pueden elegir para otra persona
+const memberFichas = (uid = null) => S.data.contacts.filter((x) => x.memberId && +x.memberId !== uid).map((x) => x.id);
 function sheetInvite(c) {
   const who = c ? esc(firstName(c.name)) : 'alguien';
   openSheet(`<h2>Invitar a ${who} a usar Red</h2><div class="small muted" style="margin:-4px 0 10px">Cuando acepte la invitación:</div>
   <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.</li>
-  <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto.</li>
+  <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto${myName() ? `: <b style="color:var(--tx)">${esc(myName())}</b>, con lo que elegiste compartir en Administración` : ''}.</li>
+  <li><b style="color:var(--tx)">Le sugerimos sumar a quienes marcaste que conoce</b> (solo los que marcaste vos, no los que salen solos de un encuentro o un grupo): solo los nombres, sin teléfonos, mails ni notas. Nunca tus privados.</li>
   <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Y, salvo que lo apague, si está en contacto con cada uno (en rangos, nunca fechas). Se le avisa antes de crear la cuenta.</li></ol>
-  ${c ? '' : '<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">'}
+  ${myName() ? '' : '<label for="xi-me">Tu nombre</label><input id="xi-me" placeholder="Ej: Gustavo Milstein" autocomplete="name"><div class="tiny muted" style="margin-top:4px;line-height:1.45">Así te ve en su red: la ficha que se crea para vos lleva tu nombre.</div>'}
+  ${c ? '' : `<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">
+  <label for="xi-c-q">¿Ya está en tu red?</label>${cpick('xi-c', { none: 'Es alguien nuevo', exclude: memberFichas(), label: '¿Ya está en tu red?' })}
+  <div class="tiny muted" style="margin-top:4px;line-height:1.45">Si ya lo tenés, elegí su ficha: al aceptar queda atado a ella, con todo lo que ya anotaste, en vez de crear otra.</div>`}
   <div id="xi-out"></div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" id="xi-go" data-act="xinvitego" data-id="${c ? c.id : ''}">Crear link de invitación</button></div>`);
 }
 async function inviteCreate(el) {
-  const c = el.dataset.id ? C(+el.dataset.id) : null; const name = c ? c.name : (document.getElementById('xi-name')?.value || '').trim();
+  const fromFicha = !!el.dataset.id; const c = fromFicha ? C(+el.dataset.id) : C(cpVal('xi-c')[0]) || null;
+  const name = fromFicha ? c.name : (document.getElementById('xi-name')?.value || '').trim() || (c ? c.name : '');
   if (!name) { document.getElementById('xi-name')?.focus(); return toast('Poné el nombre'); }
-  const r = await api('POST', '/api/admin/invites', { contactId: c ? c.id : null, name });
+  const me = (document.getElementById('xi-me')?.value || '').trim(); if (!myName() && !me) { document.getElementById('xi-me')?.focus(); return toast('Poné tu nombre: así te ve en su red'); }
+  const r = await api('POST', '/api/admin/invites', { contactId: c ? c.id : null, name, ...(me ? { myName: me } : {}) });
+  if (me) S.data.settings = { ...(S.data.settings || {}), myName: me };
   const url = location.origin + r.path;
   const msg = `Hola ${firstName(name)}! Te invito a usar Red, la app donde llevo mi red de contactos. Con este link creás tu cuenta: ${url}`;
   const wa = c ? K.digits(K.phonesOf(c)[0] || '') : '';
@@ -225,7 +285,7 @@ async function inviteCreate(el) {
   out.innerHTML = `<div class="card row" style="margin-top:4px"><span class="grow small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</span><button type="button" class="btn sm" data-act="copy" data-v="${esc(url)}">Copiar</button></div>
     <a class="btn primary full" style="text-decoration:none" href="https://wa.me/${wa}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Mandar por WhatsApp</a>
     <div class="tiny muted" style="margin-top:8px;line-height:1.45">Sirve para una sola persona y vence en 7 días. Este link no se vuelve a mostrar: si lo perdés, creá otro. Lo anulás en Administración.</div>`;
-  document.getElementById('xi-go')?.remove(); document.getElementById('xi-name')?.setAttribute('disabled', '');
+  document.getElementById('xi-go')?.remove(); document.getElementById('xi-name')?.setAttribute('disabled', ''); document.querySelector('.cpick[data-cp="xi-c"]')?.classList.add('hidden');
   S.adm = null;
 }
 
@@ -257,14 +317,15 @@ function vAdmin() {
     b += `<div class="section">Usan Red · ${A.users.length}</div>`;
     b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ' <span class="tag" style="background:var(--tr-bg);color:var(--tr)">En pausa</span>' : ''}
-        <div class="tiny muted">${esc(u.email)}</div>
+        <div class="tiny muted">${esc(u.email)} · ${C(u.contactId) ? `su ficha: ${esc(C(u.contactId).name)}` : 'sin ficha en tu red'}</div>
         <div class="tiny muted">${plural(u.contacts, 'contacto', 'contactos')}${u.privates ? `, ${plural(u.privates, 'privado', 'privados')}` : ''} · ${u.lastSeen ? 'entró ' + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? 'hoy' : 'hace ' + plural(daysSince(String(u.lastSeen).slice(0, 10)), 'día', 'días')) : 'todavía no entró'}</div>
         <div class="tiny muted">${u.vig ? 'Te muestra si está en contacto con su gente' : u.vigAsked ? 'No te muestra si está en contacto con su gente' : 'Todavía no eligió si te muestra si está en contacto'}</div>
         <div class="tiny muted">Aceptó el aviso el ${fmtDate(String(u.acceptedAt || '').slice(0, 10))} · IA este mes: ${u.usage.counted} de ${cap} · ${money(u.usage)}</div></div>
         <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="Opciones de ${esc(u.name)}">Opciones</button></div>`; }).join('')
       : '<div class="card small muted" style="line-height:1.45">Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.</div>';
-    if (A.invites.length) b += `<div class="section">Invitaciones sin usar · ${A.invites.length}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || 'Sin nombre')}</b><div class="tiny muted">Creada el ${fmtDate(String(i.createdAt).slice(0, 10))} · vence el ${fmtDate(String(i.expiresAt).slice(0, 10))}</div></div><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">Anular</button></div>`).join('');
-    b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">Invitar a alguien</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">También podés invitar desde la ficha de un contacto: así queda atado a esa ficha.</div>`;
+    if (A.invites.length) b += `<div class="section">Invitaciones sin usar · ${A.invites.length}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || 'Sin nombre')}</b><div class="tiny muted">Creada el ${fmtDate(String(i.createdAt).slice(0, 10))} · vence el ${fmtDate(String(i.expiresAt).slice(0, 10))}</div><div class="tiny muted">${C(i.contactId) ? `Al aceptar queda atada a ${esc(C(i.contactId).name)}` : 'Al aceptar se crea una ficha nueva'}</div></div><button class="btn sm" data-act="xinvficha" data-id="${i.id}" aria-label="Elegir la ficha de ${esc(i.name || 'esta invitación')}">Ficha</button><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">Anular</button></div>`).join('');
+    b += hostCardForm(A);
+    b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">Invitar a alguien</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">También podés invitar desde la ficha de un contacto: así queda atado a esa ficha. Si alguien ya usa Red y quedó con una ficha nueva, en Opciones lo atás a la que ya tenías.</div>`;
   } else {
     const us = A.usage;
     b += `<div class="section">Qué ves vos</div><div class="card col"><div class="row"><span class="grow b small">La red de cada invitado</span><span class="tag" style="background:var(--ta-bg);color:var(--ta)">Siempre</span></div><div class="tiny muted" style="line-height:1.45">De cada contacto suyo: ${SHARED_FIELDS.replace('la conoce', 'lo conoce')}. Sin teléfonos, mails, notas, el detalle de sus encuentros ni privados. Lo aceptan al crear la cuenta (aviso versión ${A.noticeVersion}).</div>
@@ -288,13 +349,25 @@ function vAdmin() {
   return shell(b, 'form');
 }
 function sheetUser(u) {
-  const A = S.adm;
+  const A = S.adm; const cur = C(u.contactId);
   openSheet(`<h2>${esc(u.name)}</h2><div class="small muted" style="margin:-4px 0 12px">${esc(u.email)}</div>
   <label for="xu-cap">Tope de IA por mes (vacío: el general, ${A.settings.aiCap})</label><div class="row" style="gap:8px"><input id="xu-cap" inputmode="numeric" value="${u.aiCap ?? ''}" placeholder="${A.settings.aiCap}"><button type="button" class="btn sm" data-act="xucap" data-id="${u.id}">Guardar</button></div>
+  <div class="section" style="margin-top:14px">Su ficha en tu red</div>
+  <label for="xu-c-q">Es esta persona de tu red</label>${cpick('xu-c', { value: u.contactId, exclude: memberFichas(u.id), label: 'Su ficha en tu red' })}
+  ${cur ? `<label class="check" style="margin:6px 0 0;padding:0"><input type="checkbox" id="xu-merge" checked><span class="small">Unir con la ficha que tiene hoy (${esc(cur.name)}): pasan sus encuentros, vínculos e intros</span></label>` : ''}
+  <div class="tiny muted" style="margin-top:4px;line-height:1.45">Sirve si al aceptar quedó con una ficha nueva y ya la tenías cargada. Sin unir, la ficha de hoy queda como un contacto más.</div>
+  <button type="button" class="btn full" style="margin-top:8px" data-act="xulink" data-id="${u.id}">Atar a esta ficha</button>
   <div class="col" style="margin-top:14px"><button type="button" class="btn full" data-act="xpause" data-id="${u.id}" data-v="${u.status === 'paused' ? 'active' : 'paused'}">${u.status === 'paused' ? 'Devolverle el acceso' : 'Pausar su acceso'}</button>
   <button type="button" class="btn full danger" data-act="xuserdel" data-id="${u.id}">Borrar su cuenta y su red</button></div>
   <div class="tiny muted" style="margin-top:10px;line-height:1.45">En pausa no puede entrar, pero su red sigue guardada y la seguís viendo. Borrar la cuenta elimina su red para siempre; en tu red sigue como contacto. Sus datos completos solo los puede bajar esa persona, desde su Resumen.</div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button></div>`);
+}
+
+function sheetInviteFicha(i) {
+  openSheet(`<h2>Invitación de ${esc(i.name || 'sin nombre')}</h2>
+  <label for="xv-c-q">Es esta persona de tu red</label>${cpick('xv-c', { value: i.contactId, none: 'Es alguien nuevo', exclude: memberFichas(), label: 'Su ficha en tu red' })}
+  <div class="tiny muted" style="margin-top:4px;line-height:1.45">Al aceptar queda atada a esa ficha (como Cercano), con todo lo que ya anotaste, en vez de crear una nueva. El link no cambia.</div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" data-act="xinvlink" data-id="${i.id}">Guardar</button></div>`);
 }
 
 // ---------- acciones ----------
@@ -315,6 +388,27 @@ document.addEventListener('click', async (e) => {
       case 'xinvite': return sheetInvite(d.id ? C(+d.id) : null);
       case 'xinvitego': el.disabled = true; try { await inviteCreate(el); } finally { el.disabled = false; } return;
       case 'xinvdel': if (!confirm('¿Anular esta invitación? El link deja de servir.')) return; await api('DELETE', '/api/admin/invites/' + d.id); return loadAdmin();
+      case 'xinvficha': { const i = S.adm?.invites.find((x) => x.id === +d.id); if (i) sheetInviteFicha(i); return; }
+      case 'xinvlink': { const cid = cpVal('xv-c')[0] || null; await api('PUT', '/api/admin/invites/' + d.id, { contactId: cid }); closeSheet(); toast(cid ? `Al aceptar queda atada a ${C(cid).name}` : 'Al aceptar se crea una ficha nueva'); return loadAdmin(); }
+      case 'xulink': { const u = S.adm?.users.find((x) => x.id === +d.id); const cid = cpVal('xu-c')[0]; if (!u) return; if (!cid) return toast('Elegí su ficha');
+        if (cid === u.contactId) return toast('Ya está atada a esa ficha');
+        const cur = C(u.contactId); const merge = document.getElementById('xu-merge') ? document.getElementById('xu-merge').checked : true;
+        if (cur && merge && !confirm(`¿Unir «${cur.name}» con «${C(cid).name}»? Queda una sola ficha, con todo lo de las dos. No se puede deshacer.`)) return;
+        await api('PUT', `/api/admin/users/${u.id}/contact`, { contactId: cid, merge }); closeSheet(); toast(`Listo: la ficha de ${firstName(u.name)} ahora es ${C(cid).name}`); await loadAdmin(); return reload(true).then(render); }
+      case 'xhost': return sheetHost();
+      case 'xseeds': return sheetSeeds();
+      case 'xseedsgo': { const boxes = [...document.querySelectorAll('input[name=xseed]')]; const none = d.v === 'none';
+        const add = none ? [] : boxes.filter((b) => b.checked).map((b) => b.value); const skip = boxes.map((b) => b.value).filter((k) => !add.includes(k));
+        const r = await api('POST', '/api/account/seeds', { add, skip }); S.seeds = undefined; closeSheet();
+        toast(r.created ? `Sumaste ${plural(r.created, 'persona', 'personas')} a tu red` : 'Listo, no se vuelven a sugerir'); return reload(true).then(render); }
+      case 'xhostcard': { const v = (k) => (document.getElementById('hc-' + k)?.value || '').trim(); const nm = v('name'); if (!nm) { document.getElementById('hc-name')?.focus(); return toast('Tu nombre es lo mínimo: así entienden que sos vos'); }
+        if (nm !== myName()) { await api('PUT', '/api/settings', { myName: nm }); S.data.settings = { ...(S.data.settings || {}), myName: nm }; }
+        const r = await api('PUT', '/api/admin/settings', { hostCard: { email: v('email'), phone: v('phone'), rubro: v('rubro'), role: v('role'), company: v('company'), city: v('city') } });
+        if (r && r.error) return toast(r.error); toast('Guardado: así te ven tus invitados'); return loadAdmin(); }
+      case 'xhostgo': { const cid = cpVal('xh-c')[0]; const h = hostFicha(); if (!cid) return toast('Elegí su ficha'); if (h && cid === h.id) return toast('Ya es esa ficha');
+        const merge = document.getElementById('xh-merge') ? document.getElementById('xh-merge').checked : true;
+        if (h && merge && !confirm(`¿Unir «${h.name}» con «${C(cid).name}»? Queda una sola ficha, con todo lo de las dos. No se puede deshacer.`)) return;
+        await api('PUT', '/api/account/host', { contactId: cid, merge }); closeSheet(); toast(`Listo: ${C(cid).name} es quien te invitó`); return reload(true).then(render); }
       case 'xuser': { const u = S.adm?.users.find((x) => x.id === +d.id); if (u) sheetUser(u); return; }
       case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); if (v !== '' && !/^\d+$/.test(v)) return toast('Poné un número, o dejalo vacío para usar el tope general'); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast('Tope guardado'); return loadAdmin(); }
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? 'Acceso en pausa' : 'Acceso devuelto'); await loadAdmin(); return reload().then(render);

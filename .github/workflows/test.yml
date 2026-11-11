@@ -46,9 +46,11 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
-      # Sin --with-deps: el runner ya trae las bibliotecas que usa Chromium; lo único que sumaba apt eran fuentes
+      # Sin --with-deps: la imagen del runner ya trae las bibliotecas que usa Chromium y lo único que sumaba apt eran
+      # fuentes. Así la prueba no depende de los mirrors de Ubuntu, que a veces no responden en los runners de GitHub.
       - name: Chromium (descarga)
         if: steps.chromium.outputs.cache-hit != 'true'
+        timeout-minutes: 8
         run: npx playwright install chromium
       - name: Prueba en el navegador
         run: npm run e2e
