@@ -36,7 +36,12 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Playwright (Chromium)
-        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+        # Las dependencias del sistema salen de los mirrors de Ubuntu. Si no responden (pasa a veces en los runners de
+        # GitHub), se instala solo el navegador: la imagen del runner ya trae casi todas las librerías que necesita.
+        timeout-minutes: 8
+        run: |
+          npm install --no-save playwright@1.63.0
+          timeout 240 npx playwright install --with-deps chromium || { echo "::warning::Sin dependencias del sistema (los mirrors de Ubuntu no responden): se instala solo Chromium"; npx playwright install chromium; }
       - name: Prueba en el navegador
         run: npm run e2e
         env:

@@ -600,11 +600,34 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('PUT', '/api/pro/settings', { mode: 'auto' });
       await post('/api/pro/quest', { need: 'una arquitecta de locales gastronómicos' }); mine = await proOf();
       ok(mine.quests[0].offers.length === 1 && mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'cercano' && !JSON.stringify(mine.quests).includes('Inés'), 'en modo "responde solo", el agente dice que hay camino sin revelar a nadie');
+      // vigencia en "responde solo": si con quien encaja no habla hace más de un año, pregunta antes y el camino es "conocido"
+      await msend('POST', '/api/contact', { name: 'Teo Tornero', closeness: 5, metAt: '2020-01-01', canHelp: 'piezas de tornería de precisión' });
+      const teo = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Teo Tornero');
+      await msend('POST', '/api/interaction', { date: '2024-03-01', contactIds: [teo.id], summary: 'asado' });
+      await post('/api/pro/quest', { need: 'alguien de tornería de precisión' }); mine = await proOf();
+      const tin = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.candidates.some((c) => c.name === 'Teo Tornero'));
+      ok(mine.quests[0].offers.length === 0 && mine.quests[0].waiting === true && !!tin && /más de un año/.test(tin.candidates.find((c) => c.name === 'Teo Tornero').note || ''), 'en "responde solo", si con quien encaja no habla hace más de un año, le pregunta antes y se lo dice');
+      await msend('POST', '/api/pro/answer', { q: tin.q, o: tin.o, ok: true }); mine = await proOf();
+      ok(mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'conocido' && !JSON.stringify(mine.quests).includes('Teo'), 'con su OK hay camino, pero figura como "conocido", no "cercano"');
+      await post(`/api/pro/quest/${mine.quests[0].id}/close`, {}); // cerrada, y fuera del cupo del mes para el resto de la prueba
+      { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`UPDATE items SET data = data || '{"at":"2000-01-01T00:00:00Z"}'::jsonb WHERE kind='quest' AND data->>'need'='alguien de tornería de precisión'`); await c.end(); }
       // memoria: a un pedido que no tuvo respuesta, insistir con otras palabras no le cambia la respuesta aunque ahora haya alguien
       await post('/api/pro/quest', { need: 'un veterinario de caballos de carrera' });
       await msend('POST', '/api/contact', { name: 'Vera Vet', closeness: 4, canHelp: 'veterinaria de caballos de carrera' });
       await post('/api/pro/quest', { need: 'veterinario para caballos de carrera' }); mine = await proOf();
       ok(mine.quests[0].offers.length === 0 && mine.quests[1].offers.length === 0 && mine.quests[2].offers.length === 1, 'insistir con el mismo pedido en otras palabras no cambia la respuesta');
+      // vigencia: la única cercana que encaja hace más de un año que no habla con su dueña → "conocido", y a la dueña se le avisa
+      { const olga = (await msend('POST', '/api/contact', { name: 'Olga Restauradora', closeness: 5, metAt: '2020-03-01', canHelp: 'restauración de muebles antiguos' })).body;
+        await msend('POST', '/api/interaction', { date: '2024-02-01', contactIds: [olga.id], summary: 'taller' });
+        await msend('PUT', '/api/pro/settings', { mode: 'ask' });
+        await post('/api/pro/quest', { need: 'alguien de restauración de muebles antiguos' });
+        const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /muebles/.test(x.need)); const oc = pre && pre.candidates.find((c) => c.name === 'Olga Restauradora');
+        ok(!!oc && /hace más de un año que no hablan/.test(oc.note) && !/\d/.test(oc.note), 'a la dueña de la red se le avisa que el vínculo está frío, sin fechas');
+        await msend('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); await msend('PUT', '/api/pro/settings', { mode: 'auto' }); mine = await proOf();
+        const qo = mine.quests.find((q) => /muebles/.test(q.need)); const oo = qo && qo.offers[0]; const raw = JSON.stringify(qo || {});
+        ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
+        // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
+        { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
@@ -670,6 +693,78 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/settings', { shareOthers: true });
     ok(((await mget('/api/all')).body.members || []).length === 0, 'con una sola invitada no hay otras redes para mostrarle');
     await api('PUT', '/api/admin/settings', { shareOthers: false });
+    console.log('Atar invitados a fichas que ya tenías');
+    { // alguien que ya usa Red y quedó con otra ficha: se ata a la que corresponde, sin unir o uniendo
+      const otra = await api('POST', '/api/contact', { name: 'Laura I. (trabajo)', closeness: 2, company: 'Estudio Norte' });
+      await api('POST', '/api/interaction', { date: '2026-10-01', contactIds: [otra.id], summary: 'almuerzo de trabajo con Laura' });
+      let r = await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: otra.id, merge: false }); d = await data();
+      ok(r.ok && d.contacts.find((c) => c.id === otra.id).memberId === lm.member && d.contacts.find((c) => c.id === otra.id).closeness === 4 && !d.contacts.find((c) => c.id === lau.id).memberId && (await api('GET', '/api/admin')).users[0].contactId === otra.id, 'se puede atar a alguien que usa Red a otra ficha, sin unir');
+      r = await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: lau.id }); d = await data();
+      ok(r.ok && r.merged === 1 && !d.contacts.find((c) => c.id === otra.id) && d.contacts.find((c) => c.id === lau.id).memberId === lm.member && d.contacts.find((c) => c.id === lau.id).company === 'Estudio Norte' && d.interactions.some((i) => /almuerzo de trabajo/.test(i.summary) && i.contactIds.includes(lau.id)) && d.members[0].contactId === lau.id, 'y uniendo, la ficha que tenía pasa a la elegida con sus encuentros');
+      // y al revés: del lado de la invitada, quien la invitó se ata a la ficha que ya tenía de esa persona
+      let md2 = (await mget('/api/all')).body; const hc = md2.contacts.find((c) => c.host);
+      const ya = (await msend('POST', '/api/contact', { name: hc.name, closeness: 3, company: 'Su empresa' })).body;
+      await msend('POST', '/api/interaction', { date: '2026-09-01', contactIds: [hc.id], summary: 'charla con quien me invitó' });
+      await mp.goto(U + '#/resumen'); await mp.reload(); await mp.waitForTimeout(1500);
+      ok(await mp.locator('[data-act=xhost]').count() === 1 && await mp.locator('text=Parece que ya tenías otra ficha suya').count() === 1, 'la invitada ve quién es en su red quien la invitó, y si parece tener otra ficha suya');
+      await mp.click('[data-act=xhost]'); await mp.waitForTimeout(300);
+      ok(await mp.locator(`.cpick[data-cp="xh-c"] .cp-chip:has-text("${hc.name}")`).count() === 1 && await mp.locator('#xh-merge').count() === 1, 'y puede elegir esa ficha');
+      await mp.click('[data-act=close]'); await mp.waitForTimeout(200);
+      ok((await api('PUT', '/api/account/host', { contactId: 1 })).error === 'Esto es para quien fue invitado', 'quien administra no tiene "quien te invitó"');
+      const hr = await msend('PUT', '/api/account/host', { contactId: ya.id }); md2 = (await mget('/api/all')).body; const nh = md2.contacts.find((c) => c.host);
+      ok(hr.status === 200 && hr.body.merged === 1 && nh && nh.id === ya.id && md2.contacts.filter((c) => c.host).length === 1 && !md2.contacts.find((c) => c.id === hc.id) && nh.closeness === 4 && md2.interactions.some((i) => /quien me invitó/.test(i.summary) && i.contactIds.includes(ya.id)), 'uniendo, queda una sola ficha de quien la invitó, con sus encuentros');
+      ok(!(await data()).members[0].people.some((x) => x.co === 'Su empresa'), 'y esa ficha sigue sin contar como su red');
+      // a quién marcaste que conoce: se le sugiere sumarlos a su red, solo con el nombre
+      const juan = await api('POST', '/api/contact', { name: 'Juan Común', closeness: 3, methods: [{ type: 'phone', value: '11 4444 0001' }], notes: 'nota de juan' });
+      const pia = await api('POST', '/api/contact', { name: 'Pía Privada', closeness: 3, private: true });
+      const olga2 = await api('POST', '/api/contact', { name: 'Olga Restauradora', closeness: 2 });
+      await api('POST', '/api/contact', { name: 'Beto Presentado', closeness: 2, introducedBy: lau.id });
+      for (const x of [juan, pia, olga2]) await api('POST', '/api/relation', { a: lau.id, b: x.id, source: 'manual', date: '2026-11-01' });
+      for (const [nm, src] of [['Nadia Grupo', 'whatsapp'], ['Ezequiel Evento', 'encuentro'], ['Sin Origen', null]]) { const x = await api('POST', '/api/contact', { name: nm, closeness: 2 }); await api('POST', '/api/relation', { a: lau.id, b: x.id, ...(src ? { source: src } : {}), date: '2026-11-01' }); }
+      let sd = (await mget('/api/account/seeds')).body;
+      ok(sd && sd.list.map((x) => x.n).join('|') === 'Juan Común|Beto Presentado' && !/4444|nota de juan|Pía|"id"/.test(JSON.stringify(sd)), 'a la invitada se le sugiere a quién marcaste que conoce: solo nombres, sin privados ni a quien ya tiene');
+      ok(!/Nadia|Ezequiel|Sin Origen/.test(JSON.stringify(sd)), 'solo lo que marcaste vos: no los vínculos que salen solos de un encuentro, un grupo de WhatsApp o sin origen');
+      await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1500);
+      ok(await mp.locator('[data-act=xseeds]').count() === 1, 'lo ve en Hoy');
+      await mp.click('[data-act=xseeds]'); await mp.waitForTimeout(300);
+      await mp.locator('input[name=xseed]').nth(1).uncheck(); await mp.click('[data-act=xseedsgo]:not([data-v])'); await mp.waitForTimeout(1200);
+      md2 = (await mget('/api/all')).body; const nj = md2.contacts.find((c) => c.name === 'Juan Común'); const hostNow = md2.contacts.find((c) => c.host);
+      ok(nj && !nj.phone && !nj.notes.includes('nota de juan') && !md2.contacts.some((c) => c.name === 'Beto Presentado') && md2.relations.some((r) => [+r.a, +r.b].includes(nj.id) && [+r.a, +r.b].includes(hostNow.id)), 'al tildarla se crea su ficha (solo el nombre) y el vínculo con quien la invitó');
+      ok((await mget('/api/account/seeds')).body.list.length === 0 && await mp.locator('[data-act=xseeds]').count() === 0, 'lo agregado o descartado no se vuelve a sugerir');
+      const tomi = await api('POST', '/api/contact', { name: 'Tomi Nuevo', closeness: 2 }); await api('POST', '/api/relation', { a: lau.id, b: tomi.id, source: 'manual', date: '2026-11-02' });
+      ok((await mget('/api/account/seeds')).body.list.map((x) => x.n).join() === 'Tomi Nuevo', 'si después marcás a alguien más, se le sugiere');
+      // cómo te ven tus invitados: tu nombre siempre; lo demás, si lo compartís. Se completa sin pisar lo que cambiaron
+      ok((await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ hostCard: { email: 'no-es-mail' } }) })).status === 400, 'tu ficha para invitados valida el mail');
+      await api('PUT', '/api/admin/settings', { hostCard: { email: 'gus@ejemplo.com', city: 'Rosario', company: 'Otra empresa' } }); md2 = (await mget('/api/all')).body; let hh = md2.contacts.find((c) => c.host);
+      ok(hh && hh.email === 'gus@ejemplo.com' && hh.city === 'Rosario' && hh.company === 'Su empresa' && (await api('GET', '/api/admin')).settings.hostCard.email === 'gus@ejemplo.com', 'lo que compartís llega a la ficha tuya que ya tiene cada invitado, sin pisar lo que cambió');
+      await api('PUT', '/api/settings', { myName: 'Gustavo M.' }); md2 = (await mget('/api/all')).body; hh = md2.contacts.find((c) => c.host);
+      ok(hh && hh.name === 'Gustavo M.', 'si cambiás tu nombre, también cambia en su red');
+      await api('PUT', '/api/settings', { myName: '' });
+      const sinNombre = await fetch(U + 'api/admin/invites', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ name: 'Alguien' }) });
+      const conNombre = await api('POST', '/api/admin/invites', { name: 'Alguien', myName: 'Gus' }); md2 = (await mget('/api/all')).body;
+      ok(sinNombre.status === 400 && !!conNombre.id && md2.contacts.find((c) => c.host).name === 'Gus', 'sin tu nombre no se invita (así entienden que sos vos), y al ponerlo se actualiza en su red');
+      await api('DELETE', '/api/admin/invites/' + conNombre.id);
+      // una invitación sin usar: se ata a una ficha que ya tenías y, al aceptarla, no se crea otra
+      const inv = await api('POST', '/api/admin/invites', { name: 'Nora Nueva' }); const nora = await api('POST', '/api/contact', { name: 'Nora N.', closeness: 3, city: 'Córdoba' });
+      ok((await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: lau.id })).error === 'Esa ficha ya es de otra persona que usa Red' && (await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: 999999 })).error === 'Ese contacto no existe', 'no se ata a una ficha de otra persona que usa Red ni a una que no existe');
+      await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: nora.id });
+      ok((await api('GET', '/api/admin')).invites.find((i) => i.id === inv.id).contactId === nora.id, 'una invitación sin usar se ata a una ficha que ya tenías');
+      const acc = await fetch(U + 'api/public/invite/' + inv.path.split('/').pop(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Nora Nueva', email: 'nora@ejemplo.com', password: 'clave-larga-2', accept: true }) });
+      d = await data(); const nu = (await api('GET', '/api/admin')).users.find((u) => u.email === 'nora@ejemplo.com');
+      const ncookie = (acc.headers.get('set-cookie') || '').split(';')[0]; const nd = await (await fetch(U + 'api/all', { headers: { cookie: ncookie } })).json(); const noraHost = (nd.contacts || []).find((c) => c.host);
+      ok(noraHost && noraHost.name === 'Gus' && noraHost.email === 'gus@ejemplo.com' && noraHost.city === 'Rosario' && noraHost.company === 'Otra empresa' && nd.contacts.length === 1, 'quien acepta arranca con tu ficha: tu nombre y lo que elegiste compartir');
+      ok(acc.status === 200 && nu && nu.contactId === nora.id && d.contacts.filter((c) => /Nora/.test(c.name)).length === 1 && d.contacts.find((c) => c.id === nora.id).memberId === nu.id && d.contacts.find((c) => c.id === nora.id).closeness === 4, 'al aceptarla queda atada a esa ficha, como Cercano, sin crear otra');
+      // pantallas
+      await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
+      ok(await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
+      ok(await p.inputValue('#hc-name') === 'Gus' && await p.inputValue('#hc-email') === 'gus@ejemplo.com', 'en Administración ves cómo te ven tus invitados');
+      await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await wait(300);
+      ok(await p.locator('.cpick[data-cp="xu-c"] .cp-chip:has-text("Nora N.")').count() === 1 && await p.locator('#xu-merge').count() === 1 && await p.locator('[data-act=xulink]').count() === 1, 'en Opciones se elige su ficha');
+      await p.click('[data-act=close]'); await wait(200);
+      await p.click('[data-act=xinvite]'); await wait(300);
+      ok(await p.locator('.cpick[data-cp="xi-c"]').count() === 1, 'al invitar a alguien se puede elegir su ficha');
+      await p.click('[data-act=close]'); await wait(200);
+      await api('DELETE', '/api/admin/users/' + nu.id); }
     await api('DELETE', '/api/admin/users/' + lm.member);
     d = await data();
     ok((d.members || []).length === 0 && !d.contacts.find((c) => c.id === lau.id).memberId && (await mget('/api/all')).status === 401, 'borrar la cuenta saca su red y la deja como contacto');
