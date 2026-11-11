@@ -13,6 +13,11 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Red chica:** con menos de 15 contactos el mapa arranca solo, sin vistas ni filtros (se abren con *Vistas y filtros*).
 - **Glosario:** un **?** al lado de las palabras propias de la app (puente, temperatura, cercanía, repaso) y completo en Ajustes.
 
+**Idioma**
+- Red está en español y en inglés. Se elige sola según el idioma del teléfono o la computadora: **si está en español, español; en cualquier otro idioma, inglés**. En Ajustes → Idioma se puede fijar a mano (Automático, Español, English).
+- En inglés cambia todo lo que se lee: la app, el recorrido y la red de ejemplo, los links públicos (confirmar una intro, pedir una, sumarse), los errores, los avisos push y las respuestas de Claude. Lo que cargaste queda como lo escribiste.
+- Para quien toca el código: la interfaz se escribe en español y cada texto va envuelto en `__('texto')` (`public/i18n.js`). La traducción está en `public/en.js`, con el texto en español como clave; `{0}`, `{1}` son los valores y `{1?varios:uno}` resuelve plurales. Lo que no tenga traducción se ve en español, y `npm test` avisa si falta alguna. En el servidor, los avisos usan `tx('texto', …)` y se traducen al idioma de quien los recibe.
+
 **Hoy** (la pantalla de inicio)
 - Lo que conviene hacer hoy: pendientes que vencen, cumpleaños, intros esperando respuesta, novedades de tu gente, quién se enfría y una intro para hacer. Cada cosa se resuelve con un toque o se oculta por hoy.
 - Botones para contar un encuentro, sacarle una foto a una tarjeta o nota, y anotar un pendiente.

@@ -8,17 +8,17 @@
   const after = (re) => { const h = [...document.querySelectorAll('.wrap .section, .wrap .sec-row')].find((e) => re.test(e.textContent)); return h ? h.nextElementSibling : null; };
   // Cada paso: en qué pantalla está, qué resalta (si no lo encuentra, la tarjeta va al centro) y qué dice.
   const ALL = [
-    { title: 'Red, en dos minutos', text: 'Red te ayuda a cuidar tus relaciones y a presentar a la gente que se tiene que conocer. Te la muestro con una red de ejemplo de 8 personas.', next: 'Empezar' },
-    { at: 'hoy', el: () => after(/^Para hoy/)?.parentElement.querySelector('.wrap > .card.col') || after(/^Para hoy/), title: 'Hoy: qué conviene hacer', text: 'Cada mañana, lo que importa: a quién escribirle porque el vínculo se enfría, qué quedó pendiente y a quién presentar. Cada cosa se resuelve con un toque.' },
-    { at: 'hoy', el: () => q('.capture'), title: 'Contá lo que pasa', text: 'Después de un café o una llamada, anotá el encuentro en una línea. Con eso la app sabe con quién estás al día y qué quedaste en hacer.' },
-    { at: 'red', el: () => q('#mapwrap'), title: 'Tu red, como mapa', text: 'Vos en el centro. Cuanto más cerca está alguien, mejor lo conocés; cada porción es un rubro. La línea punteada es una intro que conviene hacer.' },
-    { at: 'dinamicas', el: () => q('.wrap > svg'), title: 'Dinámicas: cómo se mueve tu red', text: 'Tus grupos y cuánto se cruzan entre sí. Te marca los huecos (mundos que solo vos conectás), quién se enfría y a quién le debés un favor.' },
-    { at: 'conectar', el: () => after(/^Deberían conocerse/), title: 'A quién presentar', text: 'Cuando lo que uno ofrece es lo que otro busca, la app te lo sugiere y te deja el mensaje listo para presentarlos.' },
-    { at: 'conectar', el: () => q('#fwho'), title: '¿Quién hace…?', text: 'Preguntale a tu red: "un contador", "alguien de UX en Madrid". Te muestra quién lo hace, quién lo busca y por quién llegar.' },
-    { at: 'ideas', el: () => q('.wrap > .empty'), title: 'Ideas: lo que querés armar', text: 'Cargá un proyecto y lo que te falta (un inversor, un local, un socio). La red te dice quién lo cubre y por quién llegar.' },
-    { at: 'copiloto', ai: true, el: () => q('.wrap > .col'), title: 'Copiloto: pedilo hablando', text: 'Contale qué pasó o preguntale lo que quieras: "¿a quién estoy descuidando?". Busca en tu red y te propone los cambios; nada se guarda sin tu OK.' },
-    { at: 'hoy', el: () => q('.fab') || q('.nav-add'), title: 'Todo se carga desde acá', text: 'Un contacto, un encuentro, un pendiente o un pedido: siempre desde el botón de agregar.' },
-    { title: 'Ahora, con tu gente', text: 'Eso es lo principal. La guía "Armá tu red" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro.', end: true },
+    { title: __('Red, en dos minutos'), text: __('Red te ayuda a cuidar tus relaciones y a presentar a la gente que se tiene que conocer. Te la muestro con una red de ejemplo de 8 personas.'), next: __('Empezar') },
+    { at: 'hoy', el: () => after(/^Para hoy/)?.parentElement.querySelector('.wrap > .card.col') || after(/^Para hoy/), title: __('Hoy: qué conviene hacer'), text: __('Cada mañana, lo que importa: a quién escribirle porque el vínculo se enfría, qué quedó pendiente y a quién presentar. Cada cosa se resuelve con un toque.') },
+    { at: 'hoy', el: () => q('.capture'), title: __('Contá lo que pasa'), text: __('Después de un café o una llamada, anotá el encuentro en una línea. Con eso la app sabe con quién estás al día y qué quedaste en hacer.') },
+    { at: 'red', el: () => q('#mapwrap'), title: __('Tu red, como mapa'), text: __('Vos en el centro. Cuanto más cerca está alguien, mejor lo conocés; cada porción es un rubro. La línea punteada es una intro que conviene hacer.') },
+    { at: 'dinamicas', el: () => q('.wrap > svg'), title: __('Dinámicas: cómo se mueve tu red'), text: __('Tus grupos y cuánto se cruzan entre sí. Te marca los huecos (mundos que solo vos conectás), quién se enfría y a quién le debés un favor.') },
+    { at: 'conectar', el: () => after(/^Deberían conocerse/), title: __('A quién presentar'), text: __('Cuando lo que uno ofrece es lo que otro busca, la app te lo sugiere y te deja el mensaje listo para presentarlos.') },
+    { at: 'conectar', el: () => q('#fwho'), title: __('¿Quién hace…?'), text: __('Preguntale a tu red: "un contador", "alguien de UX en Madrid". Te muestra quién lo hace, quién lo busca y por quién llegar.') },
+    { at: 'ideas', el: () => q('.wrap > .empty'), title: __('Ideas: lo que querés armar'), text: __('Cargá un proyecto y lo que te falta (un inversor, un local, un socio). La red te dice quién lo cubre y por quién llegar.') },
+    { at: 'copiloto', ai: true, el: () => q('.wrap > .col'), title: __('Copiloto: pedilo hablando'), text: __('Contale qué pasó o preguntale lo que quieras: "¿a quién estoy descuidando?". Busca en tu red y te propone los cambios; nada se guarda sin tu OK.') },
+    { at: 'hoy', el: () => q('.fab') || q('.nav-add'), title: __('Todo se carga desde acá'), text: __('Un contacto, un encuentro, un pendiente o un pedido: siempre desde el botón de agregar.') },
+    { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Armá tu red" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro.'), end: true },
   ];
   let STEPS = ALL, starting = false, i = -1, $t = null, target = null, loaded = false, busy = false;
 
@@ -42,11 +42,11 @@
     target = s.el ? s.el() : null;
     if (target) { target.scrollIntoView({ block: 'center' }); await new Promise((r) => requestAnimationFrame(r)); }
     const steps = STEPS.length - 2; // la bienvenida y el cierre no cuentan como pasos
-    $t.querySelector('.tour-card').innerHTML = `${i > 0 && !s.end ? `<div class="tiny muted tour-n">Paso ${i} de ${steps}</div>` : ''}<h2 id="tour-title">${esc(s.title)}</h2><p class="small">${esc(s.text)}</p>
+    $t.querySelector('.tour-card').innerHTML = `${i > 0 && !s.end ? `<div class="tiny muted tour-n">${__('Paso {0} de {1}', i, steps)}</div>` : ''}<h2 id="tour-title">${esc(s.title)}</h2><p class="small">${esc(s.text)}</p>
       ${i > 0 && !s.end ? `<div class="tour-dots" aria-hidden="true">${STEPS.slice(1, -1).map((_, k) => `<span class="${k === i - 1 ? 'on' : ''}"></span>`).join('')}</div>` : ''}
       <div class="row tour-actions">${s.end
-        ? `${loaded ? '<button class="btn" data-tour="keep">Seguir mirando</button>' : ''}<button class="btn primary grow" data-tour="start">${loaded ? 'Borrar ejemplos y empezar' : 'Listo'}</button>`
-        : `${i === 0 ? '<button class="btn" data-tour="skip">Ahora no</button>' : `<button class="btn" data-tour="prev">Atrás</button><button class="btn tour-skip" data-tour="skip">Saltar</button>`}<button class="btn primary grow" data-tour="next">${s.next || 'Siguiente'}</button>`}</div>`;
+        ? `${loaded ? `<button class="btn" data-tour="keep">${__('Seguir mirando')}</button>` : ''}<button class="btn primary grow" data-tour="start">${loaded ? __('Borrar ejemplos y empezar') : __('Listo')}</button>`
+        : `${i === 0 ? `<button class="btn" data-tour="skip">${__('Ahora no')}</button>` : `<button class="btn" data-tour="prev">${__('Atrás')}</button><button class="btn tour-skip" data-tour="skip">${__('Saltar')}</button>`}<button class="btn primary grow" data-tour="next">${s.next || __('Siguiente')}</button>`}</div>`;
     place(); busy = false;
     $t.querySelector('[data-tour=next],[data-tour=start]')?.focus({ preventScroll: true });
   }
@@ -73,7 +73,7 @@
     const a = e.target.closest('[data-tour]')?.dataset.tour; if (!a || busy) return;
     if (a === 'next') return show(i + 1);
     if (a === 'prev') return show(i - 1);
-    if (a === 'skip' || a === 'keep') { stop(); go('hoy'); if (loaded) toast('Quedó la red de ejemplo: la borrás desde Hoy cuando quieras'); return; }
+    if (a === 'skip' || a === 'keep') { stop(); go('hoy'); if (loaded) toast(__('Quedó la red de ejemplo: la borrás desde Hoy cuando quieras')); return; }
     if (a === 'start') { const had = loaded && sampleContacts().length; stop(); if (had) await sampleClear(); go('hoy'); render(); window.scrollTo(0, 0); }
   }
   function onKey(e) {

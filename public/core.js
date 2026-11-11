@@ -1,16 +1,19 @@
 /* Red — lógica pura compartida (navegador: window.RedCore; Node: require('./public/core.js')). */
 (function (root, factory) {
-  const m = factory();
-  if (typeof module === 'object' && module.exports) module.exports = m;
+  const node = typeof module === 'object' && module.exports;
+  const m = factory(node ? require('./i18n.js').__ : root.__);
+  if (node) module.exports = m;
   else root.RedCore = m;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (__) {
   'use strict';
 
   // ---------- texto ----------
   const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   // Palabras que no sirven para cruzar gente (demasiado generales)
   const STOP = new Set(('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos mucha muchas poco poca otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere quieren busca buscan buscando necesita necesitan anda andan algun alguna algunos algunas nuevo nueva nuevos nuevas gente persona personas sabe saber cerca ' +
-    'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho').split(' '));
+    'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho' +
+    // y las del inglés, para quien carga su red en inglés
+    ' with that this these those from have been were will would could should about into over under after before when where what which while their there they them your yours need needs needing looking look want wants help helps helping some more most very just also only other others work works working business businesses company companies people person thing things good great well know knows like likes interested interest anything something someone anyone everything').split(' '));
   // Raíz liviana en castellano: saca plurales y la vocal final (abogado/abogada/abogados → abogad) y se queda con 6 letras.
   // Antes se cortaba a 5 letras y se mezclaban palabras distintas ("comercial" con "comer", "construcción" con "constante").
   function stem(w) {
@@ -43,15 +46,15 @@
   const handle = (s) => String(s || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/\/+$/, '');
   const url = (s) => { const v = String(s || '').trim(); return /^https?:\/\//i.test(v) ? v : 'https://' + v; };
   const METHODS = {
-    phone: { label: 'Teléfono', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
-    whatsapp: { label: 'WhatsApp', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
-    email: { label: 'Email', input: 'email', ph: 'Ej: nombre@mail.com', href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
+    phone: { label: __('Teléfono'), input: 'tel', ph: __('Ej: +54 9 11 5555 5555'), href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
+    whatsapp: { label: 'WhatsApp', input: 'tel', ph: __('Ej: +54 9 11 5555 5555'), href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
+    email: { label: 'Email', input: 'email', ph: __('Ej: nombre@mail.com'), href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
     instagram: { label: 'Instagram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://instagram.com/' + handle(v) : null) },
     linkedin: { label: 'LinkedIn', input: 'url', ph: 'linkedin.com/in/usuario', href: (v) => (/linkedin\./i.test(v) ? url(v) : handle(v) ? 'https://www.linkedin.com/in/' + handle(v) : null) },
     telegram: { label: 'Telegram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://t.me/' + handle(v) : null) },
     x: { label: 'X / Twitter', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://x.com/' + handle(v) : null) },
     web: { label: 'Web', input: 'url', ph: 'sitio.com', href: (v) => (String(v || '').trim() ? url(v) : null) },
-    other: { label: 'Otro', input: 'text', ph: 'Dirección, Signal, etc.', href: () => null },
+    other: { label: __('Otro'), input: 'text', ph: __('Dirección, Signal, etc.'), href: () => null },
   };
   // Lista de medios de un contacto. Los contactos viejos solo tienen phone/email.
   function methodsOf(c) {
@@ -201,9 +204,9 @@
     });
     pool.forEach((c) => {
       const hits = [];
-      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, 'mismo nombre']));
-      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, 'mismo teléfono'])));
-      emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, 'mismo email'])));
+      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, __('mismo nombre')]));
+      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, __('mismo teléfono')])));
+      emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, __('mismo email')])));
       hits.forEach(([x, why]) => {
         if (x === c || (x.id != null && x.id === c.id)) return;
         const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
@@ -349,7 +352,7 @@
   // opt: { today, last (fecha del último encuentro), cadence (días de su ritmo) }
   const VIG_LEVELS = ['vigente', 'tibia', 'vieja', 'sin_registro'];
   const VIG_COST = { vigente: 0, tibia: 0.8, vieja: 2, sin_registro: 0.6 };
-  const VIG_LINK_LABEL = { vigente: 'hablaron hace poco', tibia: 'hace meses que no hablan', vieja: 'hace más de un año que no hablan', sin_registro: 'sin encuentros registrados' };
+  const VIG_LINK_LABEL = { vigente: __('hablaron hace poco'), tibia: __('hace meses que no hablan'), vieja: __('hace más de un año que no hablan'), sin_registro: __('sin encuentros registrados') };
   function vigencia(c, opt = {}) {
     const day = (d) => { const s = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) ? s : null; };
     const today = day(opt.today) || new Date().toISOString().slice(0, 10);
@@ -375,15 +378,15 @@
   // Avisos cortos sobre los datos que pueden estar viejos (nada si están al día).
   function vigenciaNotes(v) {
     const out = [];
-    if (v && (v.seeks === 'tibia' || v.seeks === 'vieja')) out.push(v.seeks === 'vieja' ? 'lo que busca puede ya no estar vigente' : 'lo que busca no se confirma hace meses');
-    if (v && v.profile === 'vieja') out.push('su perfil puede estar desactualizado');
+    if (v && (v.seeks === 'tibia' || v.seeks === 'vieja')) out.push(v.seeks === 'vieja' ? __('lo que busca puede ya no estar vigente') : __('lo que busca no se confirma hace meses'));
+    if (v && v.profile === 'vieja') out.push(__('su perfil puede estar desactualizado'));
     return out;
   }
 
   // ---------- ritmo: cada cuánto querés hablar con cada persona ----------
   // Sale de la cercanía (ajustable en Resumen) salvo que la persona tenga el suyo. quiet = no avisar por ella.
   const DEFAULT_CADENCE = { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 };
-  const CADENCE_PRESETS = [[7, 'Cada semana'], [14, 'Cada 2 semanas'], [30, 'Una vez por mes'], [60, 'Cada 2 meses'], [90, 'Cada 3 meses'], [180, 'Cada 6 meses'], [365, 'Una vez al año']];
+  const CADENCE_PRESETS = [[7, __('Cada semana')], [14, __('Cada 2 semanas')], [30, __('Una vez por mes')], [60, __('Cada 2 meses')], [90, __('Cada 3 meses')], [180, __('Cada 6 meses')], [365, __('Una vez al año')]];
   const cadenceDays = (v) => { const n = Math.round(+v); return n >= 1 && n <= 3650 ? n : null; };
   function cadenceDefaults(custom) {
     const out = { ...DEFAULT_CADENCE };
@@ -394,7 +397,7 @@
   function cadenceLabel(days) {
     const n = cadenceDays(days); if (!n) return '';
     const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return p[1].toLowerCase();
-    return n % 30 === 0 ? `cada ${n / 30} meses` : n % 7 === 0 ? `cada ${n / 7} semanas` : `cada ${n} días`;
+    return n % 30 === 0 ? __('cada {0} meses', n / 30) : n % 7 === 0 ? __('cada {0} semanas', n / 7) : __('cada {0} días', n);
   }
   // Cada cuánto se hablan de verdad: la mediana de los días entre encuentros (hacen falta 3 o más), llevada al ritmo más parecido.
   function suggestCadence(dates) {
@@ -529,15 +532,15 @@
     const adj = new Map([...ids].map((id) => [id, new Set()])); relations.forEach((r) => { if (ids.has(r.a) && ids.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
     const S = new Map(); const add = (a, b, pts, why) => { a = +a; b = +b; if (a === b || !ids.has(a) || !ids.has(b)) return; const k = key(a, b); if (have.has(k) || skip.has(k)) return; if (!S.has(k)) S.set(k, { a: Math.min(a, b), b: Math.max(a, b), score: 0, why: [] }); const x = S.get(k); x.score += pts; if (why && !x.why.includes(why)) x.why.push(why); };
     // amigos en común (cierre de triángulos)
-    adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, 'amigos en común'); });
+    adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, __('amigos en común')); });
     S.forEach((x) => { const n = [...adj.get(x.a)].filter((y) => adj.get(x.b).has(y)).length; x.common = n; x.score = n >= 2 ? n * 1.5 : 0; if (n < 2) x.why = []; });
     const byIntro = new Map(); contacts.forEach((c) => { if (c.introducedBy) { if (!byIntro.has(+c.introducedBy)) byIntro.set(+c.introducedBy, []); byIntro.get(+c.introducedBy).push(c.id); } });
-    byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, 'los presentó la misma persona'); });
-    gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, `estuvieron en ${e.title || 'el mismo evento'}`); });
-    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || 'los viste juntos'); });
+    byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, __('los presentó la misma persona')); });
+    gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, __('estuvieron en {0}', e.title || __('el mismo evento'))); });
+    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || __('los viste juntos')); });
     const rub = (c) => norm((c.rubros || [])[0]?.name || ''); const byRub = new Map(); contacts.forEach((c) => { const r = rub(c); if (!r) return; if (!byRub.has(r)) byRub.set(r, []); byRub.get(r).push(c.id); });
-    S.forEach((x) => { if (x.score <= 0) return; const ca = contacts.find((c) => c.id === x.a), cb = contacts.find((c) => c.id === x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
-    return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [`${x.common} amigos en común`] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
+    S.forEach((x) => { if (x.score <= 0) return; const ca = contacts.find((c) => c.id === x.a), cb = contacts.find((c) => c.id === x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push(__('mismo rubro')); } });
+    return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [__('{0} amigos en común', x.common)] : []).concat(x.why.filter((w) => w !== __('amigos en común'))) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
   }
   // Sector de corona circular (para teñir cada rubro en los anillos)
   function annular(cx, cy, ri, ro, a1, a2) {
