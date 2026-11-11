@@ -477,6 +477,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     d = await data(); const lm = (d.members || [])[0]; const lmJson = JSON.stringify(lm || {});
     ok((d.members || []).length === 1 && lm.from === 'Laura Invitada' && lm.people.length === 2, 'ves la red de tu invitada');
     ok(!lmJson.includes('5550199') && !lmJson.includes('0300') && !lmJson.includes('nota secreta') && !lmJson.includes('Pedro') && lm.people.every((x) => !('h' in x)), 'sin teléfonos, notas, contactos privados ni huellas de las que sacar un teléfono');
+    ok(lm.names === false && lm.people.every((x) => !('n' in x)) && !lmJson.includes('Inés') && !lmJson.includes('Carlos C.') && lm.people.some((x) => x.ro === 'arquitecta de locales' && x.co === 'Estudio Sur'), 'sin nombres: solo a qué se dedica cada persona');
+    ok((await mget('/api/account')).body.names === false && (await api('GET', '/api/admin')).users[0].names === false, 'los nombres arrancan apagados, y se ve en Tu cuenta y en Administración');
     const lc = d.contacts.find((c) => c.id === lau.id);
     ok(lc && lc.closeness === 4 && lc.memberId === lm.member, 'tu invitada queda como Cercano en tu red');
     // vigencia: con el aviso nuevo, ve en rangos si está en contacto; nunca fechas ni lo que hablaron
@@ -484,7 +486,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await msend('POST', '/api/interaction', { date: '2026-01-02', contactIds: [ines.id], summary: 'charla reservada sobre el local' });
     await msend('POST', '/api/interaction', { date: new Date().toISOString().slice(0, 10), contactIds: [ines.id], summary: 'café' });
     d = await data(); let vm = (d.members || [])[0]; let vmJson = JSON.stringify(vm || {});
-    ok(vm.people.find((x) => x.n === 'Inés Arquitecta').vg === 'vigente' && vm.people.every((x) => ['vigente', 'tibia', 'vieja', 'sin_registro'].includes(x.vg)), 've si tu invitada está en contacto con su gente, en rangos');
+    ok(vm.people.find((x) => x.co === 'Estudio Sur').vg === 'vigente' && vm.people.every((x) => ['vigente', 'tibia', 'vieja', 'sin_registro'].includes(x.vg)), 've si tu invitada está en contacto con su gente, en rangos');
     ok(!vmJson.includes('2026-01-02') && !vmJson.includes('reservada'), 'sin fechas ni lo que hablaron');
     ok((await mget('/api/account')).body.vig === true && (await api('GET', '/api/admin')).users[0].vig === true, 'quien entra con el aviso nuevo lo comparte, y se ve en Tu cuenta y en Administración');
     ok((await msend('POST', '/api/account/vig', { on: false })).status === 200, 'la invitada lo puede apagar');
@@ -496,14 +498,26 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(await mp.locator('.sheet:has-text("si estás en contacto")').count() === 1, 'a quien entró con el aviso viejo se le pregunta una vez');
     await mp.click('[data-act=xvigask][data-v=on]'); await mp.waitForTimeout(500);
     d = await data(); vm = (d.members || [])[0];
-    ok(vm.people.find((x) => x.n === 'Inés Arquitecta').vg === 'vigente' && (await mget('/api/me')).body.vigAsk === false, 'al aceptarlo lo ves, y no se le vuelve a preguntar');
+    ok(vm.people.find((x) => x.co === 'Estudio Sur').vg === 'vigente' && (await mget('/api/me')).body.vigAsk === false, 'al aceptarlo lo ves, y no se le vuelve a preguntar');
     ok(((await mget('/api/account')).body.vig) === true, 'su cuenta dice que lo comparte');
     await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500);
     await p.fill('#xq', 'arquitecta'); await wait(400);
-    ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1, 'buscar en redes extendidas encuentra a su gente');
-    ok(await p.locator('#xres .card:has-text("Inés Arquitecta"):has-text("hablaron hace poco")').count() === 1, 'dice si tu invitada está en contacto con esa persona');
+    ok(await p.locator('#xres .card:has-text("arquitecta de locales")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1 && await p.locator('#xres .card:has-text("Inés")').count() === 0, 'buscar en redes extendidas encuentra a su gente, sin decir cómo se llama');
+    ok((await p.locator('#xres [data-act=peerask]').getAttribute('data-n')).includes('la persona de tu red que es arquitecta de locales'), 'la intro se pide describiendo a la persona');
+    ok(await p.locator('#xres .card:has-text("arquitecta de locales"):has-text("hablaron hace poco")').count() === 1, 'dice si tu invitada está en contacto con esa persona');
+    // nombres: solo la invitada los puede prender
+    ok(!!(await api('POST', '/api/account/names', { on: true })).error, 'quien administra no puede prender los nombres por ella');
+    ok((await msend('POST', '/api/account/names', { on: true })).status === 200 && (await mget('/api/account')).body.names === true, 'la invitada puede mostrar los nombres');
+    d = await data(); vm = (d.members || [])[0];
+    ok(vm.names === true && vm.people.some((x) => x.n === 'Inés Arquitecta') && !JSON.stringify(vm).includes('Pedro') && (await api('GET', '/api/admin')).users[0].names === true, 'prendido, ves los nombres (nunca los privados)');
+    await p.reload(); await wait(1500); await p.fill('#xq', 'arquitecta'); await wait(400);
+    ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').getAttribute('data-n') === 'Inés Arquitecta', 'y la intro se pide por nombre');
+    ok((await msend('POST', '/api/account/names', { on: false })).status === 200, 'y los puede volver a apagar');
+    d = await data(); vm = (d.members || [])[0];
+    ok(vm.people.every((x) => !('n' in x)), 'apagado, los nombres dejan de viajar');
+    await p.reload(); await wait(1500);
     await p.fill('#xq', ''); await p.click('[data-act=xchip][data-v=comun]'); await wait(500);
-    ok(await p.locator('#xres .card:has-text("Carlos C.")').count() === 1 && await p.locator('#xres [data-go^="contacto/"]').count() === 1, 'marca a quién ya tenés en tu red');
+    ok(await p.locator('#xres .card').count() === 1 && await p.locator('#xres [data-go^="contacto/"]').count() === 1, 'marca a quién ya tenés en tu red');
     await p.click('[data-act=xchip][data-v=todos]'); await wait(200);
     await p.goto(U + '#/extendida'); await wait(600);
     ok(await p.locator('svg [data-act=xsel]').count() === 1 && await p.locator('svg [data-act=xperson]').count() === 2, 'el mapa muestra a tu invitada y a su gente');
