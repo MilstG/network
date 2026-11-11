@@ -51,13 +51,14 @@ const mock = http.createServer((req, res) => {
   });
 });
 
+const hoursOk = (iso) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > 47 && h <= 48; };
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -526,6 +527,114 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await wait(200);
     ok((await msend('POST', '/api/ai/ask', { question: 'otra más' })).status === 429, 'el tope en dólares por invitado también corta');
     await api('PUT', '/api/admin/settings', { aiCapUsd: '5' });
+    console.log('Red PRO: la red de agentes');
+    { const put = (url, body) => api('PUT', url, body); const proOf = async () => api('GET', '/api/pro');
+      const post = async (url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body || {}) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+      ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'con PRO apagado la red de agentes no existe (LITE)');
+      await p.goto(U + '#/conectar'); await wait(400);
+      ok(await p.locator('[data-go=agentes]').count() === 0, 'ni aparece en la app');
+      await put('/api/admin/settings', { pro: true });
+      ok((await mget('/api/me')).body.pro === true && (await proOf()).enabled === true && (await proOf()).mode === 'ask', 'al prenderla, cada uno arranca en "me pregunta antes"');
+      // la invitada busca; el agente del dueño no contesta sin preguntarle
+      const q1 = await msend('POST', '/api/pro/quest', { need: 'alguien de cocina para un restaurante' });
+      let ms = (await mget('/api/pro')).body; let mine = await proOf();
+      ok(q1.status === 200 && ms.quests[0].offers.length === 0 && ms.quests[0].waiting === true && mine.inbox.length === 1 && mine.inbox[0].kind === 'pre' && mine.inbox[0].candidates.some((c) => c.name === 'Caro Chef'), 'un pedido llega primero al dueño de la red, que ve quién encaja');
+      ok(!JSON.stringify(ms).includes('Caro'), 'quien busca no ve nombres');
+      await post('/api/pro/answer', { q: mine.inbox[0].q, o: mine.inbox[0].o, ok: true });
+      ms = (await mget('/api/pro')).body; const of1 = ms.quests[0].offers[0];
+      ok(ms.quests[0].offers.length === 1 && of1.state === 'disponible' && of1.hops === 1 && !JSON.stringify(ms).includes('Caro') && /Todavía no hicieron nada|Sin intros todavía/.test(of1.reason), 'con su OK aparece un camino, con el motivo y sin la persona');
+      await msend('POST', `/api/pro/quest/${ms.quests[0].id}/pick`, { o: of1.id });
+      mine = await proOf(); const hold = mine.inbox.find((x) => x.kind === 'hold'); const caroId = hold.candidates.find((c) => c.name === 'Caro Chef').id;
+      ok(!!hold && hoursOk(hold.deadline) && (await mget('/api/pro')).body.quests[0].offers[0].state === 'elegida', 'al elegir el camino, quien presenta tiene 48 horas');
+      ok((await post('/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: 999999 })).status === 400, 'solo se puede presentar a alguien que encajaba');
+      const acc = await post('/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: caroId });
+      let it = (await data()).intros.find((i) => i.id === acc.body.intro);
+      ok(!!it && it.b === caroId && it.status === 'consultando' && it.aOk === true && it.source === 'agentes' && !!it.optin.b.token && (await data()).contacts.find((c) => c.id === it.a).memberId === lm.member, 'al aceptar, la intro queda armada en su Red con el link para el tercero');
+      ms = (await mget('/api/pro')).body;
+      ok(ms.quests[0].offers[0].state === 'aceptada' && !JSON.stringify(ms).includes('Caro'), 'quien busca ve el avance, todavía sin el nombre');
+      // el tercero decide por sí mismo, se le explica de dónde viene y puede pedir que no lo propongan más
+      const tok = it.optin.b.token; const pub = await (await fetch(U + 'api/public/optin/' + tok)).json();
+      const pubPost = (body) => fetch(U + 'api/public/optin/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      ok(pub.agents === true && pub.open === true && (await pubPost({ outcome: 'si' })).status === 409, 'al tercero se le avisa que llegó por la red de agentes');
+      await pubPost({ answer: 'si', never: true });
+      ok((await data()).contacts.find((c) => c.id === caroId).noOffer === true, 'puede pedir que no lo propongan más');
+      it = (await data()).intros.find((i) => i.id === it.id); await put('/api/intro/' + it.id, { ...it, status: 'hecha' });
+      ms = (await mget('/api/pro')).body; const done = ms.quests[0].offers[0];
+      ok(done.state === 'hecha' && done.revealed.target === 'Caro Chef', 'cuando los dos dijeron que sí, se revela quién es');
+      ok((await pubPost({ outcome: 'si' })).status === 200 && (await (await fetch(U + 'api/public/optin/' + tok)).json()).outcome === 'si', 'la persona presentada también cuenta cómo le fue');
+      await msend('POST', `/api/pro/quest/${ms.quests[0].id}/outcome`, { o: done.id, ok: true });
+      ms = (await mget('/api/pro')).body; mine = await proOf();
+      ok(ms.quests[0].offers[0].state === 'fruto' && /dio fruto/.test(ms.peers[0].reason) && ms.peers[0].trust > 60 && ms.quota.max === 3 && mine.quota.max === 4, 'la confianza sale de lo que pasó, y quien ayudó gana una búsqueda más');
+      ok(/dio fruto|intro/.test(mine.peers.find((x) => !x.remote).reason) && !('trust' in (ms.quests[0].offers[0].revealed || {})), 'cada uno ve motivos sobre su gente, no un puntaje público');
+      // reglas: no participar, memoria de pedidos parecidos, cupo
+      await put('/api/pro/settings', { mode: 'off' });
+      await msend('POST', '/api/pro/quest', { need: 'diseño de interiores para un local' }); ms = (await mget('/api/pro')).body;
+      ok(ms.quests[0].offers.length === 0 && ms.quests[0].waiting === false && (await proOf()).inbox.length === 0, 'si alguien no participa, su agente no contesta');
+      await put('/api/pro/settings', { mode: 'auto' });
+      await msend('POST', '/api/pro/quest', { need: 'un diseño de interiores para mi local' }); ms = (await mget('/api/pro')).body;
+      ok(ms.quests[0].offers.length === 1 && ms.quests[0].offers[0].state === 'disponible', 'y al volver a participar en modo "responde solo", contesta al toque');
+      const over = await msend('POST', '/api/pro/quest', { need: 'una persona de finanzas para una ronda' });
+      ok(over.status === 429 && /búsquedas/.test(over.body.error), 'cada uno tiene un cupo de búsquedas por mes');
+      // el dueño busca en la red de su invitada, que responde sola a gente de confianza; a quién se ofrece
+      await msend('PUT', '/api/pro/settings', { mode: 'auto' });
+      await post('/api/pro/quest', { need: 'una arquitecta de locales gastronómicos' }); mine = await proOf();
+      ok(mine.quests[0].offers.length === 1 && mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'cercano' && !JSON.stringify(mine.quests).includes('Inés'), 'en modo "responde solo", el agente dice que hay camino sin revelar a nadie');
+      // memoria: a un pedido que no tuvo respuesta, insistir con otras palabras no le cambia la respuesta aunque ahora haya alguien
+      await post('/api/pro/quest', { need: 'un veterinario de caballos de carrera' });
+      await msend('POST', '/api/contact', { name: 'Vera Vet', closeness: 4, canHelp: 'veterinaria de caballos de carrera' });
+      await post('/api/pro/quest', { need: 'veterinario para caballos de carrera' }); mine = await proOf();
+      ok(mine.quests[0].offers.length === 0 && mine.quests[1].offers.length === 0 && mine.quests[2].offers.length === 1, 'insistir con el mismo pedido en otras palabras no cambia la respuesta');
+      ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
+      // pantallas
+      await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
+      ok(await p.locator('#fquest').count() === 1 && await p.locator('.pro-tag').count() >= 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la pantalla de la red de agentes muestra búsquedas, caminos y reglas');
+      await p.goto(U + '#/conectar'); await wait(600);
+      ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
+      // copiloto y conector
+      { const mk = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); const rpc = (body) => fetch(U + 'mcp/' + mk.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
+        const names = (await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map((t) => t.name);
+        const seen = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } });
+        ok(names.includes('buscar_camino') && /arquitecta de locales/.test(seen.result.content[0].text) && !/Inés/.test(seen.result.content[0].text), 'con PRO, Claude también puede ver y lanzar búsquedas');
+        await put('/api/admin/settings', { pro: false });
+        ok(!(await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools.some((t) => t.name === 'buscar_camino') && (await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } })).result.isError === true, 'y con PRO apagado esas herramientas no existen');
+        await put('/api/admin/settings', { pro: true }); for (const t of await api('GET', '/api/tokens')) if (t.id === mk.id) await api('DELETE', '/api/tokens/' + t.id); }
+
+      console.log('Red PRO: entre dos instalaciones');
+      const PB = PORT + 2, UB = `http://localhost:${PB}/`; const dbB = process.env.DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/red_e2e_b$1');
+      { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); if (!(await c.query(`SELECT 1 FROM pg_database WHERE datname='red_e2e_b'`)).rows.length) await c.query('CREATE DATABASE red_e2e_b'); await c.end();
+        const cb = new Client({ connectionString: dbB }); await cb.connect(); await cb.query('DROP TABLE IF EXISTS items'); await cb.end(); }
+      const srvB = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, DATABASE_URL: dbB, PORT: String(PB), APP_PASSWORD: PW, ANTHROPIC_API_KEY: '', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+      let logB = ''; srvB.stdout.on('data', (x) => (logB += x)); srvB.stderr.on('data', (x) => (logB += x));
+      try {
+        for (let i = 0; i < 100 && !/escuchando/.test(logB); i++) await wait(100);
+        let ck = ''; const apiB = async (method, url, body) => { const r = await fetch(UB + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; return { status: r.status, body: await r.json().catch(() => null) }; };
+        await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
+        const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
+        const code = (await post('/api/pro/links', {})).body.code;
+        ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
+        await apiB('PUT', '/api/admin/settings', { pro: true }); await apiB('PUT', '/api/pro/settings', { mode: 'auto' });
+        ok((await post('/api/pro/links/join', { code })).status === 400, 'un código propio no sirve para conectarse con uno mismo');
+        const join = await apiB('POST', '/api/pro/links/join', { code }); mine = await proOf();
+        ok(join.status === 200 && mine.links.length === 1 && mine.links[0].status === 'activo' && mine.links[0].name === 'Berta Remota' && mine.peers.some((x) => x.remote && x.name === 'Berta Remota') && (await apiB('POST', '/api/pro/links/join', { code })).status === 400, 'dos instalaciones se conectan con un código de un solo uso');
+        ok((await fetch(UB + 'api/fed/ask', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'a'.repeat(48) }, body: JSON.stringify({ need: 'alguien de fintech en México' }) })).status === 401, 'sin el secreto del vínculo, la otra red no contesta');
+        const fq = await post('/api/pro/quest', { need: 'alguien que haya abierto operación fintech en México' }); mine = await proOf();
+        const ro = mine.quests[0].offers.find((o) => o.by === 'Berta Remota');
+        ok(fq.status === 200 && !!ro && ro.state === 'disponible' && !JSON.stringify(mine.quests).includes('Mario'), 'el agente de otra instalación contesta que hay un camino, sin nombres');
+        await post(`/api/pro/quest/${mine.quests[0].id}/pick`, { o: ro.id });
+        const inB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'hold');
+        ok(!!inB && inB.candidates[0].name === 'Mario México' && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'elegida', 'el pedido llega a la otra red, donde su dueño ve a quién presentar');
+        const accB = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: mex.id });
+        const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
+        ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
+        await apiB('PUT', '/api/intro/' + itB.id, { ...itB, bOk: true, status: 'hecha' }); mine = await proOf(); const rd = mine.quests[0].offers.find((o) => o.id === ro.id);
+        ok(rd.state === 'hecha' && rd.revealed.target === 'Mario México' && rd.revealed.holder === 'Berta Remota', 'y al final se revela la persona, también entre instalaciones');
+        await post(`/api/pro/quest/${mine.quests[0].id}/outcome`, { o: ro.id, ok: true }); mine = await proOf();
+        ok(mine.quests[0].offers.find((o) => o.id === ro.id).state === 'fruto' && /dio fruto/.test(mine.peers.find((x) => x.remote).reason) && /intro/.test((await apiB('GET', '/api/pro')).body.peers[0].reason), 'la confianza se anota de los dos lados');
+      } finally { srvB.kill(); }
+      await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
+      await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
+      ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
+
     ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null, status: 'paused' });
     ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');

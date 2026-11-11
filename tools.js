@@ -303,7 +303,7 @@ const TOOLS = [
   {
     name: 'registrar_intro', write: true, title: 'Anotar una intro',
     description: 'Anota una presentación entre dos contactos. estado "consultando" (por defecto): el usuario la está armando y les va a preguntar a los dos si quieren (doble opt-in); la app le hace el seguimiento. "hecha": ya los presentó. No manda ningún mensaje: los textos se los das vos al usuario para que los envíe.',
-    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'favor', 'afinidad'], description: 'Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
+    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'puntual', 'afinidad'], description: 'negocio, puntual (un favor o necesidad concreta) o afinidad. Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
     label: (a, d, env) => `${a.estado === 'hecha' ? 'Anotar la intro hecha' : 'Empezar la intro'}: ${names([a.a, a.b], d, env, ' × ')} · ${str(a.motivo, 90)}`,
     async run(a, d, env) {
       const x = person(a.a, d, env), y = person(a.b, d, env); if (x.id === y.id) throw fail('Una intro es entre dos personas distintas.');
@@ -311,7 +311,7 @@ const TOOLS = [
       if (prev && !x.stub && !y.stub) throw fail(`Ya hay una intro entre ${x.name} y ${y.name} (${prev.status}, intro ${prev.id}).`);
       const status = a.estado === 'hecha' ? 'hecha' : 'consultando';
       if (env.dry) return { text: `Lista para anotar la intro entre ${x.name} y ${y.name}.` };
-      const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'favor', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });
+      const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'puntual', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });
       if (status === 'hecha') await link(x.id, y.id, d, env);
       return { text: `Intro anotada (${status}): ${x.name} × ${y.name}.`, id: row.id, kind: 'intro' };
     },
@@ -342,6 +342,34 @@ const TOOLS = [
       return { text: `Favor anotado con ${c.name}.`, id: row.id, kind: 'favor' };
     },
   },
+  // ----- Red PRO: la red de agentes (solo si está prendida) -----
+  {
+    name: 'ver_caminos', write: false, pro: true, title: 'Ver búsquedas en la red de agentes',
+    description: 'Red PRO. Las búsquedas del usuario en la red de agentes: qué caminos encontró su agente para llegar a alguien fuera de su red (por quién pasa cada uno, a cuántos saltos, en qué estado está) y cuántos pedidos de otros esperan su respuesta. La persona final no se conoce hasta que todos en el camino aceptan.',
+    input_schema: schema({}),
+    async run(a, d, env) {
+      const st = await env.pro.state(); const lab = { disponible: 'disponible para pedir', elegida: 'pedido, esperando respuesta', aceptada: 'aceptado, le están preguntando a la persona', hecha: 'presentados', fruto: 'dio fruto', sin_fruto: 'no sirvió', rechazada: 'no salió', vencida: 'venció' };
+      const out = [`Búsquedas usadas este mes: ${st.quota.used} de ${st.quota.max}.`];
+      if (st.inbox.length) out.push(`${st.inbox.length} pedido(s) de otros esperan la respuesta del usuario (se contestan en la app, en Red de agentes).`);
+      st.quests.forEach((q) => out.push(`[búsqueda ${q.id}] "${q.need}"\n` + (q.offers.length ? q.offers.map((o) => `  - camino ${o.id}: por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} · ${lab[o.state] || o.state}${o.revealed ? ` · es ${o.revealed.target}, presentado por ${o.revealed.holder}` : ''} · ${o.reason}`).join('\n') : q.waiting ? '  - todavía sin caminos: hay gente que tiene que dar su OK' : '  - sin caminos')));
+      if (!st.quests.length) out.push('No hay búsquedas abiertas.');
+      return { text: out.join('\n') };
+    },
+  },
+  {
+    name: 'buscar_camino', write: true, pro: true, title: 'Buscar un camino en la red de agentes',
+    description: 'Red PRO. Cuando en la red del usuario no hay nadie que sirva, su agente les pregunta a los agentes de su gente de confianza si llegan a alguien así. Gasta una de sus búsquedas del mes. Usalo solo después de buscar en su propia red con buscar_contactos. Describí a quién se busca en una frase, sin nombres propios.',
+    input_schema: schema({ a_quien: P.s('A quién necesita llegar, ej: "alguien que haya abierto operación en México, idealmente fintech"') }, ['a_quien']),
+    label: (a) => `Buscar un camino en la red de agentes: ${str(a.a_quien, 110)}`,
+    async run(a, d, env) {
+      const need = str(a.a_quien, 300); if (need.length < 8) throw fail('Contá un poco más a quién se busca.');
+      if (env.dry) return { text: 'Lista para lanzar la búsqueda.' };
+      let q; try { q = await env.pro.quest(need); } catch (e) { if (e.status) throw fail(e.message); throw e; }
+      const mine = (await env.pro.state()).quests.find((x) => x.id === q.id);
+      const n = mine ? mine.offers.length : 0;
+      return { text: n ? `Búsqueda lanzada: ${n} camino(s). ${mine.offers.map((o) => `Por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} (${o.reason})`).join(' ')} Se eligen en la app, en Red de agentes.` : 'Búsqueda lanzada. Todavía no hay caminos: algunos agentes le preguntan a su dueño antes de contestar. Aparecen en Red de agentes.', id: q.id, kind: 'quest' };
+    },
+  },
 ];
 
 const clamp = (v, lo, hi, def) => { const n = Math.round(+v); return Number.isFinite(n) && v != null && v !== '' ? Math.min(hi, Math.max(lo, n)) : def; };
@@ -370,7 +398,7 @@ const byName = new Map(TOOLS.map((t) => [t.name, t]));
 const isWrite = (name) => !!(byName.get(name) || {}).write;
 // Corre una herramienta. Devuelve { text, id?, kind?, name? }; los errores "de uso" llegan como { error }.
 async function runTool(name, input, env) {
-  const t = byName.get(name); if (!t) return { error: `No existe la herramienta "${name}".` };
+  const t = byName.get(name); if (!t || (t.pro && !env.pro)) return { error: `No existe la herramienta "${name}".` };
   const a = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
   const missing = (t.input_schema.required || []).filter((k) => a[k] == null || a[k] === '');
   if (missing.length) return { error: `Falta: ${missing.join(', ')}.` };
@@ -381,7 +409,7 @@ async function describe(name, input, env) {
   const t = byName.get(name); if (!t || !t.label) return name;
   try { return t.label(input || {}, await env.data(), env); } catch (_) { return t.title; }
 }
-const forClaude = () => TOOLS.map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
-const forMcp = () => TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.input_schema, annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: false, idempotentHint: !t.write, openWorldHint: false } }));
+const forClaude = (pro = false) => TOOLS.filter((t) => pro || !t.pro).map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
+const forMcp = (pro = false) => TOOLS.filter((t) => pro || !t.pro).map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.input_schema, annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: false, idempotentHint: !t.write, openWorldHint: false } }));
 
 module.exports = { TOOLS, runTool, describe, isWrite, forClaude, forMcp };
