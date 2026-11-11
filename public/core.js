@@ -794,6 +794,17 @@
 
   // ---------- contacto dictado ----------
   // Lo que entendió Claude de "conocí a…" → contacto listo para guardar
+  // Una línea de qué hace y qué busca alguien, sin IA: "Chef, hace catering. Busca un local" → ofrece "Chef, hace
+  // catering" y busca "un local". Si no dice que busca algo, todo va a lo que ofrece.
+  function splitLine(text) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim(); const out = { canHelp: '', seeks: '' }; if (!t) return out;
+    const m = t.match(/(^|[\s.;,])((?:est[aá]\s+|anda\s+)?(?:buscando|busca|necesita))(?![a-zñáéíóú])\s*/i);
+    if (!m) { out.canHelp = t.replace(/[\s.;,]+$/, ''); return out; }
+    const at = m.index + m[1].length;
+    out.canHelp = t.slice(0, at).replace(/[\s.;,:]+$/, '');
+    out.seeks = t.slice(at + m[0].length - m[1].length).replace(/^[\s:]+|[\s.;]+$/g, '');
+    return out;
+  }
   function voiceContact(p, todayStr) {
     const s = (v) => String(v || '').trim();
     const methods = (p.methods || []).filter((m) => m && s(m.value) && METHODS[m.type]).map((m) => ({ type: m.type, value: s(m.value) }));
@@ -820,5 +831,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { splitLine, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

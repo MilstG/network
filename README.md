@@ -4,10 +4,17 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 ## Qué hace
 
+**Armá tu red** (los primeros 10 minutos)
+- Quien recién empieza ve en Hoy cuatro pasos que se tildan solos: traer su agenda (Google, iCloud, LinkedIn o el teléfono), marcar a sus 5 más cercanos, contar su último encuentro y, opcional, activar avisos y calendario. La guía se va cuando están los tres primeros, o cuando la cerrás (se vuelve a mostrar en Ajustes → Tu cuenta).
+- **Tus más cercanos:** después de importar, elegís con quiénes arrancar tocándolos (quedan como Cercanos) y les ponés en una línea qué hacen y qué buscan ("Chef, hace catering. Busca un local"); la app la separa sola en lo que ofrece y lo que busca. Con 3 alcanza para arrancar.
+- **Alta rápida:** un contacto nuevo pide solo el nombre, cuán bien lo conocés y una línea de qué hace y qué busca; el resto está en *Más detalles*. *Guardar y cargar otro* deja el formulario listo para el siguiente.
+- **Encuentro a mano:** cuándo con un toque (hoy, ayer u otra fecha), con quién buscando o creando a alguien ahí mismo, y el pendiente con fecha rápida (mañana, el viernes, en una semana).
+- **Ajustes agrupados:** *Para empezar* (avisos, calendario, instalar como app, con su estado) y *Todo lo demás* (tu cuenta, tus datos, cómo sugiere la app, IA y presupuesto, atajos y conexiones).
+
 **Hoy** (la pantalla de inicio)
 - Lo que conviene hacer hoy: pendientes que vencen, cumpleaños, intros esperando respuesta, novedades de tu gente, quién se enfría y una intro para hacer. Cada cosa se resuelve con un toque o se oculta por hoy.
 - Botones para contar un encuentro, sacarle una foto a una tarjeta o nota, y anotar un pendiente.
-- Aviso a la mañana con lo del día (se puede apagar en Resumen → Hoy).
+- Aviso a la mañana con lo del día (se puede apagar en Ajustes → Avisos).
 
 **Copiloto** (Claude con herramientas)
 - En vez de una pregunta suelta, una conversación: "almorcé con Paula, quedé en pasarle un contador el viernes", "¿a quién estoy descuidando?", "armame una cena de 6 que no se conozcan". Claude busca en tu red las veces que haga falta (contactos, fichas, pendientes, pedidos, intros, caminos) y contesta con nombres concretos.
@@ -25,7 +32,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Colorear por** rubro, temperatura o cercanía, y filtros: núcleo, puentes, se enfrían.
 - **Zoom:** rueda del mouse o pellizco en el celular en los mapas y gráficos; arrastrás para moverte y con doble toque volvés a ver todo.
 - **Evolución:** ▶ reproduce cómo creció la red mes a mes; los nuevos aparecen con un pulso. Pantalla completa para el mapa.
-- **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar. Quién cuenta como puente (gente de 2, 3 o 4+ grupos) se elige en Resumen → Mapa.
+- **Números:** contactos (y nuevos del mes), % de relaciones al día, puentes y cosas para conectar. Quién cuenta como puente (gente de 2, 3 o 4+ grupos) se elige en Ajustes → Cómo sugiere la app.
 - **Bandeja y resumen:** un aviso de encuentros pendientes de registrar y el resumen semanal.
 
 **Dinámicas**
@@ -39,7 +46,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **Conectar**
 - **Pedidos abiertos:** quién lo resuelve, directo o a un salto. Con IA, además, te explica por qué.
 - **Intros sugeridas:** por reglas y por Claude. Al descartar una te pregunta **¿por qué no?**: *ya se conocen* (queda el vínculo), *no tiene sentido* (aprende y sugiere menos cruces de ese tipo), *no es el momento* (vuelve en un mes) o *no me animo*. Las intros que dan fruto también le enseñan qué funciona.
-- **Confirmar la intro con un link:** en cada mensaje de la intro podés sumar un link (`/si/…`) para que la persona responda *Sí, presentame* o *Ahora no* (y deje un comentario) sin bajarse nada. La respuesta queda anotada en la intro y te llega un aviso; cuando dicen que sí los dos, te avisa que ya los podés presentar. Tu nombre para esos links se pone en Resumen → Tu nombre.
+- **Confirmar la intro con un link:** en cada mensaje de la intro podés sumar un link (`/si/…`) para que la persona responda *Sí, presentame* o *Ahora no* (y deje un comentario) sin bajarse nada. La respuesta queda anotada en la intro y te llega un aviso; cuando dicen que sí los dos, te avisa que ya los podés presentar. Tu nombre para esos links se pone en Ajustes → Tu cuenta.
 - **Viajes:** "Voy a Madrid del 10 al 15" → a quién de tu red ver allá (y por qué: se enfría, tiene un pedido, un pendiente…), el mensaje listo para avisar que vas, a quién presentar en persona, quién te puede abrir puertas allá, y Claude te ayuda a pensar el viaje. Hoy te avisa unos días antes.
 - **Eventos:** cargás un evento y quiénes van (elegidos de tu red o pegando la lista de asistentes; los que no están se agregan como contactos). Antes: a quién buscar, qué intros hacer ahí mismo y temas para abrir conversaciones. Después: con quién hablaste (queda como encuentro) y los seguimientos con mensaje listo o pendientes para todos.
 - **Pasar el contacto:** desde la intro, mandale a uno la tarjeta (vCard) del otro, sin tus notas.
@@ -59,7 +66,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - Rubros múltiples con su rol, cercanía, qué ofrece, qué busca ahora y qué le interesa.
 - **Medios de contacto:** varios teléfonos, WhatsApp, emails, Instagram, LinkedIn, Telegram, X, web u otros. Botones para escribir, llamar o copiar.
 - **Ciudad y país:** en el formulario (con sugerencias de lo que ya cargaste; al elegir una ciudad conocida se completa el país). Se ven en la ficha y en Buscar (filtro por lugar). Se pueden cambiar en lote, se importan de vCard y CSV, y Claude los toma de lo que contás. En Dinámicas, *Dónde está tu red*; el mapa se colorea por país; la mesa óptima filtra por ciudad. Para un pedido se prioriza a quien está en la misma ciudad.
-- **Ritmo:** cada cuánto querés hablar con esa persona. Sale de su cercanía (los días de cada nivel se ajustan en Resumen → Ritmo de contacto) o se elige en la ficha con un toque: cada semana, cada mes, cada 3 meses… Si ya tenés varios encuentros registrados, te muestra cada cuánto se hablan de verdad y te ofrece usar eso. **No avisarme** saca a alguien de "se enfría" sin tocar su cercanía. También en lote desde Buscar → Elegir varios → Ritmo.
+- **Ritmo:** cada cuánto querés hablar con esa persona. Sale de su cercanía (los días de cada nivel se ajustan en Ajustes → Cómo sugiere la app) o se elige en la ficha con un toque: cada semana, cada mes, cada 3 meses… Si ya tenés varios encuentros registrados, te muestra cada cuánto se hablan de verdad y te ofrece usar eso. **No avisarme** saca a alguien de "se enfría" sin tocar su cercanía. También en lote desde Buscar → Elegir varios → Ritmo.
 - **Cumpleaños** (con o sin año) y **listas** propias (por ejemplo, "cena" o "inversores") para filtrar en la búsqueda y en la mesa óptima.
 - **Excusa para escribir:** para los que se enfrían, un mensaje listo (cumpleaños, algo que busca y alguien de tu red que lo ayuda, o un pendiente). Con IA, lo redacta Claude.
 - Quién te lo presentó y a quién te presentó.
@@ -69,7 +76,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Árbol de presentaciones:** quién te presentó a quién, quién te abrió más puertas (Dinámicas y #/arbol) y, en cada ficha, a cuántos conociste a través de esa persona.
 - **Quién te lo presentó:** al cargarlo (en el formulario o contando un encuentro), esas dos personas quedan vinculadas en la red automáticamente.
 - **Edición rápida:** tocá qué ofrece, qué busca, qué le interesa o las notas y se editan ahí mismo.
-- **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Resumen → Papelera con sus vínculos e intros.
+- **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Ajustes → Tus datos → Papelera con sus vínculos e intros.
 - **Elegir varios** en Buscar: agregar a una lista, cambiar la cercanía, marcar como privados o borrar.
 
 **Intros paso a paso**
@@ -80,16 +87,16 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - A las 2-3 semanas de una intro, la app (y una notificación) te pregunta si dio fruto. Un toque para marcarlo, o "todavía no" para que vuelva a preguntar más adelante.
 
 **Carga de datos**
-- **Atajo de Siri:** "Oye Siri, anotá en Red…" manda lo que dictás a la bandeja (Resumen → Atajos tiene el paso a paso y el token).
-- **Compartir desde cualquier app (iPhone):** un Atajo en la hoja de compartir manda chats, mails o links a la bandeja (Resumen → Atajos tiene el paso a paso).
+- **Atajo de Siri:** "Oye Siri, anotá en Red…" manda lo que dictás a la bandeja (Ajustes → Atajos y conexiones tiene el paso a paso y el token).
+- **Compartir desde cualquier app (iPhone):** un Atajo en la hoja de compartir manda chats, mails o links a la bandeja (Ajustes → Atajos y conexiones tiene el paso a paso).
 - **Mail reenviado:** con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare) apuntado a `/api/hook/email?token=…`, cada mail cae en la bandeja.
 - **Foto:** una tarjeta personal, una nota a mano o una captura; Claude arma el contacto, los pendientes y lo demás para que lo revises.
 - **Novedades de vida:** cambios de trabajo, mudanzas, hijos… Claude las detecta en lo que contás y te las propone como excusa para escribir.
-- **Link para pedidos:** un link público para que cualquiera te pida una intro; el pedido cae en Conectar (Resumen → Link para que te pidan intros).
+- **Link para pedidos:** un link público para que cualquiera te pida una intro; el pedido cae en Conectar (Ajustes → Atajos y conexiones).
 - **Importar:** archivos vCard (.vcf) o CSV de Google Contacts, iCloud, Outlook o LinkedIn, y en Android la agenda del teléfono. Los posibles repetidos quedan destildados.
 - **Duplicados:** detecta contactos con el mismo nombre, teléfono o email y los une, con su historial completo.
 - **Backups:** uno automático por semana (se guardan los últimos 8, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
-- **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Resumen → Seguridad).
+- **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Ajustes → Tu cuenta).
 - **Contacto por voz:** "Conocí a Juan Pérez en el cumple de Ana, es abogado societario, arma sociedades para startups, vive en Palermo, su WhatsApp es…". Lo dictás (o escribís) y Claude arma la ficha y la **guarda sola**: nombre, rubro y rol, qué ofrece, qué busca, qué le interesa, ciudad y país, teléfono, WhatsApp, mail y redes (entiende números dichos en palabras y "juan arroba gmail punto com"), cumpleaños, cercanía, quién te lo presentó (y los vincula) y dónde se conocieron. Te abre la ficha con un **Deshacer** por si algo salió mal. Si ya lo tenías cargado, te pregunta si sumar los datos (sin pisar nada) o crear otra persona. Está en Hoy (**Contacto**), en el **+** y en el formulario de contacto nuevo, y como acceso directo de la app instalada.
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar.
 - **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
@@ -100,38 +107,38 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Calendario:** cada 30 minutos revisa las reuniones que terminaron y te pregunta cómo fueron.
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
 
-**Resumen semanal:** los lunes a las 9 (hora local), con notificación push. También avisa los cumpleaños del día.
+**Resumen semanal:** los lunes a las 9 (hora local), con notificación push. Se ve en Hoy, al final (*Tu semana*). También avisa los cumpleaños del día.
 
 **Elegir personas:** en todos los lugares donde elegís a alguien (a quién conoce, quién te lo presentó, de quién es un pedido o una idea, con quién es un pendiente, quiénes van sí o sí a la mesa) se busca escribiendo nombre, rubro, ciudad o lista, con flechas y Enter en la compu. Arranca con sugeridos: para "a quién conoce", la gente con la que estuvo en encuentros, quien se lo presentó, los de su rubro y su ciudad. No ofrece a quien ya conoce ni a la persona misma, deja elegir varios de una vez y sumar a alguien nuevo sin salir.
 
-**En la compu:** barra lateral con las secciones, **Agregar**, Buscar y Resumen; el contenido usa el ancho de la pantalla y los paneles se abren centrados, no pegados abajo.
+**En la compu:** barra lateral con las secciones, **Agregar**, Buscar y Ajustes; el contenido usa el ancho de la pantalla y los paneles se abren centrados, no pegados abajo.
 
 **App instalable y sin conexión**
 - Se instala como app (Android, iPhone, escritorio), con accesos directos para registrar un encuentro o buscar.
 - Sin señal, abre con los últimos datos y guarda lo que cargues; lo sincroniza solo cuando vuelve la conexión. Los chats que compartas sin conexión quedan esperando para procesarse.
-- Tema claro u oscuro (automático o a elección en Resumen → Apariencia).
+- Tema claro u oscuro (automático o a elección en Ajustes → Tu cuenta).
 
 **Invitados y red extendida**
-- **Invitar:** desde la ficha de un contacto (o desde Resumen → Administración) creás un link de invitación, de un solo uso y que vence en 7 días. Quien lo abre lee el aviso de qué vas a ver de su red, lo acepta y crea su cuenta con mail y contraseña.
+- **Invitar:** desde la ficha de un contacto (o desde Ajustes → Tu cuenta → Administración) creás un link de invitación, de un solo uso y que vence en 7 días. Quien lo abre lee el aviso de qué vas a ver de su red, lo acepta y crea su cuenta con mail y contraseña.
 - **Su ficha en tu red:** quien acepta queda atado a la ficha desde la que lo invitaste. Si lo invitaste desde Administración, al crear el link (o después, en *Ficha*, mientras no se use) elegís si ya lo tenías cargado; si no, se crea una ficha nueva. Y si alguien que ya usa Red quedó con una ficha nueva, en *Opciones* lo atás a la que ya tenías: por defecto se unen las dos (pasan encuentros, vínculos e intros), o la nueva queda como un contacto más. Una ficha no puede ser de dos personas que usan Red.
 - **Cómo te ven tus invitados:** al aceptar, en la red del invitado se crea una ficha tuya, marcada como quien lo invitó. Siempre lleva tu nombre (sin nombre no se puede invitar), así entiende que sos vos. En Administración elegís si además compartís mail, teléfono, rubro, empresa y ciudad; lo que dejes vacío no se comparte. Si lo cambiás, se completa en las fichas que ya tienen sin pisar lo que cada uno haya cambiado.
 - **La gente que marcaste que conoce:** al entrar, el invitado ve en Hoy a quiénes marcaste vos en tu red que conoce (a mano en su ficha, confirmado en el grafo, una intro que hiciste, "te lo presentó" o el copiloto con tu OK; no los vínculos que salen solos de un encuentro o un grupo de WhatsApp) y elige a quiénes sumar a su red. Solo viajan los nombres: ni teléfonos, ni mails, ni notas; nunca tus privados ni quien pidió no ser ofrecido, ni a quien ya tiene. La ficha nueva queda vinculada a la tuya en su red. Si después marcás a alguien más, se le sugiere; lo que agregó o descartó no se le vuelve a preguntar.
-- **Y al revés:** al aceptar, en la red del invitado se crea una ficha para quien lo invitó. Si ya la tenía (por ejemplo, la importó de su agenda), en Resumen → Tu cuenta la ata a esa: se unen las dos o la nueva queda como un contacto más. Si parece haber otra ficha con el mismo nombre, se lo avisa. Esa ficha nunca cuenta como su red: quien administra no se ve a sí mismo en la red extendida.
+- **Y al revés:** al aceptar, en la red del invitado se crea una ficha para quien lo invitó. Si ya la tenía (por ejemplo, la importó de su agenda), en Ajustes → Tu cuenta la ata a esa: se unen las dos o la nueva queda como un contacto más. Si parece haber otra ficha con el mismo nombre, se lo avisa. Esa ficha nunca cuenta como su red: quien administra no se ve a sí mismo en la red extendida.
 - **Cada invitado tiene su Red aparte:** sus contactos, notas, pendientes, backups y notificaciones son suyos. No ve tus contactos ni los de otros invitados.
 - **Queda como Cercano:** al aceptar, esa persona pasa a Cercano en tu red (si ya era Íntimo, sigue igual) y vos sos su primer contacto.
-- **Red extendida** (Red → *Red extendida*, o Resumen): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
+- **Red extendida** (Red → *Red extendida*, o Ajustes → Tu cuenta): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
 - **Buscar en redes extendidas:** escribís un rubro, rol, empresa o ciudad y busca en las redes de todos tus invitados. Sin escribir nada arranca con **Interesantes**: quién calza con un pedido abierto, con una idea o con lo que busca alguien cercano, quién cubre un rubro que no tenés y a quién conocen dos o más. Cada resultado dice por quién llegás y tiene **Pedir intro**. ¿Quién hace…? y la ficha de cada contacto también miran esas redes.
 - **Qué ves de su red:** de cada contacto, nombre, empresa, rubro, rol, qué ofrece, ciudad y cuán bien lo conoce. Nunca teléfonos, mails, notas, encuentros ni los contactos que marque como privados.
-- **Administración** (Resumen → Administración, solo vos): quién usa Red, cuántos contactos tiene, cuándo aceptó el aviso y cuánta IA usó; pausar el acceso, cambiar su tope de IA o borrar su cuenta; anular invitaciones; habilitar que los invitados vean las redes de los demás (apagado por defecto; al prenderlo se les avisa); tope de consultas a Claude por invitado y por mes (300 por defecto), y el gasto estimado del mes por función.
-- **Si está en contacto (vigencia):** además, el invitado te puede mostrar en rangos si habló con cada contacto hace poco, hace meses o hace más de un año (sale de sus encuentros; nunca fechas ni lo que hablaron). Así la red extendida sabe por quién conviene pedir la intro y te lo dice en cada resultado ("Vía Laura · cercano · hablaron hace poco"). Viene prendido para quien entra con el aviso actual (versión 2) y se apaga en Resumen → Tu cuenta. A quien entró con el aviso anterior se le pregunta una vez al abrir Red; sin su sí no se comparte. Solo lo ve quien administra, nunca los otros invitados. En Administración figura quién lo comparte.
-- **Su cuenta:** cada invitado ve en Resumen → Tu cuenta qué se comparte de su red y puede borrar su cuenta. Sus datos completos solo los baja esa persona (Backups).
+- **Administración** (Ajustes → Tu cuenta → Administración, solo vos): quién usa Red, cuántos contactos tiene, cuándo aceptó el aviso y cuánta IA usó; pausar el acceso, cambiar su tope de IA o borrar su cuenta; anular invitaciones; habilitar que los invitados vean las redes de los demás (apagado por defecto; al prenderlo se les avisa); tope de consultas a Claude por invitado y por mes (300 por defecto), y el gasto estimado del mes por función.
+- **Si está en contacto (vigencia):** además, el invitado te puede mostrar en rangos si habló con cada contacto hace poco, hace meses o hace más de un año (sale de sus encuentros; nunca fechas ni lo que hablaron). Así la red extendida sabe por quién conviene pedir la intro y te lo dice en cada resultado ("Vía Laura · cercano · hablaron hace poco"). Viene prendido para quien entra con el aviso actual (versión 2) y se apaga en Ajustes → Tu cuenta. A quien entró con el aviso anterior se le pregunta una vez al abrir Red; sin su sí no se comparte. Solo lo ve quien administra, nunca los otros invitados. En Administración figura quién lo comparte.
+- **Su cuenta:** cada invitado ve en Ajustes → Tu cuenta qué se comparte de su red y puede borrar su cuenta. Sus datos completos solo los baja esa persona (Backups).
 
 ## IA (Claude)
 - **Etiquetado automático:** cada vez que guardás un contacto, Claude normaliza qué ofrece, qué busca, qué le interesa y su sector, con términos canónicos. Así "capital" y "fondos" coinciden, y también "busca local" con "tiene planta baja comercial". Con esas etiquetas trabaja también el matching local.
 - **Matchmaker semanal:** propone intros, ideas y huecos de la red. Se guarda en cache y se puede refrescar con "Pensar con IA".
-- **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
-- **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Resumen → Privacidad con Claude podés dejar de mandar tus notas.
-- **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Resumen → Administración → Privacidad y uso, con el costo por función, el costo por uso y, para el copiloto, cuántas acciones propuso y cuántas confirmaste.
+- **Lo que aprendí de vos** (Ajustes → Cómo sugiere la app): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
+- **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Ajustes → IA y presupuesto podés dejar de mandar tus notas.
+- **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Administración → Privacidad y uso, con el costo por función, el costo por uso y, para el copiloto, cuántas acciones propuso y cuántas confirmaste.
 - **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
 - **Topes por invitado:** en consultas por mes (300 por defecto) y en dólares por mes (5 por defecto); corta lo que llegue primero. Un pedido al copiloto cuenta como una consulta, por más búsquedas que haga.
 - **Para gastar menos:**
@@ -139,11 +146,11 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
   - Lo automático que no apura (etiquetar contactos, el matchmaker de la semana) se pide **por lotes**, a mitad de precio: las etiquetas llegan en unos minutos y el matchmaker se prepara el domingo para el resumen del lunes. Si la cuenta no soporta lotes, sigue con pedidos directos.
   - Las tareas simples usan un modelo más barato, y el copiloto también para consultas cortas del tipo "¿qué pendientes tengo?" (se apaga en Administración). Redactar un brief o un mensaje corre con esfuerzo bajo.
   - Lo que no cambió no se vuelve a pedir: un brief se guarda hasta una semana y una excusa para escribir hasta tres días, y se rehacen antes si cambia la ficha, hay un encuentro nuevo o cambia la gente relacionada. El matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
-- **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
+- **Contexto "Sobre vos"** (en Ajustes → IA y presupuesto): le dice a Claude qué buscás vos, para que priorice mejor.
 
 ## Red PRO: la red de agentes
 
-Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Resumen → Administración → Privacidad y uso → Versión), apagado por defecto, que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
+Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Administración → Privacidad y uso → Versión), apagado por defecto, que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
 
 **Cómo es un pedido**
 1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").
@@ -157,7 +164,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
 - A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
-- A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. En *Responde solo*, si con todos los que encajan hace más de un año que no hablás, te pregunta antes. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano. Para un invitado, la vigencia cambia si es cercano solo si eligió mostrar si está en contacto con su gente (Resumen → Tu cuenta); si no, se usa solo la cercanía.
+- A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. En *Responde solo*, si con todos los que encajan hace más de un año que no hablás, te pregunta antes. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano. Para un invitado, la vigencia cambia si es cercano solo si eligió mostrar si está en contacto con su gente (Ajustes → Tu cuenta); si no, se usa solo la cercanía.
 
 **Confianza**
 - Es de cada uno sobre cada uno, no un número de la persona. Sale de hechos: intros que llegaron, las que dieron fruto, pedidos sin respuesta, pedidos basura.
@@ -191,13 +198,13 @@ Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de tercer
 
 Red tiene un conector [MCP](https://modelcontextprotocol.io): la conectás una vez y le pedís cosas a Claude desde cualquier conversación ("¿a quién le presento a este tipo?", "anotá que almorcé con Paula"), sin abrir la app.
 
-1. En Red: **Resumen → Claude (MCP) → + Conectar Claude**. Copiá la dirección (`https://tu-red…/mcp/red_…`); se muestra una sola vez.
+1. En Red: **Ajustes → Atajos y conexiones → Claude (MCP) → + Conectar Claude**. Copiá la dirección (`https://tu-red…/mcp/red_…`); se muestra una sola vez.
 2. **App de Claude (web, escritorio, teléfono):** Configuración → Conectores → Agregar conector personalizado → pegá la dirección. No hay que completar OAuth.
 3. **Claude Code:** `claude mcp add --transport http red https://tu-red…/mcp/red_…` (o `https://tu-red…/mcp` con el header `Authorization: Bearer red_…`).
 
 Qué puede hacer: las mismas herramientas que el copiloto. Leer (buscar contactos, ver una ficha, qué hay para hoy, listar pendientes, pedidos, intros, ideas, encuentros, objetivos, viajes y eventos, cómo llegar a alguien) y escribir (crear o actualizar contactos, registrar encuentros, pendientes, pedidos, intros, vínculos, favores, ritmo). Acá las acciones se ejecutan cuando Claude las llama: quien te pide permiso es la app de Claude. No hay ninguna herramienta que borre.
 
-Qué no ve: los contactos privados, ni teléfonos ni mails de nadie, y tus notas solo si las compartís con Claude (Resumen → Privacidad con Claude).
+Qué no ve: los contactos privados, ni teléfonos ni mails de nadie, y tus notas solo si las compartís con Claude (Ajustes → IA y presupuesto).
 
 La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca desde el mismo lugar. Los tokens de los atajos de Siri y mail no sirven para esto (solo pueden dejar cosas en la bandeja), y cada invitado conecta su propia red con su propio token.
 
@@ -218,7 +225,7 @@ La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca
    - Opcional, Face ID detrás de otro dominio o proxy: `RP_ID` (el dominio, ej. `red.midominio.com`) y `APP_ORIGIN` (`https://red.midominio.com`). Por defecto se toman del pedido.
    - Opcional: `APP_TZ`, tu zona horaria (por defecto `America/Argentina/Buenos_Aires`). Define cuándo llega el resumen y cómo se leen las horas del calendario.
 5. **Settings → Networking → Generate Domain**.
-6. Abrilo en el celular, entrá y usá *Agregar a pantalla de inicio*. En iPhone, las notificaciones solo funcionan con la app instalada así. Después, en Resumen → Notificaciones, tocá **Activar**.
+6. Abrilo en el celular, entrá y usá *Agregar a pantalla de inicio*. En iPhone, las notificaciones solo funcionan con la app instalada así. Después, en Ajustes → Avisos, tocá **Activar**.
 
 Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé push: los datos se mantienen.
 
@@ -227,7 +234,7 @@ Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé p
 **Importante:** dejá una sola réplica del servicio. El resumen semanal y la sincronización del calendario corren dentro del servidor.
 
 ## Calendario
-Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Resumen → Calendario.
+Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Ajustes → Calendario.
 
 Para cruzar los invitados con tus contactos, cargá el email en la ficha. Los eventos recurrentes solo cuentan en su primera ocurrencia.
 

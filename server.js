@@ -224,7 +224,7 @@ app.post('/share-target', upload.any(), async (req, res, next) => {
 });
 
 // ---------- tokens para atajos (Siri, mail reenviado) ----------
-// Se crean en Resumen → Atajos; en la base solo queda su SHA-256.
+// Se crean en Ajustes → Atajos y conexiones; en la base solo queda su SHA-256.
 async function tokenOk(tok) {
   if (typeof tok !== 'string' || !/^red_[0-9a-f]{40}$/.test(tok)) return false;
   const { rows } = await pool.query(`SELECT id FROM items WHERE kind='apitoken' AND data->>'hash'=$1 LIMIT 1`, [sha256(tok)]);
@@ -690,7 +690,7 @@ async function budgetGate(bg) {
   if (pct < 1) return;
   if (bg) throw budgetErr('Presupuesto de IA del mes agotado: las tareas automáticas quedan en pausa.');
   if (uidNow()) throw budgetErr('La IA de esta Red llegó a su presupuesto del mes. Tu Red sigue andando sin IA y el mes que viene vuelve.');
-  if (await adminSetting('aiBudgetHard')) throw budgetErr(`Llegaste al presupuesto de IA del mes (US$ ${b}). Para seguir, subilo en Resumen → Administración.`);
+  if (await adminSetting('aiBudgetHard')) throw budgetErr(`Llegaste al presupuesto de IA del mes (US$ ${b}). Para seguir, subilo en Administración (Ajustes → IA y presupuesto).`);
 }
 // qué salió del copiloto este mes (para ver si lo que cuesta rinde)
 async function bumpAgent(add) {
@@ -795,7 +795,7 @@ app.delete('/api/admin/users/:id', adminOnly, async (req, res, next) => {
   try { const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' }); await deleteUser(u.id); res.json({ ok: true }); } catch (e) { next(e); }
 });
 // A propósito no hay forma de bajar la red completa de un invitado desde acá: el aviso que aceptó dice que el dueño
-// no ve sus teléfonos, mails ni notas. Cada invitado baja sus datos desde su propio Resumen › Backups.
+// no ve sus teléfonos, mails ni notas. Cada invitado baja sus datos desde sus propios Ajustes › Tus datos.
 app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
     if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
@@ -817,7 +817,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
       await setSetting('shareOthers', on);
       if (on && !was) { // cambia lo que aceptaron al crear la cuenta: se les avisa
         const host = await hostName();
-        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Resumen.`, url: '/#/resumen' })).catch(() => {});
+        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Ajustes › Tu cuenta.`, url: '/#/resumen/cuenta' })).catch(() => {});
       }
     }
     res.json({ ok: true });
@@ -972,7 +972,7 @@ async function snapshot(reason) {
 async function mailBackup(data) {
   if (!isAdmin() || !process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false; // el mail de backups es del dueño: la red de un invitado no se le manda
   const t = nodemailer.createTransport(process.env.SMTP_URL);
-  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Resumen → Tus datos → Restaurar.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
+  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Ajustes → Tus datos → Restaurar.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
   return true;
 }
 app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
@@ -1051,7 +1051,7 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { onb: (await getSetting('onb')) || {}, push: (await pool.query(`SELECT 1 FROM items WHERE kind='pushsub' LIMIT 1`)).rows.length > 0, about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -1173,6 +1173,8 @@ async function purgeTrash() {
 app.put('/api/settings', async (req, res, next) => {
   try {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
+    // Armá tu red (Hoy): ocultar la tarjeta, o dar por buena la elección con 3 cercanos en vez de 5
+    if ('onb' in req.body) { const o = req.body.onb || {}; const cur = (await getSetting('onb')) || {}; await setSetting('onb', { ...cur, ...('hidden' in o ? { hidden: !!o.hidden } : {}), ...('enough' in o ? { enough: !!o.enough } : {}) }); }
     if ('icsUrl' in req.body) await setSetting('icsUrl', String(req.body.icsUrl || '').trim());
     if (Array.isArray(req.body.notDup)) await setSetting('notDup', req.body.notDup.map(String).slice(-2000));
     if (Array.isArray(req.body.myEmails)) await setSetting('myEmails', req.body.myEmails.map((x) => String(x).trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+$/.test(x)).slice(0, 10));
@@ -2112,7 +2114,7 @@ app.post('/api/push/subscribe', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: 'Las notificaciones funcionan.', url: '/#/resumen' }) }); } catch (e) { next(e); } });
+app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: 'Las notificaciones funcionan.', url: '/#/resumen/avisos' }) }); } catch (e) { next(e); } });
 
 // ---------- calendario (ICS) ----------
 const parseIcs = lib.parseIcs;
@@ -2148,7 +2150,7 @@ async function assertPublicUrl(url) {
   const priv = (a) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || /^(::1?$|f[cd]|fe[89ab]|::ffff:)/i.test(a);
   if (!addrs.length || addrs.some((x) => priv(x.address))) throw new Error('No puedo leer esa dirección de calendario');
 }
-// el calendario del servidor (CALENDAR_ICS_URL) es el del dueño; cada invitado carga el suyo en Resumen
+// el calendario del servidor (CALENDAR_ICS_URL) es el del dueño; cada invitado carga el suyo en Ajustes → Calendario
 const icsEnv = () => (isAdmin() ? process.env.CALENDAR_ICS_URL || '' : '');
 // un solo sondeo a la vez por usuario (el tick, Hoy y "sincronizar" pueden coincidir): si no, se duplican bandeja y avisos
 const calendarPollOnce = () => { const t = tstate(); return t.calPolling || (t.calPolling = calendarPoll().finally(() => { t.calPolling = null; })); };
@@ -2245,7 +2247,7 @@ async function tick() {
     if (!idle && now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
       const dg = await buildDigest(true);
-      await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/resumen' });
+      await pushAll({ title: 'Tu semana en la red', body: dg.text.slice(0, 180), url: '/#/hoy' });
     }
     // "Hoy": un aviso a la mañana con lo que hay para hacer (pendientes que vencen, cumpleaños, intros esperando respuesta)
     const daily = (await getSetting('dailyPush')) !== false;
@@ -2316,7 +2318,7 @@ async function mcpMessage(m, env) {
 app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) => {
   try {
     if (limited(req, 'mcp', 900, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Demasiados pedidos'));
-    if (!(await byMcpToken(req))) return res.status(401).set('WWW-Authenticate', 'Bearer').json(rpcErr(null, -32001, 'Token inválido. Creá uno en Red → Resumen → Claude (MCP).'));
+    if (!(await byMcpToken(req))) return res.status(401).set('WWW-Authenticate', 'Bearer').json(rpcErr(null, -32001, 'Token inválido. Creá uno en Red → Ajustes → Atajos y conexiones → Claude (MCP).'));
     pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text) WHERE kind='apitoken' AND data->>'hash'=$1`, [sha256(mcpToken(req)), new Date().toISOString()]).catch(() => {});
     const batch = Array.isArray(req.body); const msgs = (batch ? req.body : [req.body]).slice(0, 50);
     const env = await toolEnv(); const out = [];

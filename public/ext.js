@@ -173,7 +173,7 @@ function extBanner() {
 }
 const extSearchLink = () => (members().length ? `<button class="btn sm full" style="margin-bottom:10px" data-go="extendida/buscar">Buscar también en redes extendidas · ${plural(extIndex().fresh.length, 'persona', 'personas')}</button>` : '');
 function extContactCard(c) {
-  if (!isOwner()) return c.host ? `<div class="card small" style="margin-top:14px;color:var(--tx2);line-height:1.45">${esc(firstName(c.name))} te invitó a Red y ve tu red (${SHARED_FIELDS.replace('la conoce', 'conocés a cada persona')}). El detalle está en Resumen › Tu cuenta.</div>` : '';
+  if (!isOwner()) return c.host ? `<div class="card small" style="margin-top:14px;color:var(--tx2);line-height:1.45">${esc(firstName(c.name))} te invitó a Red y ve tu red (${SHARED_FIELDS.replace('la conoce', 'conocés a cada persona')}). El detalle está en Ajustes › Tu cuenta.</div>` : '';
   const m = c.memberId ? memberById(c.memberId) : null;
   if (m) { const st = memberStats(m); return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>Usa Red</b><div class="tiny muted">Ves su red: ${plural(st.total, 'persona', 'personas')}, ${st.fresh} nuevas para vos</div></div><button class="btn sm primary" data-go="extendida/${m.member}">Ver su red</button></div>`; }
   if (c.memberId || c.private) return '';
@@ -236,7 +236,7 @@ function askVig(me) {
   try { const k = 'red.vigAsk'; if (localStorage.getItem(k) === new Date().toISOString().slice(0, 10)) return; localStorage.setItem(k, new Date().toISOString().slice(0, 10)); } catch (_) {}
   openSheet(`<h2>¿Le mostrás a quien te invitó si estás en contacto con tu gente?</h2>
   <div class="small" style="line-height:1.5;color:var(--tx2)">Hoy ve de tus contactos el nombre, la empresa, el rubro, qué ofrece, la ciudad y cuán bien conocés a cada uno. Red puede sumar, <b style="color:var(--tx)">en rangos</b>, si hablaste con cada uno hace poco, hace meses o hace más de un año.</div>
-  <ul class="small" style="margin:10px 0;padding-left:20px;line-height:1.5;color:var(--tx2)"><li>Sirve para que, cuando necesite llegar a alguien, te pida la intro solo si estás en contacto.</li><li>Nunca ve fechas, ni lo que hablaron, ni tus notas.</li><li>Los otros invitados no lo ven.</li><li>Lo cambiás cuando quieras en Resumen › Tu cuenta.</li></ul>
+  <ul class="small" style="margin:10px 0;padding-left:20px;line-height:1.5;color:var(--tx2)"><li>Sirve para que, cuando necesite llegar a alguien, te pida la intro solo si estás en contacto.</li><li>Nunca ve fechas, ni lo que hablaron, ni tus notas.</li><li>Los otros invitados no lo ven.</li><li>Lo cambiás cuando quieras en Ajustes › Tu cuenta.</li></ul>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="xvigask" data-v="off">No, gracias</button><button type="button" class="btn primary grow" data-act="xvigask" data-v="on">Sí, mostrarle</button></div>`);
 }
 
@@ -359,7 +359,7 @@ function sheetUser(u) {
   <button type="button" class="btn full" style="margin-top:8px" data-act="xulink" data-id="${u.id}">Atar a esta ficha</button>
   <div class="col" style="margin-top:14px"><button type="button" class="btn full" data-act="xpause" data-id="${u.id}" data-v="${u.status === 'paused' ? 'active' : 'paused'}">${u.status === 'paused' ? 'Devolverle el acceso' : 'Pausar su acceso'}</button>
   <button type="button" class="btn full danger" data-act="xuserdel" data-id="${u.id}">Borrar su cuenta y su red</button></div>
-  <div class="tiny muted" style="margin-top:10px;line-height:1.45">En pausa no puede entrar, pero su red sigue guardada y la seguís viendo. Borrar la cuenta elimina su red para siempre; en tu red sigue como contacto. Sus datos completos solo los puede bajar esa persona, desde su Resumen.</div>
+  <div class="tiny muted" style="margin-top:10px;line-height:1.45">En pausa no puede entrar, pero su red sigue guardada y la seguís viendo. Borrar la cuenta elimina su red para siempre; en tu red sigue como contacto. Sus datos completos solo los puede bajar esa persona, desde sus Ajustes › Tus datos.</div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button></div>`);
 }
 
@@ -412,7 +412,7 @@ document.addEventListener('click', async (e) => {
       case 'xuser': { const u = S.adm?.users.find((x) => x.id === +d.id); if (u) sheetUser(u); return; }
       case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); if (v !== '' && !/^\d+$/.test(v)) return toast('Poné un número, o dejalo vacío para usar el tope general'); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast('Tope guardado'); return loadAdmin(); }
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? 'Acceso en pausa' : 'Acceso devuelto'); await loadAdmin(); return reload().then(render);
-      case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(`¿Borrar la cuenta de ${u.name} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde su Resumen antes.`)) return;
+      case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(`¿Borrar la cuenta de ${u.name} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde sus Ajustes › Tus datos antes.`)) return;
         await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast('Cuenta borrada'); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
       case 'xpro': await api('PUT', '/api/admin/settings', { pro: el.checked }); S.me = { ...S.me, pro: el.checked }; try { localStorage.setItem('red.me', JSON.stringify(S.me)); } catch (_) {} S.pro = null; toast(el.checked ? 'Red PRO prendida' : 'Red PRO apagada: queda LITE'); await loadAdmin(); return render();
       case 'xbudget': await api('PUT', '/api/admin/settings', { aiBudget: document.getElementById('xbudget').value.trim() }); toast('Presupuesto guardado'); return loadAdmin();

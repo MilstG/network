@@ -512,3 +512,13 @@ test('ritmo sugerido: sale de cada cuánto se hablaron de verdad', () => {
   assert.deepEqual(K.suggestCadence(['2026-01-01', '2026-02-10', '2026-03-25', '2026-05-01', '2026-05-01']), { median: 40, days: 30, count: 4 });
   assert.equal(K.suggestCadence(['2026-01-01', '2026-01-08', '2026-01-16', 'mal']).days, 7);
 });
+
+test('una línea de qué hace y qué busca: se separa sola en lo que ofrece y lo que busca', () => {
+  assert.deepEqual(K.splitLine('Chef, hace catering. Busca un local'), { canHelp: 'Chef, hace catering', seeks: 'un local' });
+  assert.deepEqual(K.splitLine('Inversor ángel, anda buscando deals de salud'), { canHelp: 'Inversor ángel', seeks: 'deals de salud' });
+  assert.deepEqual(K.splitLine('Contadora; necesita clientes pyme'), { canHelp: 'Contadora', seeks: 'clientes pyme' });
+  assert.deepEqual(K.splitLine('Está buscando trabajo'), { canHelp: '', seeks: 'trabajo' });
+  assert.deepEqual(K.splitLine('Médico'), { canHelp: 'Médico', seeks: '' });
+  assert.deepEqual(K.splitLine('Buscador de talentos, ofrece headhunting'), { canHelp: 'Buscador de talentos, ofrece headhunting', seeks: '' }, '"buscador" no es "busca"');
+  assert.deepEqual(K.splitLine('  '), { canHelp: '', seeks: '' });
+});

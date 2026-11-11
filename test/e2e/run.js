@@ -114,7 +114,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('#sheet [data-act=rcdone]'); await wait(700); d = await data(); ok(d.tasks.find((t) => t.id === rem.id).done === true, 'registrar el mensaje cierra el recordatorio');
 
     console.log('Contacto nuevo presentado por alguien');
-    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.fill('#f-name', 'Dani Nuevo'); await p.fill('#f-by-q', 'ana ab'); await wait(150); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]'); await wait(800);
+    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.fill('#f-name', 'Dani Nuevo'); await p.click('[data-act=fmore]'); await p.fill('#f-by-q', 'ana ab'); await wait(150); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]:not([data-again])'); await wait(800);
     d = await data(); const dani = d.contacts.find((c) => c.name === 'Dani Nuevo');
     ok(d.relations.some((r) => [r.a, r.b].sort().join() === [dani.id, ana.id].sort().join()), 'se crea el vínculo con quien lo presentó');
 
@@ -126,7 +126,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/conectar'); await wait(400);
     if (await p.locator('[data-act=dismiss]').count()) {
       await p.click('[data-act=dismiss] >> nth=0'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
-      await p.goto(U + '#/resumen'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
+      await p.goto(U + '#/resumen/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
       await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
     } else ok(false, 'había sugerencias para descartar');
 
@@ -429,7 +429,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/dinamicas'); await wait(600); ok(await p.locator('.section:has-text("Lo que te dio tu red")').count() === 1, 'Dinámicas: lo que te dio tu red por trimestre');
 
     console.log('Red de un socio');
-    await p.goto(U + '#/resumen'); await wait(900);
+    await p.goto(U + '#/resumen/conexiones'); await wait(900);
     const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 8000 }).catch(() => null), p.click('[data-act=sharenet]')]);
     const sh = dl ? JSON.parse(require('fs').readFileSync(await dl.path(), 'utf8')) : null;
     ok(sh && sh.kind === 'red-share' && sh.people.length && !JSON.stringify(sh).includes('5555') && !JSON.stringify(sh).includes('ana@abre.com'), 'descarga tu red sin teléfonos ni mails');
@@ -684,7 +684,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let md2 = (await mget('/api/all')).body; const hc = md2.contacts.find((c) => c.host);
       const ya = (await msend('POST', '/api/contact', { name: hc.name, closeness: 3, company: 'Su empresa' })).body;
       await msend('POST', '/api/interaction', { date: '2026-09-01', contactIds: [hc.id], summary: 'charla con quien me invitó' });
-      await mp.goto(U + '#/resumen'); await mp.reload(); await mp.waitForTimeout(1500);
+      await mp.goto(U + '#/resumen/cuenta'); await mp.reload(); await mp.waitForTimeout(1500);
       ok(await mp.locator('[data-act=xhost]').count() === 1 && await mp.locator('text=Parece que ya tenías otra ficha suya').count() === 1, 'la invitada ve quién es en su red quien la invitó, y si parece tener otra ficha suya');
       await mp.click('[data-act=xhost]'); await mp.waitForTimeout(300);
       ok(await mp.locator(`.cpick[data-cp="xh-c"] .cp-chip:has-text("${hc.name}")`).count() === 1 && await mp.locator('#xh-merge').count() === 1, 'y puede elegir esa ficha');
@@ -743,6 +743,50 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.click('[data-act=xinvite]'); await wait(300);
       ok(await p.locator('.cpick[data-cp="xi-c"]').count() === 1, 'al invitar a alguien se puede elegir su ficha');
       await p.click('[data-act=close]'); await wait(200);
+      // Armá tu red: alguien que recién entra, con la red vacía (Nora), hace los primeros pasos
+      { const nctx = await browser.newContext({ viewport: { width: 390, height: 844 } }); const ci = ncookie.indexOf('='); await nctx.addCookies([{ name: ncookie.slice(0, ci), value: ncookie.slice(ci + 1), url: U }]);
+        const np = await nctx.newPage(); np.on('pageerror', (e) => errs.push('nora: ' + e.message)); np.on('dialog', (dg) => dg.accept()); const nw = (ms = 600) => np.waitForTimeout(ms);
+        const nget = async (u) => (await np.request.get(U + u)).json(); const yday = new Date(Date.now() - 864e5 - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+        await np.goto(U + '#/hoy'); await nw(1500);
+        ok(await np.locator('#onb:has-text("0 de 4")').count() === 1 && await np.locator('h1:has-text("Hola, Nora")').count() === 1 && await np.locator('#onb [data-go=importar]').count() === 1, 'Armá tu red: quien recién entra ve los 4 pasos y arranca por traer su agenda');
+        // alta rápida
+        await np.goto(U + '#/editar/nuevo'); await nw(); await np.click('#fc button[type=submit]:not([data-again])'); await nw(300);
+        ok(await np.locator('#f-name[aria-invalid=true]').count() === 1 && await np.locator('#f-name-err:visible').count() === 1 && await np.locator('#f-more.hidden').count() === 1, 'alta rápida: sin nombre no guarda y lo dice ahí mismo; los detalles quedan plegados');
+        await np.fill('#f-name', 'Rita Rápida'); await np.fill('#f-line', 'Diseñadora gráfica. Busca clientes de gastronomía'); await np.click('#fc button[data-again]'); await nw(900);
+        let nd = await nget('api/all'); const rita = nd.contacts.find((c) => c.name === 'Rita Rápida');
+        ok(rita && rita.canHelp === 'Diseñadora gráfica' && rita.seeks === 'clientes de gastronomía' && (await np.inputValue('#f-name')) === '' && /editar\/nuevo/.test(np.url()), 'una línea alcanza (ofrece y busca), y "Guardar y cargar otro" deja el formulario listo para el siguiente');
+        // traer la agenda
+        await np.request.post(U + 'api/contacts/bulk', { data: { contacts: ['Abel Uno', 'Bea Dos', 'Ciro Tres', 'Dora Cuatro', 'Emi Cinco', 'Fabi Seis', 'Gus Siete', 'Hebe Ocho', 'Ines Nueve', 'Joel Diez'].map((n) => ({ name: n, closeness: 2 })) } });
+        await np.goto(U + '#/hoy'); await np.reload(); await nw(1500);
+        ok(await np.locator('#onb:has-text("1 de 4")').count() === 1 && await np.locator('#onb:has-text("Trajiste tu agenda")').count() === 1 && await np.locator('#onb [data-go=cercanos]').count() === 1, 'con la agenda adentro, el paso 1 se tilda solo y sigue elegir a los cercanos');
+        // elegir cercanos
+        await np.click('#onb [data-go=cercanos]'); await nw();
+        for (const n of ['Abel Uno', 'Bea Dos', 'Ciro Tres']) { await np.click(`.cer-row:has-text("${n}")`); await nw(500); }
+        const abel = (await nget('api/all')).contacts.find((c) => c.name === 'Abel Uno');
+        await np.fill(`#cer-l-${abel.id}`, 'Contador, lleva pymes. Busca clientes'); await np.press(`#cer-l-${abel.id}`, 'Tab'); await nw(800);
+        nd = await nget('api/all'); const chosen = nd.contacts.filter((c) => (c.closeness || 2) >= 4 && !c.host);
+        ok(chosen.length === 3 && nd.contacts.find((c) => c.name === 'Abel Uno').seeks === 'clientes' && await np.locator('.footbar:has-text("3 de 5")').count() === 1 && await np.locator('[data-act=cerenough]').count() === 1, 'tocar a alguien lo deja como Cercano y una línea completa qué hace y qué busca');
+        await np.click('.cer-row:has-text("Ciro Tres")'); await nw(500); await np.click('.cer-row:has-text("Ciro Tres")'); await nw(500);
+        ok(((await nget('api/all')).contacts.find((c) => c.name === 'Ciro Tres').closeness) === 4, 'destildar y volver a tildar funciona');
+        await np.click('[data-act=cerenough]'); await nw(900);
+        ok(/#\/hoy/.test(np.url()) && await np.locator('#onb:has-text("2 de 4")').count() === 1 && await np.locator('#onb [data-go=encuentro]').count() === 1, '"Con 3 alcanza" da el paso por hecho y sigue contar un encuentro');
+        // contar un encuentro creando a alguien ahí mismo
+        await np.click('#onb [data-go=encuentro]'); await nw();
+        await np.click('#e-when [data-act=ewhen]:has-text("Ayer")'); await np.fill('#e-who-q', 'Paula Nueva'); await nw(300); await np.click('.cpick[data-cp="e-who"] [data-act=cpnew]'); await nw(800);
+        await np.fill('#e-who-q', 'abel'); await nw(300); await np.press('#e-who-q', 'Enter'); await nw(300);
+        await np.fill('#e-sum', 'Almuerzo en Núñez'); await np.fill('#e-pend', 'Pasarle el contacto de Abel'); await nw(400); await np.click('#e-due [data-act=edue]:has-text("Mañana")'); await np.click('#fe button[type=submit]'); await nw(1200);
+        nd = await nget('api/all'); const paula = nd.contacts.find((c) => c.name === 'Paula Nueva'); const it = nd.interactions.find((i) => i.summary === 'Almuerzo en Núñez');
+        ok(paula && it && it.date === yday && it.contactIds.includes(paula.id) && it.contactIds.includes(abel.id) && nd.tasks.some((t) => t.title === 'Pasarle el contacto de Abel' && t.due > yday), 'encuentro: ayer con un toque, con alguien creado ahí mismo y el pendiente con fecha');
+        await np.goto(U + '#/hoy'); await nw(1200);
+        ok(await np.locator('#onb').count() === 0 && await np.locator('.section:has-text("Tu semana")').count() === 1, 'con los tres pasos hechos, la guía se va de Hoy (y el resumen de la semana vive ahí)');
+        // ajustes agrupados
+        await np.goto(U + '#/resumen'); await nw(1000);
+        ok(await np.locator('.res-item').count() >= 7 && await np.locator('.res-item[href="#/resumen/avisos"]:has-text("Activar")').count() === 1 && await np.locator('.section:has-text("Tu semana")').count() === 0, 'ajustes agrupados: para empezar (con su estado) y todo lo demás');
+        await np.click('.res-item[href="#/resumen/sugerencias"]'); await nw(800);
+        ok(await np.locator('.section:has-text("Ritmo de contacto")').count() === 1 && await np.locator('.section:has-text("Sugerencias de intros")').count() === 1, 'cada grupo abre su página con las opciones de siempre');
+        await np.request.put(U + 'api/settings', { data: { onb: { hidden: true } } }); await np.goto(U + '#/resumen/cuenta'); await np.reload(); await nw(1200);
+        ok(await np.locator('[data-act=onbshow]').count() === 1, 'si la guía se ocultó, se puede volver a mostrar desde Tu cuenta');
+        await nctx.close(); }
       await api('DELETE', '/api/admin/users/' + nu.id); }
     await api('DELETE', '/api/admin/users/' + lm.member);
     d = await data();
