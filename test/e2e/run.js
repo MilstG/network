@@ -155,7 +155,17 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('Descartar y lo aprendido');
     await p.goto(U + '#/conectar'); await wait(400);
     if (await p.locator('[data-act=dismiss]').count()) {
+      ok(/Chance de que sirva: (alta|media|baja)/.test(await p.locator('.card:has([data-act=dismiss])').first().innerText()), 'cada sugerencia dice qué chance tiene de servir');
       await p.click('[data-act=dismiss] >> nth=0'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
+      { const all = await api('GET', '/api/all'); const it = all.intros.find((i) => i.status === 'descartada' && i.why === 'sin-sentido');
+        ok(!!it && it.sig && it.sig.v === 1 && typeof it.sig.biz === 'number' && typeof it.sig.cl === 'number' && Array.isArray(it.tokens) && it.tokens.length > 0, 'la intro descartada guarda las señales del momento y sus palabras');
+        ok(Array.isArray(all.settings.sugLog) && all.settings.sugLog.length > 0 && all.settings.sugLog.every((x) => /^\d+-\d+$/.test(x.k) && x.n >= 1 && x.sig), 'queda anotado qué sugerencias se mostraron'); }
+      await p.goto(U + '#/ajustes/sugerencias'); await wait(800);
+      ok((await p.locator('.section:has-text("Chance de que una intro sirva") + .card').innerText()).includes('Aprendió de 1 intro tuya'), 'el predictor cuenta de cuántas intros aprendió');
+      await p.click('[data-act=sharestats]'); await wait(900);
+      { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === true && st.collective && Object.keys(st.collective).length === 0, 'al sumarse a lo colectivo no recibe cruces que aportó una sola persona'); }
+      await p.click('[data-act=sharestats]'); await wait(900);
+      { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === false && st.collective === null, 'apagado, no comparte ni recibe'); }
       await p.goto(U + '#/ajustes/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
       await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
     } else ok(false, 'había sugerencias para descartar');

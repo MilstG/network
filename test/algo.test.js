@@ -1,0 +1,224 @@
+// El motor de sugerencias: sinónimos, negaciones, vigencia de lo que busca, aprendizaje, variedad, predictor de fruto,
+// capa colectiva, caminos alternativos y vínculos probables. Al final, una prueba de calidad sobre una red de ejemplo.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const K = require('../public/core.js');
+const A = require('../agents.js');
+
+const tk = (o = '', s = '', i = '', sf) => { const O = K.phraseTokens(o), S = K.phraseTokens(s), I = K.phraseTokens(i); return { o: O.all, oh: O.head, s: S.all, sh: S.head, i: I.all, ih: I.head, ...(sf != null ? { sf } : {}) }; };
+const flat = () => 1;
+
+test('raíces: "marketplace" ya no se confunde con "marketing"', () => {
+  assert.deepEqual(K.overlap(K.tokens('marketing digital'), K.tokens('vende en un marketplace')), []);
+  assert.deepEqual(K.overlap(K.tokens('marketplace'), K.tokens('marketplaces')), ['mktplc']);
+});
+
+test('negaciones: lo que viene después de "ya no" o "no" no cuenta', () => {
+  assert.deepEqual([...K.phraseTokens('ya no busca socio').all], []);
+  assert.deepEqual([...K.phraseTokens('inversores, no socios').all], ['invers']);
+  assert.deepEqual([...K.phraseTokens('local en Palermo, nunca franquicias').all].sort(), ['local', 'palerm']);
+  assert.ok(K.phraseTokens('productos sin gluten').all.has('gluten'), '"sin" no es una negación de lo que ofrece');
+  const m = K.matchPair(tk('socio inversor'), tk('', 'ya no busca socio'), flat);
+  assert.equal(m.ok, false);
+});
+
+test('sinónimos: "abogado" ofrece lo que busca quien pide "asesoría legal"', () => {
+  const a = tk('abogado societario'), b = tk('', 'legal, para armar la sociedad');
+  assert.deepEqual(K.candidatePairs([{ id: 1, ...a }, { id: 2, ...b }]), [[1, 2]]);
+  const m = K.matchPair(a, b, flat);
+  assert.equal(m.ok, true); assert.deepEqual(m.ab, ['abogad'], 'la palabra que se muestra es la de quien ofrece');
+  const exact = K.matchPair(tk('abogado'), tk('', 'abogado'), flat);
+  assert.ok(exact.biz > K.matchPair(tk('abogado'), tk('', 'legal'), flat).biz, 'la palabra exacta vale más que el sinónimo');
+  assert.equal(K.matchPair(tk('abogado'), tk('', 'pediatra'), flat).ok, false);
+  assert.ok(K.matchTokens(m).includes('legal') && K.matchTokens(m).includes('abogad'), 'aprende de las palabras de los dos lados');
+});
+
+test('una búsqueda vieja pesa menos que una recién confirmada', () => {
+  const fresh = K.matchPair(tk('contador'), tk('', 'contador', '', 1), flat);
+  const old = K.matchPair(tk('contador'), tk('', 'contador', '', K.seeksFactor({ seeks: 'vieja' })), flat);
+  assert.ok(old.biz < fresh.biz * 0.5); assert.equal(old.stale, true); assert.equal(fresh.stale, false);
+  assert.equal(K.seeksFactor({ seeks: 'vigente' }), 1); assert.equal(K.seeksFactor({ seeks: null }), 1);
+  assert.equal(K.matchPair(tk('contador'), tk('', 'contador', '', 0.4), flat, 'estricta').ok, false, 'en estricta, una búsqueda vieja sola no alcanza');
+});
+
+test('learnedWeights: no depende del orden, reparte la culpa y olvida con el tiempo', () => {
+  const xs = [{ status: 'descartada', why: 'sin-sentido', tokens: ['a'], date: '2026-01-01' }, { status: 'dio_fruto', tokens: ['a'], date: '2026-02-01' }, { status: 'descartada', why: 'sin-sentido', tokens: ['a'], date: '2026-03-01' }];
+  assert.equal(K.learnedWeights(xs)('a'), K.learnedWeights(xs.slice().reverse())('a'));
+  const one = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['x'] }]);
+  const many = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['x', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'] }]);
+  assert.ok(one('x') < many('x') && many('x') < 1, 'un descarte con 9 palabras culpa menos a cada una');
+  const now = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['x'], date: '2026-10-01' }], '2026-11-01');
+  const longAgo = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['x'], date: '2022-10-01' }], '2026-11-01');
+  assert.ok(now('x') < longAgo('x'), 'lo de hace 4 años casi no pesa');
+});
+
+test('outcomeBoost: "no me animo" y "ya se conocen" no bajan el cruce de rubros', () => {
+  const g = (id) => (id < 10 ? 'A' : 'B');
+  const mk = (why) => [1, 2, 3, 4].map(() => ({ a: 1, b: 11, status: 'descartada', ...(why ? { why } : {}) }));
+  assert.equal(K.outcomeBoost(mk('miedo'), g)('A', 'B'), 1);
+  assert.equal(K.outcomeBoost(mk('conocidos'), g)('A', 'B'), 1);
+  const nonsense = K.outcomeBoost(mk('sin-sentido'), g)('A', 'B'), declined = K.outcomeBoost(mk(''), g)('A', 'B');
+  assert.ok(nonsense < 0.8); assert.ok(declined < 1 && declined > nonsense, 'que alguno diga que no pesa la mitad');
+  const old = K.outcomeBoost(mk('sin-sentido').map((x) => ({ ...x, date: '2018-01-01' })), g, '2026-11-01')('A', 'B');
+  assert.ok(old > nonsense, 'lo viejo pesa menos');
+});
+
+test('diversify: una persona no ocupa toda la lista', () => {
+  const xs = [{ a: 1, b: 2, p: 0.9 }, { a: 1, b: 3, p: 0.88 }, { a: 1, b: 4, p: 0.86 }, { a: 5, b: 6, p: 0.8 }, { a: 7, b: 8, p: 0.7 }];
+  const out = K.diversify(xs, { key: 'p' });
+  assert.deepEqual(out.map((x) => x.a + '-' + x.b), ['1-2', '5-6', '7-8', '1-3', '1-4']);
+  assert.equal(K.diversify(xs, { key: 'p', max: 2 }).length, 2);
+  assert.equal(K.diversify([], { key: 'p' }).length, 0);
+});
+
+test('predictor de fruto: de fábrica ordena con sentido', () => {
+  const F = K.fruitModel([]);
+  const strong = { biz: 8, cl: 4, fr: 1, cm: 2 }, weak = { soft: 1, cl: 2, fr: 0 };
+  assert.ok(F.predict(strong) > 0.6 && F.predict(weak) < 0.25, `${F.predict(strong)} / ${F.predict(weak)}`);
+  assert.ok(F.predict({ ai: 9, cl: 3 }) > F.predict({ ai: 5, cl: 3 }));
+  assert.ok(F.predict({ biz: 4, ob: 1.4 }) > F.predict({ biz: 4, ob: 0.7 }));
+  assert.ok(F.predict({ biz: 4, co: 0.6 }) > F.predict({ biz: 4, co: null }) && F.predict({ biz: 4, co: null }) > F.predict({ biz: 4, co: 0.05 }));
+  assert.equal(F.n, 0); assert.deepEqual(F.learned, []);
+  assert.equal(K.fruitBand(0.7), 'alta'); assert.equal(K.fruitBand(0.5), 'media'); assert.equal(K.fruitBand(0.1), 'baja');
+});
+
+test('predictor de fruto: aprende de tus resultados, y con pocos casi no se mueve', () => {
+  // en esta red, lo que da fruto son los amigos en común; el cruce de texto no predice nada
+  const ex = [];
+  for (let i = 0; i < 40; i++) { const cm = i % 2 ? 3 : 0; ex.push({ sig: { biz: (i % 5) * 2, cm, cl: 3 }, status: cm ? 'dio_fruto' : 'no_funciono' }); }
+  const base = K.fruitModel([]), F = K.fruitModel(ex);
+  const d = (M) => M.predict({ biz: 4, cm: 3, cl: 3 }) - M.predict({ biz: 4, cm: 0, cl: 3 });
+  assert.ok(d(F) > d(base) + 0.2, `los amigos en común pesan más: ${d(F)} vs ${d(base)}`);
+  assert.equal(F.learned[0].key, 'cm'); assert.ok(F.learned[0].delta > 0);
+  const few = K.fruitModel(ex.slice(0, 2));
+  assert.ok(Math.abs(few.predict({ biz: 4, cl: 3 }) - base.predict({ biz: 4, cl: 3 })) < 0.08, 'dos ejemplos no dan vuelta el modelo');
+  assert.deepEqual(K.fruitModel(ex).weights, K.fruitModel(ex).weights, 'determinista');
+});
+
+test('fruitLabel: qué enseña cada intro', () => {
+  assert.equal(K.fruitLabel({ status: 'dio_fruto' }).y, 1);
+  assert.equal(K.fruitLabel({ status: 'descartada', why: 'sin-sentido' }).y, 0);
+  assert.equal(K.fruitLabel({ status: 'descartada', why: 'miedo' }), null);
+  assert.ok(K.fruitLabel({ status: 'descartada' }).w < 1, 'alguno dijo que no: enseña, pero menos');
+  assert.equal(K.fruitLabel({ status: 'consultando' }), null);
+  assert.equal(K.fruitLabel({ status: 'hecha', date: '2026-10-01' }, '2026-11-01'), null, 'recién hecha: todavía no se sabe');
+  assert.ok(K.fruitLabel({ status: 'hecha', date: '2026-01-01' }, '2026-11-01').y < 0.5);
+  assert.ok(K.fruitLabel({ status: 'ignorada' }).w <= 0.3);
+});
+
+test('capa colectiva: solo cuentas, y un cruce aparece con dos personas o más', () => {
+  const contacts = [{ id: 1, rubros: [{ name: 'Inversión' }] }, { id: 2, rubros: [{ name: 'Software' }] }, { id: 3, rubros: [{ name: 'Salud' }] }, { id: 4 }];
+  const mine = K.collectiveCounts([{ a: 1, b: 2, type: 'negocio', status: 'dio_fruto' }, { a: 2, b: 1, type: 'negocio', status: 'no_funciono' }, { a: 1, b: 3, type: 'negocio', status: 'dio_fruto' }, { a: 1, b: 4, status: 'dio_fruto' }, { a: 1, b: 2, status: 'consultando' }, { a: 1, b: 2, type: 'negocio', status: 'descartada', why: 'miedo' }], contacts);
+  assert.deepEqual(mine, { 'inversion|software#negocio': { n: 2, ok: 1 }, 'inversion|salud#negocio': { n: 1, ok: 1 } });
+  assert.ok(!JSON.stringify(mine).match(/"(a|b|id|name|date)"/), 'no viajan personas ni fechas');
+  const other = { 'inversion|software#negocio': { n: 4, ok: 3 } };
+  const all = K.collectiveMerge([mine, other]);
+  assert.deepEqual(all, { 'inversion|software#negocio': { n: 6, ok: 4 } }, 'el cruce que aportó una sola persona no sale');
+  assert.deepEqual(K.collectiveMerge([mine]), {});
+  const rate = K.collectiveRate(all);
+  assert.equal(rate('software', 'inversion', 'negocio'), 0.56); assert.equal(rate('salud', 'inversion', 'negocio'), null);
+  assert.equal(K.collectiveRate(null)('a', 'b', 'negocio'), null);
+});
+
+test('warmPaths: da caminos por gente distinta y el directo una sola vez', () => {
+  const contacts = [{ id: 1, closeness: 5 }, { id: 2, closeness: 4 }, { id: 3, closeness: 1 }, { id: 4, closeness: 3 }];
+  const adj = new Map([[1, new Set([3])], [2, new Set([3])], [3, new Set([1, 2])], [4, new Set()]]);
+  const ps = K.warmPaths(contacts, adj, 3);
+  assert.deepEqual(ps.map((p) => p.path.join('>')), ['0>1>3', '0>2>3', '0>3']);
+  assert.ok(ps[0].cost <= ps[1].cost && ps[1].cost <= ps[2].cost);
+  assert.deepEqual(K.warmPaths(contacts, adj, 4).map((p) => p.path.join('>')), ['0>4']);
+  assert.deepEqual(K.warmPaths(contacts, adj, 99), []);
+  assert.deepEqual(K.warmPath(contacts, adj, 3, null, null, new Set([1])).path, [0, 2, 3]);
+});
+
+test('askCost: deberle favores cuesta; intros que dieron fruto con esa persona, ayudan', () => {
+  assert.equal(K.askCost({}), 0); assert.equal(K.askCost({ owe: 1 }), 0);
+  assert.ok(K.askCost({ owe: 3 }) > 0); assert.ok(K.askCost({ fruits: 2 }) < 0); assert.ok(K.askCost({ failed: 2 }) > 0);
+  assert.ok(K.askCost({ owe: 50 }) <= 1 && K.askCost({ fruits: 50 }) >= -0.8);
+});
+
+test('likelyPairs: un amigo en común que conoce a todos dice menos que dos que conocen a pocos', () => {
+  const contacts = Array.from({ length: 30 }, (_, i) => ({ id: i + 1 }));
+  // 1 y 2 comparten a 3 y 4 (que conocen poco); 5 y 6 comparten a 7 y 8, que conocen a todo el mundo
+  const relations = [[1, 3], [2, 3], [1, 4], [2, 4], [5, 7], [6, 7], [5, 8], [6, 8]].map(([a, b]) => ({ a, b }));
+  for (let i = 9; i <= 30; i++) { relations.push({ a: 7, b: i }, { a: 8, b: i }); }
+  const out = K.likelyPairs({ contacts, relations }); const sc = (k) => out.find((p) => p.a + '-' + p.b === k)?.score || 0;
+  assert.ok(sc('1-2') > sc('5-6') * 1.5, `${sc('1-2')} vs ${sc('5-6')}`);
+  assert.ok(sc('1-2') >= 2);
+});
+
+test('agentes: la confianza olvida (un año = la mitad) y las filas viejas siguen valiendo', () => {
+  const now = Date.parse('2026-11-01T00:00:00Z'); const yr = 365 * 864e5;
+  const row = A.note({ ...A.emptyStats() }, 'spam', now - 3 * yr);
+  assert.equal(row.spam, 1, 'la cuenta entera queda para mostrar el motivo');
+  assert.ok(A.score(row, 0.6, now) > A.score(row, 0.6, now - 3 * yr), 'un pedido basura de hace 3 años pesa menos que uno de hoy');
+  assert.ok(A.score(row, 0.6, now) < 0.6);
+  assert.equal(A.score({ kept: 3, fruit: 2 }, 0.6, now), A.score({ kept: 3, fruit: 2 }), 'sin fechas no envejece');
+  const legacy = A.note({ ...A.emptyStats(), kept: 4 }, 'kept', now);
+  assert.equal(legacy.kept, 5); assert.equal(legacy.w.kept, 5, 'lo anterior entra entero y envejece desde ahora');
+  const t = A.note(A.note({ ...A.emptyStats() }, 'kept', now - yr), 'kept', now);
+  assert.ok(Math.abs(t.w.kept - 1.5) < 0.01);
+});
+
+test('agentes: "el CFO de Acme" señala a una persona y no se contesta; "alguien de Acme" sí', () => {
+  const cs = [{ name: 'Ana Ruiz', company: 'Acme', rubros: [{ name: 'Finanzas', role: 'CFO' }] }, { name: 'Luis Paz', company: 'Acme', rubros: [{ name: 'Tecnología', role: 'Desarrollador' }] }, { name: 'Eva Sol', company: 'Otra', rubros: [{ name: 'Finanzas', role: 'CFO' }] }];
+  assert.equal(A.pinpoints('necesito llegar al CFO de Acme', cs), true);
+  assert.equal(A.pinpoints('alguien de Acme', cs), false);
+  assert.equal(A.pinpoints('un CFO con experiencia en fintech', cs), false);
+  const two = [...cs, { name: 'Pia Mar', company: 'Acme', rubros: [{ name: 'Tecnología', role: 'Desarrollador senior' }] }];
+  assert.equal(A.pinpoints('un desarrollador de Acme', two), false, 'si hay varios con ese rol ahí, no señala a nadie');
+});
+
+test('agentes: reformular con sinónimos sigue siendo el mismo pedido', () => {
+  const a = A.toks('un abogado societario en Madrid'), b = A.toks('asesor legal societario de Madrid');
+  assert.ok(A.sameAsk(a, b) >= 0.6, String(A.sameAsk(a, b))); assert.ok(A.jaccard(a, b) < 0.6, 'por palabras sueltas se escapaba');
+  assert.ok(A.sameAsk(a, A.toks('diseñadora de marca')) < 0.2);
+});
+
+// ---------- calidad: una red de ejemplo con intros buenas y trampas ----------
+// Cada cambio al motor tiene que mantener (o subir) cuántas de las primeras sugerencias son buenas.
+function suggest(people, level = 'normal') {
+  const items = people.map((p) => ({ id: p.id, ...tk(p.o, p.s, p.i, p.sf) })); const by = new Map(items.map((x) => [x.id, x]));
+  const w = K.tokenWeights(items); const F = K.fruitModel([]); const out = [];
+  for (const [a, b] of K.candidatePairs(items)) { const m = K.matchPair(by.get(a), by.get(b), w, level); if (m.ok) out.push({ a, b, p: F.predict({ biz: m.biz, soft: m.soft, cl: 3, fr: 0.5 }) }); }
+  return K.diversify(out.sort((x, y) => y.p - x.p || x.a - y.a || x.b - y.b), { key: 'p' });
+}
+const RED = [
+  { id: 1, o: 'abogado societario', i: 'vinos, running' },
+  { id: 2, s: 'asesoría legal para armar la sociedad', i: 'startups' }, // bueno con 1 (sinónimo)
+  { id: 3, o: 'inversión ángel', i: 'pádel' },
+  { id: 4, s: 'capital para una ronda semilla', i: 'pádel, tecnología' }, // bueno con 3 (sinónimo)
+  { id: 5, o: 'local comercial en Palermo' },
+  { id: 6, s: 'local para abrir un restaurante', o: 'cocina japonesa' }, // bueno con 5
+  { id: 7, o: 'desarrollo de software', s: 'ya no busca socio' }, // trampa: no busca socio
+  { id: 8, o: 'socio comercial con experiencia' },
+  { id: 9, o: 'contador, impuestos' },
+  { id: 10, s: 'contador', sf: 0.4 }, // búsqueda vieja: vale, pero abajo
+  { id: 11, s: 'contador para la pyme', sf: 1 }, // bueno con 9
+  { id: 12, o: 'marketing digital' },
+  { id: 13, s: 'vender en un marketplace' }, // trampa: marketing ≠ marketplace
+  { id: 14, o: 'arquitectura comercial' }, // trampa: "comercial" como adjetivo
+  { id: 15, s: 'reclutamiento de desarrolladores' },
+  { id: 16, o: 'headhunter de perfiles tech' }, // bueno con 15 (sinónimo)
+  ...[17, 18, 19, 20, 21, 22, 23, 24].map((id) => ({ id, i: 'pádel, viajes' })), // relleno: un interés que tiene media red
+];
+const GOOD = new Set(['1-2', '3-4', '5-6', '9-11', '15-16']);
+const TRAPS = new Set(['7-8', '12-13', '8-14']);
+
+test('calidad: las intros buenas aparecen arriba y las trampas no aparecen', () => {
+  const out = suggest(RED); const keys = out.map((x) => x.a + '-' + x.b);
+  const top = keys.slice(0, 5); const hits = top.filter((k) => GOOD.has(k)).length;
+  assert.equal(hits, 5, `5 de las primeras 5 tienen que ser buenas: ${top.join(', ')}`);
+  [...GOOD].forEach((k) => assert.ok(keys.includes(k), 'falta la intro ' + k));
+  [...TRAPS].forEach((k) => assert.ok(!keys.includes(k), 'sugirió la trampa ' + k));
+  assert.ok(!keys.includes('9-10'), 'una búsqueda que no se confirma hace más de 6 meses, sola, no alcanza en normal');
+  const wide = suggest(RED, 'amplia').map((x) => x.a + '-' + x.b);
+  assert.ok(wide.includes('9-10') && wide.indexOf('9-11') < wide.indexOf('9-10'), 'en amplia aparece, después de la confirmada');
+  assert.ok(!keys.some((k) => { const [a, b] = k.split('-').map(Number); return a >= 17 && b >= 17; }), 'un interés que tiene media red no alcanza para sugerir');
+});
+
+test('calidad: en una red grande sigue siendo rápido', () => {
+  const big = []; for (let i = 0; i < 1500; i++) big.push({ id: i + 1, o: `rubro${i % 60} servicio${i % 7}`, s: `rubro${(i + 13) % 60}`, i: `tema${i % 9}` });
+  const t0 = Date.now(); const out = suggest(big); const ms = Date.now() - t0;
+  assert.ok(out.length > 0 && out.length <= 40); assert.ok(ms < 4000, ms + ' ms');
+});

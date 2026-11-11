@@ -138,6 +138,8 @@ async function reload(full) {
 async function save(kind, obj) {
   // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
   if (kind === 'contact' && 'seeks' in obj) { const old = obj.id ? C(obj.id) : null; if (!old || (old.seeks || '') !== (obj.seeks || '')) obj = { ...obj, seeksAt: today() }; }
+  // toda intro nueva guarda lo que se sabía del par en ese momento (señales y palabras): de ahí aprende el predictor
+  if (kind === 'intro' && !obj.id) { try { if (!obj.sig) { const sig = pairSignals(obj.a, obj.b, obj.type); if (sig) obj = { ...obj, sig }; } if (!obj.tokens) obj = { ...obj, tokens: pairTokens(obj.a, obj.b) }; } catch (_) { /* sin señales: la intro se guarda igual */ } }
   const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -192,6 +194,8 @@ function lastContact(id) {
 function temperature(c) { if (c.quiet) return null; const d = lastContact(c.id); return d ? daysSince(d) / cadence(c) : null; }
 // qué tan al día está lo que sabés de alguien (vínculo y datos): ver K.vigencia
 const vig = (c) => K.vigencia(c, { today: today(), last: lastContact(c.id), cadence: cadence(c) });
+let _vg = null; // la misma, guardada mientras no cambien los datos (las sugerencias la piden por cada par)
+const vigOf = (c) => { if (!_vg) _vg = new Map(); if (!_vg.has(c.id)) _vg.set(c.id, vig(c)); return _vg.get(c.id); };
 // "Con Ana: hablaron hace poco" y los avisos de datos viejos de la persona a la que querés llegar
 const vigLine = (via, target) => [via && C(via) ? `Con ${firstName(cname(via))}: ${K.VIG_LINK_LABEL[vig(C(via)).link]}` : '', ...(target && C(target) ? K.vigenciaNotes(vig(C(target))).map((n) => `${firstName(cname(target))}: ${n}`) : [])].filter(Boolean).join(' · ');
 function tempLabel(t) { if (t == null) return ['Sin registro', 'var(--mut)']; if (t < 0.8) return ['Bien', 'var(--green)']; if (t < 1.5) return ['Mirar', 'var(--amber)']; return ['Fría', 'var(--red)']; }
@@ -204,7 +208,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -213,7 +217,7 @@ const introExists = (a, b) => S.data.intros.some((i) => introLive(i) && pairKey(
 let _tok = null;
 function T(c) {
   if (!_tok) _tok = new Map();
-  if (!_tok.has(c.id)) { const O = K.phraseTokens(offersText(c)), Sk = K.phraseTokens(seeksText(c)), In = K.phraseTokens(interestsText(c)); _tok.set(c.id, { o: O.all, oh: O.head, s: Sk.all, sh: Sk.head, i: In.all, ih: In.head, hay: tokens([offersText(c), rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) }); }
+  if (!_tok.has(c.id)) { const O = K.phraseTokens(offersText(c)), Sk = K.phraseTokens(seeksText(c)), In = K.phraseTokens(interestsText(c)); _tok.set(c.id, { o: O.all, oh: O.head, s: Sk.all, sh: Sk.head, sf: K.seeksFactor(vigOf(c)), i: In.all, ih: In.head, hay: tokens([offersText(c), rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) }); }
   return _tok.get(c.id);
 }
 
@@ -223,7 +227,7 @@ const sugLevel = () => (K.SUG_LEVELS[S.data.settings?.sugLevel] ? S.data.setting
 let _w = null, _bw = null;
 const baseWeight = (t) => (_bw || (_bw = K.tokenWeights(S.data.contacts.map((c) => T(c)))))(t);
 // y lo que aprendió de vos: palabras de sugerencias que descartaste por "no tiene sentido" pesan menos; las de intros que dieron fruto, más
-const wordWeight = (t) => baseWeight(t) * (_w || (_w = K.learnedWeights(S.data.intros)))(t);
+const wordWeight = (t) => baseWeight(t) * (_w || (_w = K.learnedWeights(S.data.intros, today())))(t);
 const pairTokens = (a, b) => { const A = C(a), B = C(b); return A && B ? K.matchTokens(K.matchPair(T(A), T(B), baseWeight, 'amplia')) : []; };
 function whoSolves(need, excludeId) {
   const nt = tokens(need); if (!nt.size) return [];
@@ -255,23 +259,55 @@ function pairInfo(a, b, level = sugLevel()) {
   else if (ai.length || bi.length) { type = 'negocio'; reason = ai.length ? `${firstName(a.name)} puede ayudar con ${words(offersText(a), new Set(ai)).join(', ')}, que a ${firstName(b.name)} le interesa.` : `${firstName(b.name)} puede ayudar con ${words(offersText(b), new Set(bi)).join(', ')}, que a ${firstName(a.name)} le interesa.`; }
   else if (shared.length) reason = `Comparten: ${words(interestsText(a), new Set(shared)).join(', ')}.`;
   // misma ciudad: suma un poco (se pueden ver en persona); no cambia si la sugerencia aparece o no
-  return { score: score + (K.samePlace(a, b) === 'city' ? 0.4 : 0), type, reason, ok: aiOk || m.ok };
+  // lo que busca no se confirma hace meses: pesa menos (ver K.seeksFactor) y se avisa
+  if (!aiOk && m.stale && (ab.length || ba.length)) reason += ' Ojo: hace meses que no se confirma lo que busca.';
+  return { score: score + (K.samePlace(a, b) === 'city' ? 0.4 : 0), type, reason, ok: aiOk || m.ok, m, ai: aiOk ? +aiS.score || 6 : 0 };
+}
+
+// ---------- predictor de fruto ----------
+// Señales de un par en este momento (lo que se guarda en la intro y lo que mira el predictor): ver K.FRUIT_FEATS
+const LINK_FRESH = { vigente: 1, tibia: 0.5, vieja: 0, sin_registro: 0.4 };
+const r2 = (v) => Math.round(v * 100) / 100;
+let _co = null;
+const collective = () => _co || (_co = K.collectiveRate(S.data.settings?.collective || null));
+function pairSignals(a, b, type, pre) {
+  const A = C(a), B = C(b); if (!A || !B) return null;
+  const m = pre?.m || K.matchPair(T(A), T(B), wordWeight, 'amplia');
+  const aiS = pre ? null : (S.data.aiMatch?.intros || []).find((x) => pairKey(x.a, x.b) === pairKey(A.id, B.id));
+  const adj = adjacency(); const nb = adj.get(B.id); const cm = nb ? [...(adj.get(A.id) || [])].filter((x) => nb.has(x)).length : 0;
+  return { v: 1, biz: r2(m.biz), soft: r2(m.soft), ai: pre ? pre.ai : aiS ? +aiS.score || 6 : 0, cl: ((A.closeness || 2) + (B.closeness || 2)) / 2, fr: (LINK_FRESH[vigOf(A).link] + LINK_FRESH[vigOf(B).link]) / 2, cm,
+    sg: groupOf(A) === groupOf(B) ? 1 : 0, sc: K.samePlace(A, B) === 'city' ? 1 : 0, ob: outcomeBoost()(groupOf(A), groupOf(B)), co: collective()(K.rubroKey(A), K.rubroKey(B), type || 'negocio') };
+}
+// Sugerencias que viste varios días y dejaste pasar: enseñan un poco (ver logShown)
+const ignoredSugs = () => (S.data.settings?.sugLog || []).filter((x) => x.sig && x.n >= 4 && daysSince(x.d) >= 30 && !S.data.intros.some((i) => pairKey(i.a, i.b) === x.k)).map((x) => ({ sig: x.sig, status: 'ignorada', date: x.l }));
+let _fm = null;
+const fruit = () => _fm || (_fm = K.fruitModel([...S.data.intros.filter((i) => i.sig), ...ignoredSugs()], { today: today() }));
+// Una vez por día anota cuáles sugerencias te mostró (las primeras), con sus señales. Sin esto solo se sabría de las
+// que tocaste; las que ignorás también dicen algo.
+function logShown(list) {
+  const d0 = today(); if (S.offline || !list.length || LS.get('red.sugLogDay', '') === d0) return; LS.set('red.sugLogDay', d0);
+  const log = (S.data.settings.sugLog || []).filter((x) => { const [a, b] = String(x.k).split('-'); return C(a) && C(b) && !related(a, b) && !S.data.intros.some((i) => pairKey(i.a, i.b) === x.k); });
+  list.forEach((s) => { const k = pairKey(s.a, s.b); const e = log.find((x) => x.k === k); if (e) { if (e.l !== d0) { e.l = d0; e.n = (e.n || 1) + 1; } } else if (s.sig) log.push({ k, d: d0, l: d0, n: 1, sig: s.sig }); });
+  const out = log.slice(-200); S.data.settings.sugLog = out; api('PUT', '/api/settings', { sugLog: out }).catch(() => {});
 }
 
 let _sugs = null; let _ob = null;
 // los cruces de rubros que te dieron fruto suben; los que descartaste, bajan
-const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : '')));
+const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : ''), today()));
 function computeSuggestions(level) {
-  const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
-  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push({ a: a.id, b: b.id, type: x.type || 'negocio', reason: x.reason, score: 10 + (+x.score || 6), ai: true }); });
-  // Solo se evalúan los pares que comparten alguna palabra entre ofrece/busca/le interesa
+  const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level]; const F = fruit();
+  // Las de Claude y las de reglas van en una sola escala: la chance de fruto (p). Antes las de Claude iban siempre arriba.
+  const push = (a, b, type, reason, pre, ai) => { const sig = pairSignals(a.id, b.id, type, pre); out.push({ a: a.id, b: b.id, type, reason, sig, p: F.predict(sig), score: F.predict(sig), ...(ai ? { ai: true } : {}) }); };
+  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); push(a, b, x.type || 'negocio', x.reason, { m: K.matchPair(T(a), T(b), wordWeight, 'amplia'), ai: +x.score || 6 }, true); });
+  // Solo se evalúan los pares que comparten alguna palabra (o un sinónimo) entre ofrece/busca/le interesa
   for (const [ia, ib] of K.candidatePairs(cs.map((c) => ({ id: c.id, ...T(c) })))) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
     const p = pairInfo(a, b, level); if (!p.ok || !p.reason) continue;
-    out.push({ a: a.id, b: b.id, type: p.type, reason: p.reason, score: (p.score + ((a.closeness || 1) + (b.closeness || 1)) / 10) * outcomeBoost()(groupOf(a), groupOf(b)) });
+    push(a, b, p.type, p.reason, { m: p.m, ai: p.ai });
   }
-  return out.sort((p, q) => q.score - p.score).slice(0, 40);
+  // variedad: cada vez que alguien ya apareció, su próxima sugerencia baja (una persona no ocupa media lista)
+  return K.diversify(out.sort((p, q) => q.p - p.p || pairKey(p.a, p.b).localeCompare(pairKey(q.a, q.b))).slice(0, 300), { key: 'p', max: 40 });
 }
 function suggestions() { return _sugs || (_sugs = computeSuggestions(sugLevel())); }
 
@@ -281,7 +317,21 @@ const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
 let _rm = null;
 const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(r.a, r.b), r])));
 // arrancar por alguien con quien hace mucho que no hablás cuesta más (K.vigenciaCost)
-const warmPath = (targetId) => { const d0 = today(); return K.warmPath(S.data.contacts, adjacency(), targetId, (a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0), (c) => K.vigenciaCost(vig(c))); };
+// Pedirle algo a alguien cuesta más si ya le debés favores y menos si las intros con esa persona dieron fruto (K.askCost)
+let _ak = null;
+function askCostOf(id) {
+  if (!_ak) {
+    _ak = new Map(); const at = (x) => _ak.get(+x) || _ak.set(+x, { owe: 0, fruits: 0, failed: 0 }).get(+x);
+    S.data.favors.forEach((f) => { at(f.contactId).owe += f.dir === 'recibi' ? 1 : -1; });
+    S.data.intros.forEach((i) => { const k = i.status === 'dio_fruto' ? 'fruits' : i.status === 'no_funciono' || (i.status === 'descartada' && !i.why) ? 'failed' : null; if (k) [i.a, i.b].forEach((x) => { at(x)[k]++; }); });
+    _ak.forEach((v, k) => _ak.set(k, K.askCost(v)));
+  }
+  return _ak.get(+id) || 0;
+}
+const pathCosts = () => { const d0 = today(); return [(a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0), (c) => Math.max(-1, K.vigenciaCost(vigOf(c)) + askCostOf(c.id))]; };
+const warmPath = (targetId) => K.warmPath(S.data.contacts, adjacency(), targetId, ...pathCosts());
+// hasta 3 caminos por gente distinta, por si el primero no puede
+const warmPaths = (targetId, k = 3) => K.warmPaths(S.data.contacts, adjacency(), targetId, ...pathCosts(), k);
 
 function favorBalance(id) {
   const f = S.data.favors.filter((x) => x.contactId === +id);
@@ -1451,9 +1501,10 @@ function vCon() {
   }
   if (f !== 'puntual') {
     const sugs = suggestions().filter((s) => f === 'todas' || s.type === f);
+    logShown(sugs.slice(0, 8));
     b += `<div class="sec-row"><div class="section">Deberían conocerse · ${sugs.length}</div>${S.ai ? `<button class="btn sm" data-act="aimatch">${I.spark} Pensar con IA</button>` : ''}</div>`;
     if (S.data.aiMatch?.at) b += `<div class="tiny muted" style="margin:-4px 0 8px">Claude analizó tu red el ${fmtDate(S.data.aiMatch.at.slice(0, 10))}.</div>`;
-    b += sugs.length ? sugs.slice(0, 15).map((s) => { const a = C(s.a), c = C(s.b); const tc = s.type === 'afinidad' ? ['var(--tv-bg)', 'var(--tv)', 'Afinidad'] : s.type === 'puntual' ? ['var(--tt-bg)', 'var(--tt)', 'Puntual'] : ['var(--ta-bg)', 'var(--ta)', 'Negocio']; return `<div class="card col"><div class="row">${av(a, 'sm')}<span class="dash"></span>${av(c, 'sm')}</div><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="small" style="color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(a.name)} × ${esc(c.name)}</b> — ${esc(s.reason)}</div><div class="col" style="gap:4px;align-items:flex-end"><span class="tag" style="background:${tc[0]};color:${tc[1]}">${tc[2]}</span>${s.ai ? aiBadge : ''}</div></div><div class="row"><button class="btn sm amber grow" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">Presentar</button><button class="btn sm" data-act="dismiss" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}" aria-label="Descartar">${I.x}</button></div></div>`; }).join('')
+    b += sugs.length ? sugs.slice(0, 15).map((s) => { const a = C(s.a), c = C(s.b); const tc = s.type === 'afinidad' ? ['var(--tv-bg)', 'var(--tv)', 'Afinidad'] : s.type === 'puntual' ? ['var(--tt-bg)', 'var(--tt)', 'Puntual'] : ['var(--ta-bg)', 'var(--ta)', 'Negocio']; return `<div class="card col"><div class="row">${av(a, 'sm')}<span class="dash"></span>${av(c, 'sm')}</div><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="small" style="color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(a.name)} × ${esc(c.name)}</b> — ${esc(s.reason)}</div><div class="col" style="gap:4px;align-items:flex-end"><span class="tag" style="background:${tc[0]};color:${tc[1]}">${tc[2]}</span>${s.ai ? aiBadge : ''}</div></div><div class="tiny muted">Chance de que sirva: <b style="color:${{ alta: 'var(--green)', media: 'var(--amber)', baja: 'var(--mut)' }[K.fruitBand(s.p)]}">${K.fruitBand(s.p)}</b></div><div class="row"><button class="btn sm amber grow" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">Presentar</button><button class="btn sm" data-act="dismiss" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}" aria-label="Descartar">${I.x}</button></div></div>`; }).join('')
       : `<div class="empty">Cargá "ofrece", "busca" y "le interesa" en las fichas${S.ai ? ', o tocá "Pensar con IA"' : ''} para que aparezcan sugerencias.</div>`;
   }
   if (window.RedPro) b += window.RedPro.entryCard();
@@ -1597,7 +1648,9 @@ function vLlegar() {
       const chain = p.path.map((x) => (x === 0 ? '<span class="person">Vos</span>' : `<span class="person clickable" data-go="contacto/${x}">${av(C(x), 'sm')}${esc(firstName(C(x).name))}</span>`)).join('<span class="muted">→</span>');
       const steps = p.path.length === 2 ? ((c.closeness || 2) >= 3 ? 'Lo tenés cerca: escribile directo.' : 'Lo conocés poco: retomá el contacto con algo concreto.') : `Pedile a ${esc(cname(p.path[1]))} que te presente a ${esc(cname(p.path[2]))}${p.path.length > 3 ? ', y así sigue la cadena' : ''}.`;
       const vl = vigLine(p.path[1], c.id);
-      b += `<div class="card col"><div class="b">${esc(c.name)}</div><div class="row" style="flex-wrap:wrap;gap:6px">${chain}</div><div class="small" style="color:var(--tx2)">${steps}</div>${vl ? `<div class="tiny muted">${esc(vl)}</div>` : ''}${p.path.length > 2 ? `<button class="btn sm" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir esta intro</button>` : ''}</div>`;
+      // otros caminos, por gente distinta: por si el primero no puede o no contesta
+      const alts = warmPaths(id).slice(1).filter((q) => q.path.length > 2).map((q) => `<div class="row small" style="gap:6px"><span class="grow" style="color:var(--tx2)">Otro camino: ${q.path.slice(1).map((x) => esc(firstName(cname(x)))).join(' → ')}<br><span class="tiny muted">${esc(vigLine(q.path[1]))}</span></span><button class="btn sm" data-act="intro" data-a="${q.path[1]}" data-b="${q.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir</button></div>`).join('');
+      b += `<div class="card col"><div class="b">${esc(c.name)}</div><div class="row" style="flex-wrap:wrap;gap:6px">${chain}</div><div class="small" style="color:var(--tx2)">${steps}</div>${vl ? `<div class="tiny muted">${esc(vl)}</div>` : ''}${p.path.length > 2 ? `<button class="btn sm" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir esta intro</button>` : ''}${alts}</div>`;
     });
   }
   return shell(b, 'form');
@@ -2899,11 +2952,21 @@ function stemWord(t) {
   if (!_sw) { _sw = new Map(); S.data.contacts.forEach((c) => [offersText(c), seeksText(c), interestsText(c)].join(' , ').split(/[^\p{L}\p{N}]+/u).forEach((w) => { if (w.length > 2) tokens(w).forEach((x) => { if (!_sw.has(x)) _sw.set(x, w.toLowerCase()); }); })); }
   return _sw.get(t) || t;
 }
+// El predictor de fruto: con cuántas intros tuyas aprendió, qué señales le pesan distinto que de fábrica, y la capa colectiva
+function predictorCard() {
+  const F = fruit(); const st = S.data.settings || {}; const co = st.collective ? Object.keys(st.collective).length : 0;
+  let b = `<div class="section">Chance de que una intro sirva</div><div class="card col"><div class="small" style="line-height:1.45">Cada sugerencia lleva una chance (alta, media o baja) que sale de todo lo que se sabe del par: qué ofrece y busca cada uno, qué tan cerca y al día los tenés, amigos en común y cómo te fue con cruces parecidos. Cada intro que hacés o descartás guarda esas señales, y de lo que pasa después aprende.</div>`;
+  b += `<div class="small">${F.n ? `Aprendió de <b>${F.n}</b> ${F.n === 1 ? 'intro tuya' : 'intros tuyas'}.` : 'Todavía usa los pesos de fábrica: no hay intros tuyas con resultado.'}</div>`;
+  if (F.learned.length) b += `<div class="tags">${F.learned.slice(0, 6).map((x) => `<span class="tag">${esc(x.label)} <span class="muted">${x.delta > 0 ? 'pesa más' : 'pesa menos'}</span></span>`).join('')}</div>`;
+  b += `<label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="sharestats" ${st.shareStats ? 'checked' : ''}><span class="small">Sumar lo que les funciona a otros<br><span class="tiny muted" style="line-height:1.45">Compartís y recibís solo cuentas por cruce de rubros (por ejemplo "inversión × software: 3 de 10 dieron fruto"). Nunca nombres, personas ni fechas, y un cruce se comparte recién cuando lo aportan al menos dos personas. Apagado, no sale nada de tu red.</span></span></label>`;
+  if (st.shareStats) b += `<div class="tiny muted">${co ? `Hay datos de ${co} ${co === 1 ? 'cruce' : 'cruces'} de rubros.` : 'Todavía no hay cruces con datos de dos personas o más.'}</div>`;
+  return b + '</div>';
+}
 function learnedCard() {
-  const L = K.learnedWeights(S.data.intros).entries; const less = L.filter((x) => x[1] < 1).sort((a, b) => a[1] - b[1]), more = L.filter((x) => x[1] > 1).sort((a, b) => b[1] - a[1]);
+  const L = K.learnedWeights(S.data.intros, today()).entries; const less = L.filter((x) => x[1] < 1).sort((a, b) => a[1] - b[1]), more = L.filter((x) => x[1] > 1).sort((a, b) => b[1] - a[1]);
   const taught = S.data.intros.filter((i) => (i.tokens || []).length && ((i.status === 'descartada' && i.why === 'sin-sentido') || i.status === 'dio_fruto') && C(i.a) && C(i.b)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const chips = (xs) => xs.slice(0, 12).map(([t, f]) => `<span class="tag">${esc(stemWord(t))} <span class="muted">×${f.toFixed(1)}</span></span>`).join('');
-  let b = `<div class="section">Lo que aprendí de vos</div><div class="card col">`;
+  let b = predictorCard() + `<div class="section">Lo que aprendí de vos</div><div class="card col">`;
   if (!L.length) return b + `<div class="small muted" style="line-height:1.45">Todavía nada. Cuando descartes una sugerencia por "no tiene sentido" o una intro dé fruto, acá vas a ver qué palabras pesan menos o más al sugerir.</div></div>`;
   if (less.length) b += `<div class="small">Sugiero <b>menos</b> cruces por:</div><div class="tags">${chips(less)}</div>`;
   if (more.length) b += `<div class="small">Y <b>más</b> por:</div><div class="tags">${chips(more)}</div>`;
@@ -3216,6 +3279,7 @@ document.addEventListener('click', async (e) => {
     case 'taskdue': { const inp = document.getElementById('t-due'); inp.value = d.v; document.querySelectorAll('[data-act=taskdue]').forEach((x) => x.classList.toggle('on', x === el)); return; }
     case 'newevent': return sheetEvent(+d.id);
     case 'hoyhide': { const h = [...hoyHidden(), d.k]; LS.set(hoyKey(), h); return render(); }
+    case 'sharestats': { const on = el.checked; api('PUT', '/api/settings', { shareStats: on }).then(async () => { S.data.settings.shareStats = on; await reload().catch(() => {}); toast(on ? 'Sumás y recibís lo que les funciona a otros' : 'Ya no compartís cuentas'); render(); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'dailypush': { const on = el.checked; api('PUT', '/api/settings', { dailyPush: on }).then(() => { S.data.settings.dailyPush = on; toast(on ? 'Aviso diario activado' : 'Aviso diario apagado'); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'valkind': document.querySelectorAll('[data-act=valkind]').forEach((x) => x.classList.toggle('on', x === el && !x.classList.contains('on'))); return;
     case 'sharelink': if (navigator.share) { navigator.share({ title: 'Pedime una intro', url: d.v }).catch(() => {}); } else { navigator.clipboard?.writeText(d.v).then(() => toast('Link copiado')); } return;
