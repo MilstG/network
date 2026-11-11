@@ -135,6 +135,51 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
   - Lo que no cambió no se vuelve a pedir: un brief se guarda hasta una semana y una excusa para escribir hasta tres días, y se rehacen antes si cambia la ficha, hay un encuentro nuevo o cambia la gente relacionada. El matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
+## Red PRO: la red de agentes
+
+Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Resumen → Administración → Privacidad y uso → Versión), apagado por defecto, que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
+
+**Cómo es un pedido**
+1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").
+2. Tu agente les pregunta a los agentes de tu gente: quien administra habla con sus invitados (y al revés), y cada uno con las otras redes que conectó. Si alguien no tiene a nadie y lo permite, pasa el pedido un salto más, respondiendo por vos. Dos saltos como máximo.
+3. Te vuelven caminos del tipo "por Ana" o "por Luis y un contacto suyo", ordenados por cuánto confía tu agente en quien te conecta, con el motivo. Nunca quién es la persona.
+4. Elegís un camino. Quien presenta tiene 48 horas: ve quiénes de su red encajan, elige a quién y la intro queda armada en su Conectar, con el mensaje y el link de siempre.
+5. El tercero decide por sí mismo desde ese link. Recién cuando dice que sí se revela su nombre.
+6. Después, quien buscó y la persona presentada dicen si sirvió. Eso es lo que hace que el mapa aprenda.
+
+**Tu agente, tus reglas**
+- Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
+- Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
+- A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
+
+**Confianza**
+- Es de cada uno sobre cada uno, no un número de la persona. Sale de hechos: intros que llegaron, las que dieron fruto, pedidos sin respuesta, pedidos basura.
+- Se muestra como motivos ("Con Ana: 4 intros que llegaron; 2 dieron fruto"). La barra de *En quién confía tu agente* la ves solo vos.
+- Es por tema: alguien puede ser muy bueno para presentarte gente de finanzas y flojo en otra cosa.
+- Los encuentros que ya tenés registrados con alguien suben el punto de partida.
+- Rechazar por "no encaja" le cuesta a quien dijo que había camino. Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar en 48 horas cuenta como promesa incumplida.
+
+**Lo que frena el abuso**
+- Cupo: 3 búsquedas por mes, hasta 10 ayudando a otros. Quien recién empieza llega a un salto; después de su primera intro, a dos.
+- Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras no cambia la respuesta.
+- Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red).
+- A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
+- Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana.
+
+**Los terceros**
+- Nada sobre alguien sale de la red de quien lo cargó hasta que esa persona dice que sí a esa intro puntual.
+- En el link se le explica de dónde viene el pedido y puede tildar "no quiero que me propongan más".
+- Cualquiera, tenga o no cuenta, puede pedir lo mismo en `/no-ofrecer` con su mail o teléfono. La página no dice si figura o no.
+
+**Entre instalaciones**
+- Dos personas que usan Red en servidores distintos conectan a sus agentes: una genera un código (de un solo uso) y la otra lo pega, en *Red de agentes → Otras redes*.
+- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro.
+- Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
+
+**Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino`.
+
+Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
+
 ## Tu red desde Claude (MCP)
 
 Red tiene un conector [MCP](https://modelcontextprotocol.io): la conectás una vez y le pedís cosas a Claude desde cualquier conversación ("¿a quién le presento a este tipo?", "anotá que almorcé con Paula"), sin abrir la app.
