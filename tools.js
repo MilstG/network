@@ -7,6 +7,9 @@
 //   env.dry               → solo validar (propuesta) · env.refs → Map de referencias ("a1") a ids reales
 //   env.pending           → en modo dry, referencias de contactos que todavía no existen
 const core = require('./public/core.js');
+const i18n = require('./public/i18n.js');
+// Lo que lee el usuario (el renglón de cada acción) va en su idioma: env.__ lo traduce; sin él queda en español
+const ES = i18n.to('es'); const T = (env) => (env && env.__) || ES;
 
 const fail = (msg) => Object.assign(new Error(msg), { tool: true });
 const str = (v, max = 500) => String(v == null ? '' : v).trim().slice(0, max);
@@ -52,7 +55,7 @@ function view(d, env) {
   };
   return { byId, last, cad, temp, vig, name, rubros, line };
 }
-const taskTitle = (t, v) => (t.type === 'escribir' && v.name(t.contactId) ? `Escribirle a ${first(v.name(t.contactId))}${t.reason ? ': ' + t.reason : ''}` : t.title || '(sin título)');
+const taskTitle = (t, v, __ = ES) => (t.type === 'escribir' && v.name(t.contactId) ? __('Escribirle a {0}{1}', first(v.name(t.contactId)), t.reason ? ': ' + t.reason : '') : t.title || __('(sin título)'));
 const visibleTask = (t, v) => !t.contactId || v.byId.has(+t.contactId);
 
 // ---------- herramientas ----------
@@ -176,7 +179,7 @@ const TOOLS = [
     name: 'crear_contacto', write: true, title: 'Crear un contacto',
     description: 'Agrega una persona nueva a la red. Si ya hay alguien con ese nombre, avisa en vez de duplicar.',
     input_schema: schema({ nombre: P.s('Nombre y apellido'), rubro: P.s('Rubro o sector, ej: "Legal"'), rol: P.s('Qué hace ahí, ej: "abogada societaria"'), empresa: P.s('Empresa'), ofrece: P.s('En qué puede ayudar a otros'), busca: P.s('Qué necesita o busca ahora'), intereses: P.s('Qué le interesa'), ciudad: P.s('Ciudad'), pais: P.s('País'), cercania: P.n('De 1 (lo vio una vez) a 5 (íntimo). Por defecto 2'), presentado_por: P.id('id de quien se lo presentó'), notas: P.s('Notas'), crear_aunque_exista: P.b('Crear aunque haya otro contacto con el mismo nombre') }, ['nombre']),
-    label: (a) => `Crear el contacto ${str(a.nombre, 80)}${a.rol || a.rubro ? ` (${str(a.rol || a.rubro, 60)})` : ''}`,
+    label: (a, d, env) => T(env)('Crear el contacto {0}{1}', str(a.nombre, 80), a.rol || a.rubro ? ` (${str(a.rol || a.rubro, 60)})` : ''),
     async run(a, d, env) {
       const name = str(a.nombre, 120); if (!name) throw fail('Falta el nombre.');
       const dup = d.contact.find((c) => core.norm(c.name) === core.norm(name));
@@ -195,14 +198,14 @@ const TOOLS = [
     description: 'Cambia datos de una persona. Solo se tocan los campos que mandes. ofrece, busca e intereses reemplazan lo que había (para sumar, mandá el texto completo); las notas y las listas se agregan. ritmo_dias fija cada cuánto quiere hablarle el usuario (0 vuelve al ritmo de su cercanía).',
     input_schema: schema({ id: P.id(CONTACT_ID), ofrece: P.s('En qué puede ayudar (reemplaza)'), busca: P.s('Qué busca ahora (reemplaza; vacío = ya no busca nada)'), intereses: P.s('Qué le interesa (reemplaza)'), rubro: P.s('Rubro principal'), rol: P.s('Rol en ese rubro'), empresa: P.s('Empresa'), ciudad: P.s('Ciudad'), pais: P.s('País'), cercania: P.n('De 1 a 5'), ritmo_dias: P.n('Cada cuántos días hablarle: 7, 14, 30, 60, 90, 180, 365 u otro. 0 = según su cercanía'), sin_seguimiento: P.b('true = no avisar nunca que se enfría; false = volver a avisar'), agregar_a_notas: P.s('Texto para sumar al final de las notas'), agregar_a_lista: P.s('Nombre de una lista a la que sumarlo') }, ['id']),
     label(a, d, env) {
-      const c = safePerson(a.id, d, env); const ch = [];
-      if (a.ritmo_dias != null) ch.push(+a.ritmo_dias > 0 ? `hablarle ${core.cadenceLabel(a.ritmo_dias)}` : 'ritmo según su cercanía');
-      if (a.sin_seguimiento != null) ch.push(a.sin_seguimiento ? 'sin seguimiento' : 'volver a seguirlo');
-      if (a.cercania != null) ch.push('cercanía: ' + CLOSE[clamp(a.cercania, 1, 5, 2) - 1]);
-      [['busca', 'busca'], ['ofrece', 'ofrece'], ['intereses', 'le interesa'], ['rubro', 'rubro'], ['rol', 'rol'], ['empresa', 'empresa'], ['ciudad', 'ciudad'], ['pais', 'país']].forEach(([k, l]) => { if (a[k] != null) ch.push(`${l}: ${str(a[k], 60) || '(vacío)'}`); });
-      if (a.agregar_a_lista) ch.push(`a la lista "${str(a.agregar_a_lista, 40)}"`);
-      if (a.agregar_a_notas) ch.push('nota: ' + str(a.agregar_a_notas, 70));
-      return `${c ? c.name : 'Contacto'}: ${ch.join(' · ') || 'sin cambios'}`;
+      const c = safePerson(a.id, d, env); const ch = []; const __ = T(env);
+      if (a.ritmo_dias != null) ch.push(+a.ritmo_dias > 0 ? __('hablarle {0}', core.cadenceLabel(a.ritmo_dias, __)) : __('ritmo según su cercanía'));
+      if (a.sin_seguimiento != null) ch.push(a.sin_seguimiento ? __('sin seguimiento') : __('volver a seguirlo'));
+      if (a.cercania != null) ch.push(__('cercanía: {0}', __(CLOSE[clamp(a.cercania, 1, 5, 2) - 1])));
+      [['busca', 'busca'], ['ofrece', 'ofrece'], ['intereses', 'le interesa'], ['rubro', 'rubro'], ['rol', 'rol'], ['empresa', 'empresa'], ['ciudad', 'ciudad'], ['pais', 'país']].forEach(([k, l]) => { if (a[k] != null) ch.push(__(l + ': {0}', str(a[k], 60) || __('(vacío)'))); });
+      if (a.agregar_a_lista) ch.push(__('a la lista "{0}"', str(a.agregar_a_lista, 40)));
+      if (a.agregar_a_notas) ch.push(__('nota: {0}', str(a.agregar_a_notas, 70)));
+      return `${c ? c.name : __('Contacto')}: ${ch.join(' · ') || __('sin cambios')}`;
     },
     async run(a, d, env) {
       const c = person(a.id, d, env);
@@ -235,7 +238,7 @@ const TOOLS = [
     name: 'registrar_encuentro', write: true, title: 'Registrar un encuentro',
     description: 'Anota que el usuario habló o se vio con una o más personas (cuenta como último contacto: deja de enfriarse). Si quedó algo por hacer, creá además un pendiente con crear_pendiente.',
     input_schema: schema({ contactos: { type: 'array', items: P.id(CONTACT_ID), description: 'Con quiénes fue' }, resumen: P.s('Qué pasó o de qué hablaron'), fecha: P.date('Cuándo fue. Por defecto hoy'), pendiente: P.s('Lo que quedó por hacer, en una línea') }, ['contactos', 'resumen']),
-    label: (a, d, env) => `Registrar encuentro con ${names(a.contactos, d, env)}${a.fecha ? ' el ' + a.fecha : ''}: ${str(a.resumen, 90)}`,
+    label: (a, d, env) => T(env)('Registrar encuentro con {0}{1}: {2}', names(a.contactos, d, env), a.fecha ? T(env)(' el {0}', a.fecha) : '', str(a.resumen, 90)),
     async run(a, d, env) {
       const ps = [].concat(a.contactos || []).map((x) => person(x, d, env)); if (!ps.length) throw fail('Falta con quién fue el encuentro.');
       const date = a.fecha ? (isDate(a.fecha) ? a.fecha : null) : env.today; if (!date) throw fail('La fecha tiene que ser YYYY-MM-DD.');
@@ -249,7 +252,7 @@ const TOOLS = [
     name: 'crear_pendiente', write: true, title: 'Crear un pendiente',
     description: 'Anota algo que el usuario quedó en hacer, con fecha y hora opcionales (a esa hora le llega un aviso). Para "escribirle a alguien tal día" poné el contacto y la fecha.',
     input_schema: schema({ titulo: P.s('Qué hay que hacer'), contacto_id: P.id('Opcional: con quién es'), fecha: P.date('Opcional: para cuándo'), hora: P.s('Opcional: hora del aviso, HH:MM (necesita fecha)') }, ['titulo']),
-    label: (a, d, env) => `Pendiente: ${str(a.titulo, 90)}${a.contacto_id != null && a.contacto_id !== '' ? ' (con ' + names([a.contacto_id], d, env) + ')' : ''}${a.fecha ? ' · ' + a.fecha : ''}${a.hora ? ' ' + a.hora : ''}`,
+    label: (a, d, env) => `${T(env)('Pendiente: {0}', str(a.titulo, 90))}${a.contacto_id != null && a.contacto_id !== '' ? T(env)(' (con {0})', names([a.contacto_id], d, env)) : ''}${a.fecha ? ' · ' + a.fecha : ''}${a.hora ? ' ' + a.hora : ''}`,
     async run(a, d, env) {
       const title = str(a.titulo, 200); if (!title) throw fail('Falta el título.');
       const c = a.contacto_id != null && a.contacto_id !== '' ? person(a.contacto_id, d, env) : null;
@@ -265,7 +268,7 @@ const TOOLS = [
     name: 'completar_pendiente', write: true, title: 'Marcar un pendiente como hecho',
     description: 'Marca como hecho un pendiente (su id sale de listar o de agenda_de_hoy).',
     input_schema: schema({ id: P.n('id del pendiente') }, ['id']),
-    label: (a, d, env) => { const t = d.task.find((x) => x.id === +a.id); return `Marcar como hecho: ${t ? taskTitle(t, view(d, env)) : 'pendiente ' + a.id}`; },
+    label: (a, d, env) => { const t = d.task.find((x) => x.id === +a.id); return T(env)('Marcar como hecho: {0}', t ? taskTitle(t, view(d, env), T(env)) : T(env)('pendiente {0}', a.id)); },
     async run(a, d, env) {
       const v = view(d, env); const t = d.task.find((x) => x.id === +a.id && visibleTask(x, v)); if (!t) throw fail(`No hay ningún pendiente con id ${a.id}.`);
       if (t.done) return { text: 'Ese pendiente ya estaba hecho.' };
@@ -278,7 +281,7 @@ const TOOLS = [
     name: 'crear_pedido', write: true, title: 'Anotar un pedido',
     description: 'Anota algo que alguien de la red (o el propio usuario) necesita, para que la app busque quién lo resuelve.',
     input_schema: schema({ necesidad: P.s('Qué necesita, ej: "un contador que entienda de exportación de servicios"'), de_contacto_id: P.id('Quién lo necesita. Sin esto, el pedido es del usuario') }, ['necesidad']),
-    label: (a, d, env) => `Pedido de ${a.de_contacto_id != null && a.de_contacto_id !== '' ? names([a.de_contacto_id], d, env) : 'vos'}: ${str(a.necesidad, 100)}`,
+    label: (a, d, env) => T(env)('Pedido de {0}: {1}', a.de_contacto_id != null && a.de_contacto_id !== '' ? names([a.de_contacto_id], d, env) : T(env)('vos'), str(a.necesidad, 100)),
     async run(a, d, env) {
       const need = str(a.necesidad, 400); if (!need) throw fail('Falta qué se necesita.');
       const c = a.de_contacto_id != null && a.de_contacto_id !== '' ? person(a.de_contacto_id, d, env) : null;
@@ -291,7 +294,7 @@ const TOOLS = [
     name: 'cerrar_pedido', write: true, title: 'Cerrar un pedido',
     description: 'Marca un pedido como resuelto, opcionalmente con quién lo resolvió.',
     input_schema: schema({ id: P.n('id del pedido'), resuelto_por: P.id('Opcional: id del contacto que lo resolvió') }, ['id']),
-    label: (a, d, env) => { const r = d.request.find((x) => x.id === +a.id); return `Cerrar el pedido: ${r ? str(r.need, 80) : a.id}${a.resuelto_por != null && a.resuelto_por !== '' ? ' (lo resolvió ' + names([a.resuelto_por], d, env) + ')' : ''}`; },
+    label: (a, d, env) => { const r = d.request.find((x) => x.id === +a.id); return T(env)('Cerrar el pedido: {0}{1}', r ? str(r.need, 80) : a.id, a.resuelto_por != null && a.resuelto_por !== '' ? T(env)(' (lo resolvió {0})', names([a.resuelto_por], d, env)) : ''); },
     async run(a, d, env) {
       const r = d.request.find((x) => x.id === +a.id); if (!r) throw fail(`No hay ningún pedido con id ${a.id}.`);
       const by = a.resuelto_por != null && a.resuelto_por !== '' ? person(a.resuelto_por, d, env) : null;
@@ -304,7 +307,7 @@ const TOOLS = [
     name: 'registrar_intro', write: true, title: 'Anotar una intro',
     description: 'Anota una presentación entre dos contactos. estado "consultando" (por defecto): el usuario la está armando y les va a preguntar a los dos si quieren (doble opt-in); la app le hace el seguimiento. "hecha": ya los presentó. No manda ningún mensaje: los textos se los das vos al usuario para que los envíe.',
     input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'puntual', 'afinidad'], description: 'negocio, puntual (un favor o necesidad concreta) o afinidad. Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
-    label: (a, d, env) => `${a.estado === 'hecha' ? 'Anotar la intro hecha' : 'Empezar la intro'}: ${names([a.a, a.b], d, env, ' × ')} · ${str(a.motivo, 90)}`,
+    label: (a, d, env) => `${a.estado === 'hecha' ? T(env)('Anotar la intro hecha') : T(env)('Empezar la intro')}: ${names([a.a, a.b], d, env, ' × ')} · ${str(a.motivo, 90)}`,
     async run(a, d, env) {
       const x = person(a.a, d, env), y = person(a.b, d, env); if (x.id === y.id) throw fail('Una intro es entre dos personas distintas.');
       const prev = d.intro.find((i) => pairKey(i.a, i.b) === pairKey(x.id, y.id) && ['consultando', 'hecha', 'dio_fruto'].includes(i.status));
@@ -320,7 +323,7 @@ const TOOLS = [
     name: 'vincular_contactos', write: true, title: 'Anotar que dos personas se conocen',
     description: 'Deja anotado que dos contactos ya se conocen entre sí (aparece como vínculo en el mapa y la app deja de sugerir presentarlos).',
     input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra') }, ['a', 'b']),
-    label: (a, d, env) => `Anotar que se conocen: ${names([a.a, a.b], d, env, ' y ')}`,
+    label: (a, d, env) => T(env)('Anotar que se conocen: {0}', names([a.a, a.b], d, env, ' ' + T(env)('y') + ' ')),
     async run(a, d, env) {
       const x = person(a.a, d, env), y = person(a.b, d, env); if (x.id === y.id) throw fail('Tienen que ser dos personas distintas.');
       if (!x.stub && !y.stub && d.relation.some((r) => pairKey(r.a, r.b) === pairKey(x.id, y.id))) return { text: `${x.name} y ${y.name} ya figuraban como conocidos.` };
@@ -333,7 +336,7 @@ const TOOLS = [
     name: 'anotar_favor', write: true, title: 'Anotar un favor',
     description: 'Anota un favor entre el usuario y un contacto: "di" si el usuario se lo hizo, "recibi" si el contacto se lo hizo al usuario.',
     input_schema: schema({ contacto_id: P.id(CONTACT_ID), direccion: { type: 'string', enum: ['di', 'recibi'], description: 'di = el usuario lo hizo; recibi = se lo hicieron al usuario' }, descripcion: P.s('Qué fue') }, ['contacto_id', 'direccion', 'descripcion']),
-    label: (a, d, env) => `Favor ${a.direccion === 'recibi' ? 'que te hizo' : 'que le hiciste a'} ${names([a.contacto_id], d, env)}: ${str(a.descripcion, 90)}`,
+    label: (a, d, env) => T(env)(a.direccion === 'recibi' ? 'Favor que te hizo {0}: {1}' : 'Favor que le hiciste a {0}: {1}', names([a.contacto_id], d, env), str(a.descripcion, 90)),
     async run(a, d, env) {
       const c = person(a.contacto_id, d, env); const desc = str(a.descripcion, 300); if (!desc) throw fail('Falta qué favor fue.');
       if (!['di', 'recibi'].includes(a.direccion)) throw fail('direccion tiene que ser "di" o "recibi".');
@@ -360,7 +363,7 @@ const TOOLS = [
     name: 'buscar_camino', write: true, pro: true, title: 'Buscar un camino en la red de agentes',
     description: 'Red PRO. Cuando en la red del usuario no hay nadie que sirva, su agente les pregunta a los agentes de su gente de confianza si llegan a alguien así. Gasta una de sus búsquedas del mes. Usalo solo después de buscar en su propia red con buscar_contactos. Describí a quién se busca en una frase, sin nombres propios.',
     input_schema: schema({ a_quien: P.s('A quién necesita llegar, ej: "alguien que haya abierto operación en México, idealmente fintech"') }, ['a_quien']),
-    label: (a) => `Buscar un camino en la red de agentes: ${str(a.a_quien, 110)}`,
+    label: (a, d, env) => T(env)('Buscar un camino en la red de agentes: {0}', str(a.a_quien, 110)),
     async run(a, d, env) {
       const need = str(a.a_quien, 300); if (need.length < 8) throw fail('Contá un poco más a quién se busca.');
       if (env.dry) return { text: 'Lista para lanzar la búsqueda.' };
@@ -407,7 +410,7 @@ async function runTool(name, input, env) {
 // Renglón que ve el usuario antes de confirmar una acción
 async function describe(name, input, env) {
   const t = byName.get(name); if (!t || !t.label) return name;
-  try { return t.label(input || {}, await env.data(), env); } catch (_) { return t.title; }
+  try { return t.label(input || {}, await env.data(), env); } catch (_) { return T(env)(t.title); }
 }
 const forClaude = (pro = false) => TOOLS.filter((t) => pro || !t.pro).map((t) => ({ name: t.name, description: t.description, input_schema: t.input_schema }));
 const forMcp = (pro = false) => TOOLS.filter((t) => pro || !t.pro).map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.input_schema, annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: false, idempotentHint: !t.write, openWorldHint: false } }));

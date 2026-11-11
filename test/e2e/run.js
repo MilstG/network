@@ -76,7 +76,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   await api('POST', '/api/request', { fromId: beto.id, need: 'un contador', status: 'abierto', date: days(-30) });
 
   const browser = await chromium.launch(); const errs = [];
-  const ctx = await browser.newContext({ viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
+  const ctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
   p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => d.accept());
   p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
   const allReqs = []; p.on('request', (r) => { if (r.url().includes('/api/all')) allReqs.push(r.url()); });
@@ -203,7 +203,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('[data-act=optinlink][data-side=a]'); await wait(700);
     const link = ((await p.inputValue('#ia-a')).match(/https?:\/\/\S+\/si\/[\w-]+/) || [])[0];
     ok(!!link, 'el mensaje lleva el link para responder');
-    const pub = await (await browser.newContext()).newPage(); await pub.goto(link); await pub.waitForTimeout(600);
+    const pub = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await pub.goto(link); await pub.waitForTimeout(600);
     ok((await pub.textContent('main')).includes('Gus te quiere presentar a alguien') && (await pub.textContent('main')).includes('Edu Busca'), 'la página pública muestra quién y por qué (sin entrar a la app)');
     await pub.fill('#note', 'dale, la semana que viene'); await pub.click('button.yes'); await pub.waitForTimeout(600);
     ok((await pub.textContent('main')).includes('Genial'), 'responder sí desde el link');
@@ -494,7 +494,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const inviteUrl = await p.locator('#xi-out [data-act=copy]').getAttribute('data-v').catch(() => '');
     ok(/\/sumate\/[\w-]{20,}$/.test(inviteUrl || ''), 'crea el link de invitación desde la ficha');
     await p.click('[data-act=close]'); await wait(200);
-    const mctx = await browser.newContext({ viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
+    const mctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
     mp.on('pageerror', (e) => errs.push('invitada: ' + e.message)); mp.on('dialog', (dg) => dg.accept());
     await mp.goto(inviteUrl); await mp.waitForTimeout(700);
     ok(await mp.locator('text=ve tu red').count() >= 1 && await mp.inputValue('#name') === 'Laura Invitada', 'la invitación muestra el aviso y su nombre');
@@ -733,7 +733,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');
     await api('PUT', '/api/admin/users/' + lm.member, { status: 'active' });
     ok((await mget('/api/all')).status === 200, 'al devolverle el acceso vuelve a entrar');
-    const lg = await (await browser.newContext()).newPage(); await lg.goto(U); await lg.waitForTimeout(500);
+    const lg = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lg.goto(U); await lg.waitForTimeout(500);
     const st1 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'mala' }) }).then((r) => r.status));
     const st2 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'clave-larga-1' }) }).then((r) => r.status));
     const who = await lg.evaluate(() => fetch('/api/me').then((r) => r.json()));
@@ -867,6 +867,32 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     { const dd = await p.evaluate(() => fetch('/api/all').then((r) => r.json())); const z = dd.contacts.find((c) => c.name === 'Zoe Recién'); const it = z && dd.interactions.find((i) => (i.contactIds || []).includes(z.id));
       ok(z && it && it.summary === 'Café en el centro' && it.date === days(-1), 'encuentro con alguien nuevo: se crea el contacto y queda el encuentro de ayer');
       ok(z && (await p.evaluate(() => location.hash)) === '#/contacto/' + z.id && await p.locator('.add-row [data-act=addfavor]').count() === 1 && await p.locator('[data-act=xinvite]').count() === 0, 'la ficha nueva junta lo vacío en "Sumar a la ficha" y no ofrece invitar todavía'); }
+
+    console.log('Idioma');
+    { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await q.waitForTimeout(700); return q; };
+      const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);
+      const es = await open('es-MX'); ok(await es.evaluate(() => document.documentElement.lang) === 'es' && /Contraseña/.test(await html(es)), 'con el sistema en español (de cualquier país) la app está en español');
+      const fr = await open('fr-FR'); ok(await fr.evaluate(() => document.documentElement.lang) === 'en' && /Password/.test(await html(fr)) && !/Contraseña/.test(await html(fr)), 'con el sistema en otro idioma (francés) la app está en inglés');
+      const en = await open('en-US'); await en.fill('#pw', 'mala'); await en.click('#flogin button'); await en.waitForTimeout(700);
+      ok(/Wrong password/.test(await text(en)), 'los errores del servidor llegan en inglés');
+      await en.fill('#pw', PW); await en.click('#flogin button'); await en.waitForTimeout(1500);
+      const home = await text(en); ok(/Today/.test(home) && /Connect/.test(home) && !/\bHoy\b/.test(home) && !/Conectar/.test(home), 'en inglés: la navegación y Hoy están traducidos');
+      await en.goto(U + '#/contacto/' + beto.id); await en.waitForTimeout(700); const ficha = await text(en);
+      ok(/Beto Local/.test(ficha) && /cocina|contador|local/.test(ficha) && !/[¿¡]/.test(ficha), 'en inglés: la ficha muestra los datos tal como se cargaron y la interfaz no deja texto en español');
+      await en.goto(U + '#/ajustes'); await en.waitForTimeout(700);
+      for (const h of ['#/ajustes', '#/ajustes/cuenta', '#/red', '#/conectar', '#/dinamicas', '#/buscar']) { await en.goto(U + h); await en.waitForTimeout(600); const t = await text(en); ok(!/[¿¡]|\b(Guardar|Ajustes|Borrar|Pendientes?|Encuentros?|Cercan[oa]s?|Todavía|Tocá|Elegí)\b/.test(t), 'en inglés: ' + h + ' sin texto en español'); }
+      await en.goto(U + '#/ajustes/cuenta'); await en.waitForTimeout(700);
+      ok(await en.locator('[data-act=lang]').count() === 3 && await en.locator('[data-act=lang].on').getAttribute('data-v') === '', 'Ajustes ofrece Automático, Español e English, y arranca en automático');
+      await en.click('[data-act=lang][data-v=es]'); await en.waitForTimeout(1500);
+      ok(await en.evaluate(() => document.documentElement.lang) === 'es' && /idioma/i.test(await text(en)) && !/language/i.test(await text(en)) && await en.evaluate(() => localStorage.getItem('red.lang')) === 'es', 'elegir Español a mano le gana al idioma del sistema');
+      await en.goto(U + '#/ajustes/cuenta'); await en.waitForTimeout(700); await en.click('[data-act=lang][data-v=""]'); await en.waitForTimeout(1500);
+      ok(await en.evaluate(() => document.documentElement.lang) === 'en' && await en.evaluate(() => localStorage.getItem('red.lang')) === null, 'Automático vuelve a seguir al sistema');
+      const man = (q) => q.evaluate(() => fetch('/manifest.json').then((r) => r.json()));
+      const mEn = await man(en), mEs = await man(es);
+      ok(mEn.lang === 'en' && /your network/.test(mEn.name) && mEn.shortcuts[0].name === 'Log a meeting' && mEn.icons.length === mEs.icons.length && /tu red/.test(mEs.name) && mEs.shortcuts[0].name === 'Registrar encuentro', 'el manifest (nombre de la app instalada y accesos directos) sale en el idioma de cada uno');
+      ok(await en.evaluate(() => document.querySelector('meta[name=description]').content.includes('Your network')), 'la descripción de la página también');
+      const pub = await open('en-GB'); await pub.goto(U + 'no-ofrecer'); await pub.waitForTimeout(600);
+      ok(/Stop suggesting me/.test(await text(pub)) && !/propongan/.test(await text(pub)), 'las páginas públicas también salen en inglés'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

@@ -39,6 +39,9 @@ button:disabled{opacity:.6}
     <div id="msg" role="status" aria-live="polite"></div>
   </form>
 </main>
+<script src="/i18n.js"></script>
+<script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
+<script>RedI18n.page()</script>
 <script>
 (function () {
   var f = document.getElementById('f'), msg = document.getElementById('msg');
@@ -46,11 +49,11 @@ button:disabled{opacity:.6}
   f.addEventListener('submit', function (e) {
     e.preventDefault();
     var data = {}; ['name', 'contact', 'need', 'target', 'website'].forEach(function (k) { data[k] = document.getElementById(k).value.trim(); });
-    if (!data.name || !data.need) { msg.style.color = 'var(--err)'; msg.textContent = 'Completá tu nombre y qué necesitás.'; return; }
+    if (!data.name || !data.need) { msg.style.color = 'var(--err)'; msg.textContent = __('Completá tu nombre y qué necesitás.'); return; }
     var b = f.querySelector('button'); b.disabled = true; msg.textContent = '';
     fetch('/api/public/request/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); })
-      .then(function () { f.innerHTML = '<div class="done"><h1>¡Listo!</h1><p>Me llegó tu pedido. Te escribo cuando tenga a alguien para presentarte.</p></div>'; })
+      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); })
+      .then(function () { f.innerHTML = `<div class="done"><h1>${__('¡Listo!')}</h1><p>${__('Me llegó tu pedido. Te escribo cuando tenga a alguien para presentarte.')}</p></div>`; })
       .catch(function (err) { msg.style.color = 'var(--err)'; msg.textContent = err.message; b.disabled = false; });
   });
 })();

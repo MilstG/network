@@ -254,6 +254,21 @@ test('matchPair: lo que uno ofrece y el otro busca alcanza; una coincidencia flo
   assert.equal(K.matchPair(people[5], people[1], w).ok, false); // nada que ver
 });
 
+test('buscar clientes no cruza con ofrecer atención al cliente', () => {
+  const tk = (o = '', s = '', i = '') => { const O = K.phraseTokens(o), S = K.phraseTokens(s), I = K.phraseTokens(i); return { o: O.all, oh: O.head, s: S.all, sh: S.head, i: I.all, ih: I.head }; };
+  const seeker = tk('software de gestión', 'clientes para su empresa');
+  const w = (people) => K.tokenWeights(people);
+  for (const offer of ['atención al cliente en un restaurante', 'Atención al público', 'servicio al cliente', 'soporte a clientes', 'customer service', 'experiencia del cliente']) {
+    const other = tk(offer); const people = [seeker, other, tk('marketing', '', 'viajes')];
+    assert.equal(K.overlap(other.o, seeker.s).length, 0, offer);
+    assert.equal(K.matchPair(seeker, other, w(people), 'amplia').ok, false, offer);
+    assert.equal(K.candidatePairs(people.map((x, id) => ({ id, ...x }))).some(([a, b]) => a === 0 && b === 1), false, offer);
+  }
+  // quien sí consigue clientes sigue cruzando, y dos que hacen atención al cliente se siguen encontrando
+  assert.deepEqual(K.overlap(tk('consigo clientes para pymes').o, seeker.s), ['client']);
+  assert.deepEqual([...K.tokens('atención al cliente')], [...K.tokens('customer service')]);
+});
+
 test('tokenWeights: lo que tiene casi todos pesa poco, lo raro pesa más', () => {
   const tk = (i) => ({ o: new Set(), s: new Set(), i: K.tokens(i) });
   const w = K.tokenWeights([tk('pádel'), tk('pádel'), tk('pádel'), tk('pádel ajedrez'), tk('pádel')]);

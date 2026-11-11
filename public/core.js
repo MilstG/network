@@ -1,16 +1,19 @@
 /* Red — lógica pura compartida (navegador: window.RedCore; Node: require('./public/core.js')). */
 (function (root, factory) {
-  const m = factory();
-  if (typeof module === 'object' && module.exports) module.exports = m;
+  const node = typeof module === 'object' && module.exports;
+  const m = factory(node ? require('./i18n.js').__ : root.__);
+  if (node) module.exports = m;
   else root.RedCore = m;
-})(typeof self !== 'undefined' ? self : this, function () {
+})(typeof self !== 'undefined' ? self : this, function (__) {
   'use strict';
 
   // ---------- texto ----------
   const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   // Palabras que no sirven para cruzar gente (demasiado generales)
   const STOP = new Set(('para pero como este esta estos estas tiene tienen sobre entre desde hasta todo toda todos todas cosa cosas algo alguien porque cuando donde quien quienes mucho muchos mucha muchas poco poca otro otra otros otras mismo misma bien solo tambien muy mas menos hace hacer tener puede pueden quiere quieren busca buscan buscando necesita necesitan anda andan algun alguna algunos algunas nuevo nueva nuevos nuevas gente persona personas sabe saber cerca ' +
-    'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho').split(' '));
+    'tema temas mundo general varios varias tipo cualquier buen buena buenos buenas mejor ayuda ayudar ayudo contacto contactos conocer conoce conocido gusta gustan interesa ahora siempre veces vez proyecto proyectos negocio negocios empresa empresas trabajo trabajar laburo cosa idea ideas parte area areas sector sectores rubro algo nada mucho' +
+    // y las del inglés, para quien carga su red en inglés
+    ' with that this these those from have been were will would could should about into over under after before when where what which while their there they them your yours need needs needing looking look want wants help helps helping some more most very just also only other others work works working business businesses company companies people person thing things good great well know knows like likes interested interest anything something someone anyone everything').split(' '));
   // Raíz liviana en castellano: saca plurales y la vocal final (abogado/abogada/abogados → abogad) y se queda con 6 letras.
   // Antes se cortaba a 5 letras y se mezclaban palabras distintas ("comercial" con "comer", "construcción" con "constante").
   // Palabras que al cortarlas chocaban con otra distinta ("marketplace" quedaba igual que "marketing")
@@ -24,9 +27,16 @@
     if (s.length > 4 && /[aeo]$/.test(s)) s = s.slice(0, -1);
     return s.length > 6 ? s.slice(0, 6) : s;
   }
+  // Frases hechas que nombran otra cosa que sus palabras sueltas: "atención al cliente" es un oficio (soporte), no
+  // tener ni conseguir clientes. Se llevan a una sola palabra para que no crucen con quien "busca clientes".
+  const PHRASE_FIX = [
+    [/\b(atencion|servicios?|soporte|asistencia|experiencia|trato)\s+(al?|del?|con|para)\s+(el\s+|los\s+)?(clientes?|publico|usuarios?|consumidor(es)?)\b/g, ' atclient '],
+    [/\bcustomer\s+(service|support|success|care|experience)\b/g, ' atclient '],
+  ];
+  const phrased = (n) => PHRASE_FIX.reduce((t, [re, to]) => t.replace(re, to), n);
   function tokens(s) {
     const out = new Set();
-    norm(s).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length >= 4 && !STOP.has(t)) out.add(t); });
+    phrased(norm(s)).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length >= 4 && !STOP.has(t)) out.add(t); });
     return out;
   }
   // Palabras por frase, separando la principal (la primera: "LOCAL comercial", "SOCIO comercial") de las que la acompañan.
@@ -38,7 +48,7 @@
     const all = new Set(), head = new Set();
     String(text || '').split(/[,;\n|/]+|\s+y\s+|\s+o\s+/i).forEach((ph) => {
       let first = true;
-      affirmed(norm(ph)).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
+      affirmed(phrased(norm(ph))).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
     });
     return { all, head };
   }
@@ -49,15 +59,15 @@
   const handle = (s) => String(s || '').trim().replace(/^@/, '').replace(/^https?:\/\/(www\.)?[^/]+\//i, '').replace(/\/+$/, '');
   const url = (s) => { const v = String(s || '').trim(); return /^https?:\/\//i.test(v) ? v : 'https://' + v; };
   const METHODS = {
-    phone: { label: 'Teléfono', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
-    whatsapp: { label: 'WhatsApp', input: 'tel', ph: 'Ej: +54 9 11 5555 5555', href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
-    email: { label: 'Email', input: 'email', ph: 'Ej: nombre@mail.com', href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
+    phone: { label: __('Teléfono'), input: 'tel', ph: __('Ej: +54 9 11 5555 5555'), href: (v) => (digits(v) ? 'tel:' + String(v).replace(/[^0-9+]/g, '') : null) },
+    whatsapp: { label: 'WhatsApp', input: 'tel', ph: __('Ej: +54 9 11 5555 5555'), href: (v) => (digits(v) ? 'https://wa.me/' + digits(v) : null) },
+    email: { label: 'Email', input: 'email', ph: __('Ej: nombre@mail.com'), href: (v) => (/@/.test(v) ? 'mailto:' + String(v).trim() : null) },
     instagram: { label: 'Instagram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://instagram.com/' + handle(v) : null) },
     linkedin: { label: 'LinkedIn', input: 'url', ph: 'linkedin.com/in/usuario', href: (v) => (/linkedin\./i.test(v) ? url(v) : handle(v) ? 'https://www.linkedin.com/in/' + handle(v) : null) },
     telegram: { label: 'Telegram', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://t.me/' + handle(v) : null) },
     x: { label: 'X / Twitter', input: 'text', ph: '@usuario', href: (v) => (handle(v) ? 'https://x.com/' + handle(v) : null) },
     web: { label: 'Web', input: 'url', ph: 'sitio.com', href: (v) => (String(v || '').trim() ? url(v) : null) },
-    other: { label: 'Otro', input: 'text', ph: 'Dirección, Signal, etc.', href: () => null },
+    other: { label: __('Otro'), input: 'text', ph: __('Dirección, Signal, etc.'), href: () => null },
   };
   // Lista de medios de un contacto. Los contactos viejos solo tienen phone/email.
   function methodsOf(c) {
@@ -290,9 +300,9 @@
     });
     pool.forEach((c) => {
       const hits = [];
-      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, 'mismo nombre']));
-      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, 'mismo teléfono'])));
-      emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, 'mismo email'])));
+      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, __('mismo nombre')]));
+      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, __('mismo teléfono')])));
+      emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, __('mismo email')])));
       hits.forEach(([x, why]) => {
         if (x === c || (x.id != null && x.id === c.id)) return;
         const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
@@ -308,7 +318,7 @@
           const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
           if (seen.has(k)) return;
           const sim = nameSim(parts, p2); if (sim < 0.8) return;
-          seen.add(k); out.push([c, x, `nombre parecido · ${samePct(fld(c), fld(x), sim)}%`]);
+          seen.add(k); out.push([c, x, __('nombre parecido · {0}%', samePct(fld(c), fld(x), sim))]);
         });
       });
     }
@@ -468,7 +478,7 @@
   // opt: { today, last (fecha del último encuentro), cadence (días de su ritmo) }
   const VIG_LEVELS = ['vigente', 'tibia', 'vieja', 'sin_registro'];
   const VIG_COST = { vigente: 0, tibia: 0.8, vieja: 2, sin_registro: 0.6 };
-  const VIG_LINK_LABEL = { vigente: 'hablaron hace poco', tibia: 'hace meses que no hablan', vieja: 'hace más de un año que no hablan', sin_registro: 'sin encuentros registrados' };
+  const VIG_LINK_LABEL = { vigente: __('hablaron hace poco'), tibia: __('hace meses que no hablan'), vieja: __('hace más de un año que no hablan'), sin_registro: __('sin encuentros registrados') };
   function vigencia(c, opt = {}) {
     const day = (d) => { const s = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) ? s : null; };
     const today = day(opt.today) || new Date().toISOString().slice(0, 10);
@@ -494,15 +504,15 @@
   // Avisos cortos sobre los datos que pueden estar viejos (nada si están al día).
   function vigenciaNotes(v) {
     const out = [];
-    if (v && (v.seeks === 'tibia' || v.seeks === 'vieja')) out.push(v.seeks === 'vieja' ? 'lo que busca puede ya no estar vigente' : 'lo que busca no se confirma hace meses');
-    if (v && v.profile === 'vieja') out.push('su perfil puede estar desactualizado');
+    if (v && (v.seeks === 'tibia' || v.seeks === 'vieja')) out.push(v.seeks === 'vieja' ? __('lo que busca puede ya no estar vigente') : __('lo que busca no se confirma hace meses'));
+    if (v && v.profile === 'vieja') out.push(__('su perfil puede estar desactualizado'));
     return out;
   }
 
   // ---------- ritmo: cada cuánto querés hablar con cada persona ----------
   // Sale de la cercanía (ajustable en Resumen) salvo que la persona tenga el suyo. quiet = no avisar por ella.
   const DEFAULT_CADENCE = { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 };
-  const CADENCE_PRESETS = [[7, 'Cada semana'], [14, 'Cada 2 semanas'], [30, 'Una vez por mes'], [60, 'Cada 2 meses'], [90, 'Cada 3 meses'], [180, 'Cada 6 meses'], [365, 'Una vez al año']];
+  const CADENCE_PRESETS = [[7, __('Cada semana')], [14, __('Cada 2 semanas')], [30, __('Una vez por mes')], [60, __('Cada 2 meses')], [90, __('Cada 3 meses')], [180, __('Cada 6 meses')], [365, __('Una vez al año')]];
   const cadenceDays = (v) => { const n = Math.round(+v); return n >= 1 && n <= 3650 ? n : null; };
   function cadenceDefaults(custom) {
     const out = { ...DEFAULT_CADENCE };
@@ -510,10 +520,11 @@
     return out;
   }
   const cadenceOf = (c, custom) => cadenceDays(c && c.cadence) || cadenceDefaults(custom)[Math.min(5, Math.max(1, Math.round(+(c && c.closeness) || 2)))];
-  function cadenceLabel(days) {
+  // tr: traductor a otro idioma (el servidor lo pasa para escribirle a cada uno en el suyo)
+  function cadenceLabel(days, tr = __) {
     const n = cadenceDays(days); if (!n) return '';
-    const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return p[1].toLowerCase();
-    return n % 30 === 0 ? `cada ${n / 30} meses` : n % 7 === 0 ? `cada ${n / 7} semanas` : `cada ${n} días`;
+    const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return tr(p[1]).toLowerCase();
+    return n % 30 === 0 ? tr('cada {0} meses', n / 30) : n % 7 === 0 ? tr('cada {0} semanas', n / 7) : tr('cada {0} días', n);
   }
   // Cada cuánto se hablan de verdad: la mediana de los días entre encuentros (hacen falta 3 o más), llevada al ritmo más parecido.
   function suggestCadence(dates) {
@@ -652,18 +663,18 @@
     const adj = new Map([...ids].map((id) => [id, new Set()])); relations.forEach((r) => { if (ids.has(r.a) && ids.has(r.b)) { adj.get(r.a).add(r.b); adj.get(r.b).add(r.a); } });
     const S = new Map(); const add = (a, b, pts, why) => { a = +a; b = +b; if (a === b || !ids.has(a) || !ids.has(b)) return; const k = key(a, b); if (have.has(k) || skip.has(k)) return; if (!S.has(k)) S.set(k, { a: Math.min(a, b), b: Math.max(a, b), score: 0, why: [] }); const x = S.get(k); x.score += pts; if (why && !x.why.includes(why)) x.why.push(why); };
     // amigos en común (cierre de triángulos)
-    adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, 'amigos en común'); });
+    adj.forEach((nb) => { const L = [...nb]; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 1, __('amigos en común')); });
     // un amigo en común que conoce a medio mundo dice poco; uno que conoce a pocos, mucho (Adamic-Adar, tope 1,3 c/u)
     const aa = (y) => Math.min(1.3, Math.log(4) / Math.log(Math.max(2, adj.get(y).size)));
     S.forEach((x) => { const cm = [...adj.get(x.a)].filter((y) => adj.get(x.b).has(y)); const n = cm.length; x.common = n; x.score = n >= 2 ? Math.round(cm.reduce((a, y) => a + aa(y), 0) * 150) / 100 : 0; if (n < 2) x.why = []; });
     const byIntro = new Map(); contacts.forEach((c) => { if (c.introducedBy) { if (!byIntro.has(+c.introducedBy)) byIntro.set(+c.introducedBy, []); byIntro.get(+c.introducedBy).push(c.id); } });
-    byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, 'los presentó la misma persona'); });
-    gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, `estuvieron en ${e.title || 'el mismo evento'}`); });
-    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || 'los viste juntos'); });
+    byIntro.forEach((L) => { for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, __('los presentó la misma persona')); });
+    gatherings.forEach((e) => { const L = [...new Set([...(e.met || []), ...(e.attendees || []).filter((x) => typeof x === 'number')])]; if (L.length > 12) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], 2, __('estuvieron en {0}', e.title || __('el mismo evento'))); });
+    interactions.forEach((it) => { const L = [...new Set(it.contactIds || [])]; if (L.length < 2 || L.length > 8) return; for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) add(L[i], L[j], it.pts || 3, it.why || __('los viste juntos')); });
     const rub = (c) => norm((c.rubros || [])[0]?.name || ''); const byRub = new Map(); contacts.forEach((c) => { const r = rub(c); if (!r) return; if (!byRub.has(r)) byRub.set(r, []); byRub.get(r).push(c.id); });
     const byC = new Map(contacts.map((c) => [c.id, c]));
-    S.forEach((x) => { if (x.score <= 0) return; const ca = byC.get(x.a), cb = byC.get(x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push('mismo rubro'); } });
-    return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [`${x.common} amigos en común`] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
+    S.forEach((x) => { if (x.score <= 0) return; const ca = byC.get(x.a), cb = byC.get(x.b); if (rub(ca) && rub(ca) === rub(cb)) { x.score += 0.5; x.why.push(__('mismo rubro')); } });
+    return [...S.values()].filter((x) => x.score >= 2).map((x) => ({ a: x.a, b: x.b, score: x.score, why: (x.common >= 2 ? [__('{0} amigos en común', x.common)] : []).concat(x.why.filter((w) => w !== 'amigos en común')) })).sort((p, q) => q.score - p.score || p.a - q.a || p.b - q.b);
   }
   // Sector de corona circular (para teñir cada rubro en los anillos)
   function annular(cx, cy, ri, ro, a1, a2) {
@@ -806,16 +817,16 @@
   // Claude 0-10), cl (cercanía promedio 1-5), fr (qué tan al día está tu vínculo con ambos, 0-1), cm (amigos en común),
   // sg (mismo grupo), sc (misma ciudad), ob (cómo te fue con ese cruce de rubros, 0,7-1,4), co (tasa colectiva 0-1 o null).
   const FRUIT_FEATS = [
-    ['biz', 'lo que uno ofrece y el otro busca', (s) => Math.min(1, (+s.biz || 0) / 8), 2.2],
-    ['soft', 'intereses en común', (s) => Math.min(1, (+s.soft || 0) / 6), 0.9],
-    ['ai', 'la lectura de Claude', (s) => Math.min(1, (+s.ai || 0) / 10), 2.0],
-    ['cl', 'qué tan cerca los tenés', (s) => (Math.min(5, Math.max(1, +s.cl || 2)) - 1) / 4, 0.8],
-    ['fr', 'vínculos al día', (s) => Math.min(1, Math.max(0, s.fr == null ? 0.4 : +s.fr)), 0.6],
-    ['cm', 'amigos en común', (s) => Math.min(1, (+s.cm || 0) / 3), 0.5],
-    ['sg', 'ser del mismo grupo', (s) => (s.sg ? 1 : 0), -0.2],
-    ['sc', 'vivir en la misma ciudad', (s) => (s.sc ? 1 : 0), 0.3],
-    ['ob', 'cómo te fue con ese cruce de rubros', (s) => (Math.min(1.4, Math.max(0.7, +s.ob || 1)) - 1) / 0.4, 0.8],
-    ['co', 'lo que les funciona a otros', (s) => (s.co == null ? 0 : (Math.min(1, Math.max(0, +s.co)) - 0.3) / 0.3), 0.6],
+    ['biz', __('lo que uno ofrece y el otro busca'), (s) => Math.min(1, (+s.biz || 0) / 8), 2.2],
+    ['soft', __('intereses en común'), (s) => Math.min(1, (+s.soft || 0) / 6), 0.9],
+    ['ai', __('la lectura de Claude'), (s) => Math.min(1, (+s.ai || 0) / 10), 2.0],
+    ['cl', __('qué tan cerca los tenés'), (s) => (Math.min(5, Math.max(1, +s.cl || 2)) - 1) / 4, 0.8],
+    ['fr', __('vínculos al día'), (s) => Math.min(1, Math.max(0, s.fr == null ? 0.4 : +s.fr)), 0.6],
+    ['cm', __('amigos en común'), (s) => Math.min(1, (+s.cm || 0) / 3), 0.5],
+    ['sg', __('ser del mismo grupo'), (s) => (s.sg ? 1 : 0), -0.2],
+    ['sc', __('vivir en la misma ciudad'), (s) => (s.sc ? 1 : 0), 0.3],
+    ['ob', __('cómo te fue con ese cruce de rubros'), (s) => (Math.min(1.4, Math.max(0.7, +s.ob || 1)) - 1) / 0.4, 0.8],
+    ['co', __('lo que les funciona a otros'), (s) => (s.co == null ? 0 : (Math.min(1, Math.max(0, +s.co)) - 0.3) / 0.3), 0.6],
   ];
   const FRUIT_BIAS = -2.2;
   const fruitVector = (sig) => FRUIT_FEATS.map((f) => f[2](sig || {}));

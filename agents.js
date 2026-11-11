@@ -13,6 +13,7 @@
 //  - solo se ofrece a quien tiene historia con el dueño, no es privado y no pidió quedar afuera;
 //  - la confianza es de cada uno sobre cada uno (y por tema), sale de hechos y se muestra como motivos, nunca como puntaje.
 const crypto = require('crypto');
+const { tx } = require('./public/i18n.js');
 const core = require('./public/core.js');
 
 const HOLD_MS = 48 * 3600e3; // plazo para contestar un pedido elegido
@@ -255,7 +256,7 @@ module.exports = function makeAgents(d) {
       }
     }
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
-    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: 'Tu agente necesita tu OK', body: `${o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName} busca: ${need.slice(0, 90)}` }));
+    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: tx('Tu agente necesita tu OK'), body: tx('{0} busca: {1}', o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName, need.slice(0, 90)) }));
     return quest;
   }
   const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength, state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || null, why: ro.why || '' });
@@ -309,7 +310,7 @@ module.exports = function makeAgents(d) {
     else { o.state = 'elegida'; o.deadline = new Date(Date.now() + HOLD_MS).toISOString(); o.vouch = {}; }
     o.pickedAt = new Date().toISOString(); await save('quest', q.id, q);
     const askerName = q.behalf || P.get(asker)?.name || 'Alguien';
-    if (!o.remote) notify(o.via.length ? o.via[0] : o.holder, o.via.length ? { title: `${askerName} te pide que respondas por él`, body: `Para llegar a: ${q.need.slice(0, 90)}` } : { title: `${askerName} te pide una presentación`, body: `${q.need.slice(0, 90)} · tenés 48 horas` });
+    if (!o.remote) notify(o.via.length ? o.via[0] : o.holder, o.via.length ? { title: tx('{0} te pide que respondas por él', askerName), body: tx('Para llegar a: {0}', q.need.slice(0, 90)) } : { title: tx('{0} te pide una presentación', askerName), body: tx('{0} · tenés 48 horas', q.need.slice(0, 90)) });
     return publicOffer(o, q, { P, L: await ledger() }, isRemote(asker));
   }
 
@@ -321,15 +322,15 @@ module.exports = function makeAgents(d) {
     const first = firstOf(o);
     if (o.holder === me && o.state === 'preguntando') { // ¿le decimos que hay un camino?
       o.state = ok ? 'disponible' : 'oculta'; // si no, quien busca no se entera de nada
-      if (ok) notify(q.from, { title: 'Apareció un camino', body: `Para: ${q.need.slice(0, 90)}` });
+      if (ok) notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
     } else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) { // responder por quien busca
-      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; notify(o.holder, { title: 'Te piden una presentación', body: `${ctx.P.get(me)?.name} responde por ${askerName}: ${q.need.slice(0, 80)}` }); }
+      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; notify(o.holder, { title: tx('Te piden una presentación'), body: tx('{0} responde por {1}: {2}', ctx.P.get(me)?.name, askerName, q.need.slice(0, 80)) }); }
       else { o.state = 'rechazada'; o.why = 'Quien te conectaba prefirió no pasar el pedido.'; }
     } else if (o.state === 'elegida' && o.holder === me) { // presentar (o no)
       if (ok) {
         const cand = +body.candidate; if (!(o.cands || []).includes(cand) || !(await candidateCards(uid, [cand])).length) throw fail('Elegí a quién presentar.');
         o.intro = await makeIntro(uid, q, o, cand, ctx); o.cand = cand; o.state = 'aceptada';
-        notify(q.from, { title: `${ctx.P.get(first)?.name || 'Tu contacto'} aceptó`, body: 'Le está preguntando a la persona. Te aviso cuando conteste.' });
+        notify(q.from, { title: tx('{0} aceptó', ctx.P.get(first)?.name || 'Tu contacto'), body: tx('Le está preguntando a la persona. Te aviso cuando conteste.') });
       } else {
         o.state = 'rechazada'; const near = hop2 ? o.via[o.via.length - 1] : q.from;
         if (body.spam) { o.why = 'Del otro lado no les pareció un pedido para pasar.'; await bump(ctx.L, me, q.from, 'spam', o.topic); if (hop2 || q.behalf) await bump(ctx.L, me, near, 'vouchBad', o.topic); }
@@ -368,7 +369,7 @@ module.exports = function makeAgents(d) {
         if (i.status === 'hecha' || i.status === 'dio_fruto') {
           set(o, { state: 'hecha', revealed: { holder: ctx.P.get(o.holder)?.name || '', target: it.target || '' } });
           await bump(ctx.L, q.from, firstOf(o), 'kept', o.topic); await bump(ctx.L, o.holder, near, 'asked', o.topic);
-          notify(q.from, { title: 'Ya están presentados', body: `${o.revealed.holder} te presentó a ${o.revealed.target}.` });
+          notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', o.revealed.holder, o.revealed.target) });
         } else if (i.bOk === false || ['descartada', 'archivada'].includes(i.status)) set(o, { state: 'rechazada', why: 'La otra persona prefirió que no. Nadie quedó mal.' });
       }
       // la persona presentada también cuenta cómo le fue (desde su link)
@@ -382,10 +383,10 @@ module.exports = function makeAgents(d) {
         const res = await fed(l, 'GET', `/quest/${r.qid}`);
         for (const ro of res.offers || []) {
           const cur = q.offers.find((o) => o.remote && o.holder === r.node && o.remote.q === r.qid && o.remote.o === ro.id);
-          if (!cur) { q.offers.push({ id: Math.max(0, ...q.offers.map((o) => o.id)) + 1, ...fromRemote(r.node, r.via, r.qid, ro) }); if (ro.state === 'disponible') notify(q.from, { title: 'Apareció un camino', body: `Para: ${q.need.slice(0, 90)}` }); continue; }
+          if (!cur) { q.offers.push({ id: Math.max(0, ...q.offers.map((o) => o.id)) + 1, ...fromRemote(r.node, r.via, r.qid, ro) }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
           if (['fruto', 'sin_fruto'].includes(cur.state)) continue;
           const was = cur.state; Object.assign(cur, { state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || cur.revealed || null, why: ro.why || '' });
-          if (was !== 'hecha' && ro.state === 'hecha') { await bump(ctx.L, q.from, firstOf(cur), 'kept'); notify(q.from, { title: 'Ya están presentados', body: `${ro.revealed?.holder || ''} te presentó a ${ro.revealed?.target || ''}.` }); }
+          if (was !== 'hecha' && ro.state === 'hecha') { await bump(ctx.L, q.from, firstOf(cur), 'kept'); notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', ro.revealed?.holder || '', ro.revealed?.target || '') }); }
           if (!['rechazada', 'vencida'].includes(was) && ['rechazada', 'vencida'].includes(ro.state) && !/prefirió que no|pasar el pedido/.test(ro.why || '')) await bump(ctx.L, q.from, firstOf(cur), 'broken');
         }
       } catch (e) { console.error('red de agentes: no pude traer el estado de otra red:', e.message); }
@@ -458,7 +459,7 @@ module.exports = function makeAgents(d) {
     const mine = crypto.randomBytes(24).toString('hex');
     Object.assign(l, { status: 'activo', url: url.origin, out: String(b.secret || '').slice(0, 200), inHash: sha256(mine), name: String(b.name || '').slice(0, 80), tokenHash: null, code: null });
     await save('fedlink', l.id, l);
-    notify(U(l.owner), { title: 'Se conectó otra red', body: `${l.name} conectó su Red con la tuya.` });
+    notify(U(l.owner), { title: tx('Se conectó otra red'), body: tx('{0} conectó su Red con la tuya.', l.name) });
     const owner = +l.owner; const name = (await runAs(owner, () => getSetting('myName'))) || (owner === 0 ? await hostName() : (await allUsers()).find((u) => u.id === owner)?.name) || '';
     return { secret: mine, name };
   }
