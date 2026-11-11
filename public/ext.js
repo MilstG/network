@@ -94,7 +94,7 @@ function vExtSearch() {
   const chip = S.extChip || 'todos'; const ms = members();
   setTimeout(() => { const q = document.getElementById('xq'); if (!q) return; q.addEventListener('input', () => { S.extQ = q.value; drawExt(); }); drawExt(); if (matchMedia('(pointer:fine)').matches) q.focus(); });
   return shell(header('Red extendida') + extTabs('buscar') + `
-  <input id="xq" type="search" placeholder="abogada societaria, vinos en Mendoza, una empresa…" value="${esc(S.extQ || '')}" aria-label="Buscar en las redes de tus invitados">
+  <input id="xq" type="search" placeholder="Ej: abogada societaria, vinos en Mendoza, una empresa…" value="${esc(S.extQ || '')}" aria-label="Buscar en las redes de tus invitados">
   <div class="chips" style="margin-top:8px">${EXT_CHIPS.map(([k, l]) => `<button class="chip ${chip === k ? 'on' : ''}" data-act="xchip" data-v="${k}" aria-pressed="${chip === k}">${l}</button>`).join('')}</div>
   ${ms.length > 1 ? `<div class="chips"><button class="chip ${!S.extMem ? 'on' : ''}" data-act="xmem" data-v="" aria-pressed="${!S.extMem}">Todas las redes</button>${ms.map((m) => `<button class="chip ${S.extMem === m.member ? 'on' : ''}" data-act="xmem" data-v="${m.member}" aria-pressed="${S.extMem === m.member}"><span aria-hidden="true" style="color:${memberColor(m)}">●</span>${esc(firstName(m.from))}</button>`).join('')}</div>` : ''}
   <div class="count" id="xcount"></div><div id="xres"></div>${extNote()}`, 'form');
