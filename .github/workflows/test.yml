@@ -46,12 +46,10 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      # Sin --with-deps: el runner ya trae las bibliotecas que usa Chromium; lo único que sumaba apt eran fuentes
       - name: Chromium (descarga)
         if: steps.chromium.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps chromium
-      - name: Chromium (solo dependencias del sistema)
-        if: steps.chromium.outputs.cache-hit == 'true'
-        run: npx playwright install-deps chromium
+        run: npx playwright install chromium
       - name: Prueba en el navegador
         run: npm run e2e
         env:
