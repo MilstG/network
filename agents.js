@@ -28,10 +28,27 @@ const toks = (s) => [...core.tokens(s)];
 function jaccard(a, b) { const A = new Set(a), B = new Set(b); let i = 0; A.forEach((t) => { if (B.has(t)) i++; }); const u = A.size + B.size - i; return u ? i / u : 0; }
 const emptyStats = () => ({ kept: 0, broken: 0, fruit: 0, nofruit: 0, spam: 0, vouchBad: 0, asked: 0 });
 const events = (s) => (s ? s.kept + s.fruit + s.broken + s.nofruit + s.spam + s.vouchBad : 0);
+// La confianza olvida: lo que pasó hace un año pesa la mitad. Las cuentas enteras (kept, broken…) quedan para mostrar
+// los motivos; al lado va `w`, las mismas cuentas pero gastadas por el tiempo, y `wAt`, cuándo se actualizaron.
+// Las filas viejas (sin `w`) valen enteras hasta el primer hecho nuevo, y desde ahí empiezan a envejecer.
+const TRUST_HALF_MS = 365 * 864e5;
+const FIELDS = Object.keys(emptyStats());
+function aged(st, now = Date.now()) {
+  if (!st || !st.w) return st;
+  const k = Math.pow(0.5, Math.max(0, now - (Date.parse(st.wAt) || now)) / TRUST_HALF_MS);
+  return Object.fromEntries(FIELDS.map((f) => [f, (st.w[f] || 0) * k]));
+}
+// Suma un hecho a una fila (o a un tema): la cuenta entera y la que envejece
+function note(st, field, now = Date.now()) {
+  const cur = st.w ? aged(st, now) : Object.fromEntries(FIELDS.map((f) => [f, st[f] || 0]));
+  st[field] = (st[field] || 0) + 1; cur[field] = (cur[field] || 0) + 1;
+  st.w = Object.fromEntries(FIELDS.map((f) => [f, Math.round(cur[f] * 1000) / 1000])); st.wAt = new Date(now).toISOString();
+  return st;
+}
 // De 0 a 1. Sin historia vale el punto de partida (prior); lo bueno suma y lo malo pesa más.
-function score(st, prior = 0.6) { const s = { ...emptyStats(), ...(st || {}) }; const good = s.kept + 2 * s.fruit; const bad = s.broken + 3 * s.spam + 2 * s.vouchBad + 0.5 * s.nofruit; return (prior * 4 + good) / (4 + good + bad); }
+function score(st, prior = 0.6, now = Date.now()) { const s = { ...emptyStats(), ...(aged(st, now) || {}) }; const good = s.kept + 2 * s.fruit; const bad = s.broken + 3 * s.spam + 2 * s.vouchBad + 0.5 * s.nofruit; return (prior * 4 + good) / (4 + good + bad); }
 // Con dos o más hechos en ese tema, la confianza es mitad general y mitad del tema
-function trustOf(row, { prior = 0.6, topic = '' } = {}) { const base = score(row, prior); const t = topic && row && row.topics && row.topics[topic]; return t && events(t) >= 2 ? (base + score(t, prior)) / 2 : base; }
+function trustOf(row, { prior = 0.6, topic = '', now = Date.now() } = {}) { const base = score(row, prior, now); const t = topic && row && row.topics && row.topics[topic]; return t && events(t) >= 2 ? (base + score(t, prior, now)) / 2 : base; }
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // Por qué confiar (o no), con hechos
 function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
@@ -49,6 +66,20 @@ function noisy(secret, parts, p) { if (!(p > 0)) return false; const h = crypto.
 const words = (s) => core.norm(s).split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 3);
 // ¿El pedido nombra a alguien de esta red? Entonces no es una búsqueda: es querer saber si está. No se contesta.
 function namesSomeone(need, contacts) { const nw = new Set(words(need)); return contacts.some((c) => { const w = words(c.name); return w.length >= 2 && w.every((x) => nw.has(x)); }); }
+// ¿El pedido señala a una sola persona sin nombrarla? "El CFO de Acme" es igual de preciso que su nombre: si en esta red
+// hay exactamente una persona de esa empresa con ese rol, contestar "hay camino" diría que está. Tampoco se contesta.
+// "Alguien de Acme" (sin rol) o un rol que tienen varios ahí siguen siendo búsquedas normales.
+function pinpoints(need, contacts) {
+  const nw = new Set(words(need)); if (nw.size < 2) return false; let n = 0;
+  for (const c of contacts) {
+    const co = words(c.company); if (!co.length || !co.every((x) => nw.has(x))) continue;
+    const role = new Set(((c.rubros || []).flatMap((r) => words(r && r.role))).filter((x) => !co.includes(x)));
+    if ([...role].some((x) => nw.has(x)) && ++n > 1) return false;
+  }
+  return n === 1;
+}
+// Dos pedidos dichos con sinónimos ("abogado" / "legal") son el mismo: se comparan por concepto
+const sameAsk = (a, b) => jaccard(core.canon(a || []), core.canon(b || []));
 // A quién puede ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, y con historia real con el dueño
 const eligible = (c, encounters) => !!c.name && !c.deletedAt && !c.private && !c.noOffer && !c.host && !c.memberId && !c.peerNode && (encounters >= 1 || (c.closeness || 2) >= 3);
 // Encuentros de la red de alguien: cuántos y el último con cada contacto (igual que memberNetwork en server.js)
@@ -106,8 +137,8 @@ module.exports = function makeAgents(d) {
   // a anota algo sobre b (y, si hay tema, también en ese tema)
   async function bump(L, a, b, field, topic = '') {
     const k = a + '>' + b; let row = L.get(k); if (!row) { row = await create('trust', { a, b, ...emptyStats(), topics: {} }); L.set(k, row); }
-    row[field] = (row[field] || 0) + 1;
-    if (topic) { row.topics = row.topics || {}; row.topics[topic] = { ...emptyStats(), ...(row.topics[topic] || {}) }; row.topics[topic][field] += 1; }
+    note(row, field);
+    if (topic) { row.topics = row.topics || {}; row.topics[topic] = note({ ...emptyStats(), ...(row.topics[topic] || {}) }, field); }
     await save('trust', row.id, row);
   }
   // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
@@ -147,7 +178,7 @@ module.exports = function makeAgents(d) {
   async function candidates(uid, need, skip = []) {
     return runAs(uid, async () => {
       const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
-      if (namesSomeone(need, cs)) return { probe: true, list: [] };
+      if (namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [] };
       const m = await metIn(); const vig = await vigIn(m);
       const ok = cs.filter((c) => eligible(c, m.n.get(c.id) || 0) && !skip.includes(c.id));
       let hace = []; try { hace = core.whoDoes(need, ok, { places: [...new Set(ok.flatMap((c) => [c.city, c.country]).filter(Boolean))] }).hace; } catch (_) { /* pedido raro: no hay nadie */ }
@@ -171,12 +202,12 @@ module.exports = function makeAgents(d) {
     if (!pf.sales && SALES.test(need)) return null;
     const since = Date.now() - 30 * 864e5; const logs = ctx.logs.filter((l) => l.from === asker && l.to === holder && Date.parse(l.at) > since);
     if (logs.length >= PAIR_CAP) return null;
-    const dup = logs.find((l) => jaccard(l.tokens || [], tks) >= DUP);
+    const dup = logs.find((l) => sameAsk(l.tokens, tks) >= DUP);
     if (dup && !dup.answer) return null; // ya se le dijo que no a algo casi igual: insistir con variaciones no cambia la respuesta
     const skip = []; for (const n of [asker, ...via]) { const c = await contactFor(uidOf(holder), n, ctx.P); if (c) skip.push(c); }
     const net = await candidates(uidOf(holder), need, skip);
     let answer = !net.probe && net.list.length > 0;
-    if (answer && !dup && noisy(await noiseSecret(), [holder, asker, [...tks].sort().join(' ')], NOISE)) answer = false;
+    if (answer && !dup && noisy(await noiseSecret(), [holder, asker, core.canon(tks).sort().join(' ')], NOISE)) answer = false;
     ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
     if (!answer) return null;
     // en quién confía el dueño: en quien pregunta o, a dos saltos, en quien se lo pasa (y ese en quien pregunta)
@@ -450,4 +481,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
