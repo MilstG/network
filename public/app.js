@@ -3471,6 +3471,7 @@ async function boot() {
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render(); resumeJobs();
+  if (typeof askVig === 'function') askVig(me); // ext.js: una pregunta pendiente para invitados
 }
 // Chat compartido desde WhatsApp mientras no había conexión (lo guardó el service worker)
 async function pickShared() {

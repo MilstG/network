@@ -10,7 +10,11 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // Es un dato tuyo: no viaja a nadie ni dice nada del vínculo del invitado con su gente.
 const memberLink = (m) => (m && m.contactId && C(m.contactId) ? vig(C(m.contactId)).link : null);
 const LINK_BONUS = { vigente: 0.5, tibia: 0, vieja: -0.5, sin_registro: 0 };
-const bestVia = (e) => e.via.slice().sort((a, b) => b.cl - a.cl || (LINK_BONUS[memberLink(b.m)] || 0) - (LINK_BONUS[memberLink(a.m)] || 0))[0];
+// Cuánto vale llegar por un invitado: cuán bien conoce a la persona, si están en contacto (vg; sin dato cuenta como
+// "sin registro") y cómo está tu vínculo con el invitado. Las mismas unidades que el camino más cálido de tu red.
+const viaScore = (v) => (v.cl || 2) - K.vigenciaCost(v.vg) + (LINK_BONUS[memberLink(v.m)] || 0);
+const bestVia = (e) => e.via.slice().sort((a, b) => viaScore(b) - viaScore(a))[0];
+const VG_SHOWN = new Set(['vigente', 'tibia', 'vieja']);
 const SHARED_FIELDS = 'nombre, empresa, rubro, qué ofrece, ciudad y cuán bien la conoce';
 
 // ---------- índice de las redes extendidas ----------
@@ -25,7 +29,7 @@ function extIndex() {
     let e = p.g != null ? byG.get(p.g) : null; // g: la misma persona en la red de varios invitados (lo cruza el servidor)
     if (!e) { e = { n: p.n, co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, why: [], score: 0 }; list.push(e); }
     if (p.g != null) byG.set(p.g, e);
-    if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2 });
+    if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2, vg: p.vg || null }); // vg: si el invitado está en contacto con esa persona (si lo aceptó)
     e.cl = Math.max(e.cl, p.cl || 2);
     ['co', 'r', 'ro', 'o', 'ci'].forEach((f) => { if (!e[f] && p[f]) e[f] = p[f]; });
     const mine = S.peerIdx?.mineOf?.get(m.id + ':' + i); if (mine && C(mine)) e.mine = mine;
@@ -41,7 +45,7 @@ function extIndex() {
     const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.has(norm(x)));
     if (gap) { e.why.push({ kind: 'hueco', text: `${gap}: no tenés a nadie de ese rubro` }); e.score += 2; }
     if (e.via.length > 1) { e.why.push({ kind: 'varios', text: `La conocen ${e.via.map((v) => firstName(v.m.from)).join(' y ')}` }); e.score += 3; }
-    e.score += e.cl / 5 + Math.max(...e.via.map((v) => LINK_BONUS[memberLink(v.m)] || 0));
+    e.score += Math.max(...e.via.map(viaScore)) / 3;
   });
   list.forEach((e) => e.why.sort((a, b) => (a.kind === 'pedido' ? 0 : 1) - (b.kind === 'pedido' ? 0 : 1)));
   S.extIdx = { key, list, fresh, src: S.data.members };
@@ -62,7 +66,7 @@ function extRow(e) {
   const k = extIndex().list.indexOf(e);
   return `<div class="card row" style="align-items:flex-start"><div class="grow small" style="min-width:0"><b>${esc(e.n)}</b>
     <div class="tiny muted">${esc([e.ro || e.r, e.co, e.ci].filter(Boolean).join(' · ') || 'Sin datos de a qué se dedica')}</div>
-    <div class="tiny" style="color:var(--tx2)">${e.via.map((v) => `<span aria-hidden="true" style="color:${memberColor(v.m)}">●</span> Vía ${esc(firstName(v.m.from))} · ${esc(CLOSE[(v.cl || 2) - 1].toLowerCase())}`).join(' &nbsp; ')}</div>
+    <div class="tiny" style="color:var(--tx2)">${e.via.map((v) => `<span aria-hidden="true" style="color:${memberColor(v.m)}">●</span> Vía ${esc(firstName(v.m.from))} · ${esc(CLOSE[(v.cl || 2) - 1].toLowerCase())}${VG_SHOWN.has(v.vg) ? ' · ' + esc(K.VIG_LINK_LABEL[v.vg]) : ''}`).join(' &nbsp; ')}</div>
     ${bl === 'tibia' || bl === 'vieja' ? `<div class="tiny muted">Con ${esc(firstName(best.m.from))}: ${esc(K.VIG_LINK_LABEL[bl])}</div>` : ''}
     ${e.why.slice(0, 2).map((w) => `<div class="tiny" style="color:var(--teal)">${esc(w.text)}</div>`).join('')}
     ${e.o ? `<div class="tiny muted">Ofrece: ${esc(e.o)}</div>` : ''}</div>
@@ -183,8 +187,20 @@ function extResumen() {
   }
   if (!S.acct && !S.acctBusy && navigator.onLine !== false) { S.acctBusy = true; api('GET', '/api/account').then((a) => { S.acct = a; }).catch(() => {}).finally(() => { S.acctBusy = false; if (route()[0] === 'resumen' && S.acct) render(); }); }
   const a = S.acct;
-  return `<div class="section">Tu cuenta</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `<b>${esc(a.host)} ve tu red.</b> De ${plural(a.shared, 'contacto', 'contactos')}: ${SHARED_FIELDS.replace('la conoce', 'lo conocés')}. No ve teléfonos, mails, notas ni encuentros${a.privates ? `, ni tus ${plural(a.privates, 'contacto privado', 'contactos privados')}` : ', ni los contactos que marques como privados'}.<br>${a.shareOthers ? `<b>Los otros invitados de ${esc(firstName(a.host))} también ven eso mismo</b>, y vos ves lo de ellos.` : `Los otros invitados no ven tu red, y vos no ves la de ${esc(firstName(a.host))} ni la de ellos.`}<br>Tus datos se guardan en el servidor de ${esc(firstName(a.host))}. Los bajás cuando quieras en Backups, más abajo.` : 'Quien te invitó ve tu red (sin teléfonos, mails, notas ni privados).'}</div>
+  return `<div class="section">Tu cuenta</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `<b>${esc(a.host)} ve tu red.</b> De ${plural(a.shared, 'contacto', 'contactos')}: ${SHARED_FIELDS.replace('la conoce', 'lo conocés')}. No ve teléfonos, mails, notas ni el detalle de tus encuentros${a.privates ? `, ni tus ${plural(a.privates, 'contacto privado', 'contactos privados')}` : ', ni los contactos que marques como privados'}.<br>${a.shareOthers ? `<b>Los otros invitados de ${esc(firstName(a.host))} también ven eso mismo</b>, y vos ves lo de ellos.` : `Los otros invitados no ven tu red, y vos no ves la de ${esc(firstName(a.host))} ni la de ellos.`}<br>Tus datos se guardan en el servidor de ${esc(firstName(a.host))}. Los bajás cuando quieras en Backups, más abajo.` : 'Quien te invitó ve tu red (sin teléfonos, mails, notas ni privados).'}</div>
+    ${a ? `<div class="small" style="line-height:1.5;border-top:1px solid var(--line);padding-top:10px">${a.vig ? `<b>También ve si estás en contacto</b> con cada uno, en rangos (hace poco, hace meses, hace más de un año), para pedirte intros por el camino más cálido. Nunca fechas ni lo que hablaron. Los otros invitados no lo ven.` : `<b>No ve si estás en contacto con tu gente.</b> Si se lo mostrás, ve en rangos (hace poco, hace meses, hace más de un año) cuándo hablaste con cada uno, y te pide intros por el camino más cálido. Nunca fechas ni lo que hablaron.`}</div>
+    <button class="btn sm${a.vig ? '' : ' primary'}" data-act="xvig" data-v="${a.vig ? 'off' : 'on'}">${a.vig ? 'Dejar de mostrarle si estoy en contacto' : `Mostrarle a ${esc(firstName(a.host))} si estoy en contacto`}</button>` : ''}
     <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="xpass">Cambiar contraseña</button><button class="btn sm danger" data-act="xacctdel">Borrar mi cuenta y mi red</button></div></div>`;
+}
+
+// Al entrar, a quien todavía no eligió (entró antes de esta opción): una sola pregunta. Cerrarla sin elegir la vuelve a hacer otro día.
+function askVig(me) {
+  if (!me || !me.vigAsk || isOwner()) return;
+  try { const k = 'red.vigAsk'; if (localStorage.getItem(k) === new Date().toISOString().slice(0, 10)) return; localStorage.setItem(k, new Date().toISOString().slice(0, 10)); } catch (_) {}
+  openSheet(`<h2>¿Le mostrás a quien te invitó si estás en contacto con tu gente?</h2>
+  <div class="small" style="line-height:1.5;color:var(--tx2)">Hoy ve de tus contactos el nombre, la empresa, el rubro, qué ofrece, la ciudad y cuán bien conocés a cada uno. Red puede sumar, <b style="color:var(--tx)">en rangos</b>, si hablaste con cada uno hace poco, hace meses o hace más de un año.</div>
+  <ul class="small" style="margin:10px 0;padding-left:20px;line-height:1.5;color:var(--tx2)"><li>Sirve para que, cuando necesite llegar a alguien, te pida la intro solo si estás en contacto.</li><li>Nunca ve fechas, ni lo que hablaron, ni tus notas.</li><li>Los otros invitados no lo ven.</li><li>Lo cambiás cuando quieras en Resumen › Tu cuenta.</li></ul>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="xvigask" data-v="off">No, gracias</button><button type="button" class="btn primary grow" data-act="xvigask" data-v="on">Sí, mostrarle</button></div>`);
 }
 
 // ---------- invitar ----------
@@ -193,7 +209,7 @@ function sheetInvite(c) {
   openSheet(`<h2>Invitar a ${who} a usar Red</h2><div class="small muted" style="margin:-4px 0 10px">Cuando acepte la invitación:</div>
   <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.</li>
   <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto.</li>
-  <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Se le avisa antes de crear la cuenta.</li></ol>
+  <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Y, salvo que lo apague, si está en contacto con cada uno (en rangos, nunca fechas). Se le avisa antes de crear la cuenta.</li></ol>
   ${c ? '' : '<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">'}
   <div id="xi-out"></div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" id="xi-go" data-act="xinvitego" data-id="${c ? c.id : ''}">Crear link de invitación</button></div>`);
@@ -243,6 +259,7 @@ function vAdmin() {
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ' <span class="tag" style="background:var(--tr-bg);color:var(--tr)">En pausa</span>' : ''}
         <div class="tiny muted">${esc(u.email)}</div>
         <div class="tiny muted">${plural(u.contacts, 'contacto', 'contactos')}${u.privates ? `, ${plural(u.privates, 'privado', 'privados')}` : ''} · ${u.lastSeen ? 'entró ' + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? 'hoy' : 'hace ' + plural(daysSince(String(u.lastSeen).slice(0, 10)), 'día', 'días')) : 'todavía no entró'}</div>
+        <div class="tiny muted">${u.vig ? 'Te muestra si está en contacto con su gente' : u.vigAsked ? 'No te muestra si está en contacto con su gente' : 'Todavía no eligió si te muestra si está en contacto'}</div>
         <div class="tiny muted">Aceptó el aviso el ${fmtDate(String(u.acceptedAt || '').slice(0, 10))} · IA este mes: ${u.usage.counted} de ${cap} · ${money(u.usage)}</div></div>
         <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="Opciones de ${esc(u.name)}">Opciones</button></div>`; }).join('')
       : '<div class="card small muted" style="line-height:1.45">Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.</div>';
@@ -250,7 +267,8 @@ function vAdmin() {
     b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">Invitar a alguien</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">También podés invitar desde la ficha de un contacto: así queda atado a esa ficha.</div>`;
   } else {
     const us = A.usage;
-    b += `<div class="section">Qué ves vos</div><div class="card col"><div class="row"><span class="grow b small">La red de cada invitado</span><span class="tag" style="background:var(--ta-bg);color:var(--ta)">Siempre</span></div><div class="tiny muted" style="line-height:1.45">De cada contacto suyo: ${SHARED_FIELDS.replace('la conoce', 'lo conoce')}. Sin teléfonos, mails, notas, encuentros ni privados. Lo aceptan al crear la cuenta (aviso versión ${A.noticeVersion}).</div></div>
+    b += `<div class="section">Qué ves vos</div><div class="card col"><div class="row"><span class="grow b small">La red de cada invitado</span><span class="tag" style="background:var(--ta-bg);color:var(--ta)">Siempre</span></div><div class="tiny muted" style="line-height:1.45">De cada contacto suyo: ${SHARED_FIELDS.replace('la conoce', 'lo conoce')}. Sin teléfonos, mails, notas, el detalle de sus encuentros ni privados. Lo aceptan al crear la cuenta (aviso versión ${A.noticeVersion}).</div>
+      <div class="row" style="border-top:1px solid var(--line);padding-top:10px"><span class="grow b small">Si está en contacto con cada persona</span><span class="tag">Si lo acepta</span></div><div class="tiny muted" style="line-height:1.45">En rangos (hace poco, hace meses, hace más de un año), nunca fechas ni lo que hablaron. Sirve para que la intro vaya por quien está en contacto. Cada invitado lo puede apagar; quien entró antes de esta opción la elige la próxima vez que abre Red. ${plural(A.users.filter((u) => u.vig).length, 'invitado te lo muestra', 'invitados te lo muestran')}.</div></div>
     <div class="section">Qué ven los invitados</div><div class="card col">
       <div class="row"><span class="grow small"><b>Tus contactos</b><div class="tiny muted">Nadie ve tu red.</div></span><span class="tag">Nunca</span></div>
       <label class="check" style="border-top:1px solid var(--line);padding-top:10px;margin:0"><input type="checkbox" data-act="xshare" ${A.settings.shareOthers ? 'checked' : ''}><span style="color:var(--tx)"><b>Las redes de otros invitados</b><div class="tiny muted" style="line-height:1.45">${A.settings.shareOthers ? 'Prendido: cada invitado ve las redes de los demás (no la tuya).' : 'Apagado. Si lo prendés, a cada invitado le llega un aviso, porque cambia lo que aceptó.'}</div></span></label></div>
@@ -308,6 +326,9 @@ document.addEventListener('click', async (e) => {
       case 'xshare': { const on = el.checked;
         if (on && !confirm('Cada invitado va a ver las redes de los demás (no la tuya), y a todos les llega un aviso del cambio. ¿Seguir?')) { el.checked = false; return; }
         await api('PUT', '/api/admin/settings', { shareOthers: on }); toast(on ? 'Listo: se les avisó a los invitados' : 'Listo: cada invitado ve solo su red'); return loadAdmin(); }
+      case 'xvig': case 'xvigask': { const on = d.v === 'on';
+        await api('POST', '/api/account/vig', { on }); S.acct = null; if (a === 'xvigask') closeSheet();
+        toast(on ? 'Listo: ve si estás en contacto, en rangos' : a === 'xvigask' ? 'Listo: no se lo mostramos. Lo podés cambiar en Tu cuenta' : 'Listo: ya no lo ve'); return render(); }
       case 'xpass': { const cur = prompt('Tu contraseña actual'); if (!cur) return; const nx = prompt('La contraseña nueva (8 caracteres o más)'); if (!nx) return; await api('POST', '/api/account/password', { current: cur, next: nx }); return toast('Contraseña cambiada'); }
       case 'xacctdel': { if (!confirm('¿Borrar tu cuenta y toda tu red? No se puede deshacer. Si querés una copia, bajá un backup antes.')) return; const pw = prompt('Para confirmar, escribí tu contraseña'); if (!pw) return;
         await api('POST', '/api/account/delete', { password: pw }); ['red.queue', 'red.tmpmap', 'red.jobs', 'red.who', 'red.me'].forEach((k) => { try { localStorage.removeItem(k); } catch (_) {} }); await IDB.del('cache').catch(() => {}); location.href = '/'; return; }
