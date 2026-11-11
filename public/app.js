@@ -3510,6 +3510,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB };
+window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal };
 boot();
 })();

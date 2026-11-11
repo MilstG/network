@@ -661,6 +661,32 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/settings', { shareOthers: true });
     ok(((await mget('/api/all')).body.members || []).length === 0, 'con una sola invitada no hay otras redes para mostrarle');
     await api('PUT', '/api/admin/settings', { shareOthers: false });
+    console.log('Atar invitados a fichas que ya tenías');
+    { // alguien que ya usa Red y quedó con otra ficha: se ata a la que corresponde, sin unir o uniendo
+      const otra = await api('POST', '/api/contact', { name: 'Laura I. (trabajo)', closeness: 2, company: 'Estudio Norte' });
+      await api('POST', '/api/interaction', { date: '2026-10-01', contactIds: [otra.id], summary: 'almuerzo de trabajo con Laura' });
+      let r = await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: otra.id, merge: false }); d = await data();
+      ok(r.ok && d.contacts.find((c) => c.id === otra.id).memberId === lm.member && d.contacts.find((c) => c.id === otra.id).closeness === 4 && !d.contacts.find((c) => c.id === lau.id).memberId && (await api('GET', '/api/admin')).users[0].contactId === otra.id, 'se puede atar a alguien que usa Red a otra ficha, sin unir');
+      r = await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: lau.id }); d = await data();
+      ok(r.ok && r.merged === 1 && !d.contacts.find((c) => c.id === otra.id) && d.contacts.find((c) => c.id === lau.id).memberId === lm.member && d.contacts.find((c) => c.id === lau.id).company === 'Estudio Norte' && d.interactions.some((i) => /almuerzo de trabajo/.test(i.summary) && i.contactIds.includes(lau.id)) && d.members[0].contactId === lau.id, 'y uniendo, la ficha que tenía pasa a la elegida con sus encuentros');
+      // una invitación sin usar: se ata a una ficha que ya tenías y, al aceptarla, no se crea otra
+      const inv = await api('POST', '/api/admin/invites', { name: 'Nora Nueva' }); const nora = await api('POST', '/api/contact', { name: 'Nora N.', closeness: 3, city: 'Córdoba' });
+      ok((await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: lau.id })).error === 'Esa ficha ya es de otra persona que usa Red' && (await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: 999999 })).error === 'Ese contacto no existe', 'no se ata a una ficha de otra persona que usa Red ni a una que no existe');
+      await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: nora.id });
+      ok((await api('GET', '/api/admin')).invites.find((i) => i.id === inv.id).contactId === nora.id, 'una invitación sin usar se ata a una ficha que ya tenías');
+      const acc = await fetch(U + 'api/public/invite/' + inv.path.split('/').pop(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Nora Nueva', email: 'nora@ejemplo.com', password: 'clave-larga-2', accept: true }) });
+      d = await data(); const nu = (await api('GET', '/api/admin')).users.find((u) => u.email === 'nora@ejemplo.com');
+      ok(acc.status === 200 && nu && nu.contactId === nora.id && d.contacts.filter((c) => /Nora/.test(c.name)).length === 1 && d.contacts.find((c) => c.id === nora.id).memberId === nu.id && d.contacts.find((c) => c.id === nora.id).closeness === 4, 'al aceptarla queda atada a esa ficha, como Cercano, sin crear otra');
+      // pantallas
+      await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
+      ok(await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
+      await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await wait(300);
+      ok(await p.locator('.cpick[data-cp="xu-c"] .cp-chip:has-text("Nora N.")').count() === 1 && await p.locator('#xu-merge').count() === 1 && await p.locator('[data-act=xulink]').count() === 1, 'en Opciones se elige su ficha');
+      await p.click('[data-act=close]'); await wait(200);
+      await p.click('[data-act=xinvite]'); await wait(300);
+      ok(await p.locator('.cpick[data-cp="xi-c"]').count() === 1, 'al invitar a alguien se puede elegir su ficha');
+      await p.click('[data-act=close]'); await wait(200);
+      await api('DELETE', '/api/admin/users/' + nu.id); }
     await api('DELETE', '/api/admin/users/' + lm.member);
     d = await data();
     ok((d.members || []).length === 0 && !d.contacts.find((c) => c.id === lau.id).memberId && (await mget('/api/all')).status === 401, 'borrar la cuenta saca su red y la deja como contacto');

@@ -512,7 +512,7 @@ async function membersFor() {
     const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); const { vg, ...rest } = p; return { ...(me === 0 ? p : rest), g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
     list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people, key: net.key });
   }
-  return { key: sha256(list.map((x) => [x.member, x.key, x.status, x.from].join(':')).join('|') + '|' + vk.n + '|' + (vk.t ? new Date(vk.t).toISOString() : '')).slice(0, 16), list, share };
+  return { key: sha256(list.map((x) => [x.member, x.key, x.status, x.from, x.contactId].join(':')).join('|') + '|' + vk.n + '|' + (vk.t ? new Date(vk.t).toISOString() : '')).slice(0, 16), list, share };
 }
 
 // ---------- passkeys (Face ID / huella) ----------
@@ -716,6 +716,43 @@ app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
     await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at = now() WHERE id=$1 AND kind='user'`, [u.id, patch]);
     res.json({ ok: true });
   } catch (e) { next(e); }
+});
+// Atar a alguien que usa Red (o una invitación sin usar) a una ficha que ya tenías. Si la ficha ya es de otra persona
+// que usa Red, no se puede: serían dos cuentas en una misma ficha.
+async function ownContact(id, uid = null) {
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [+id || 0]);
+  if (!rows[0]) throw Object.assign(new Error('Ese contacto no existe'), { status: 404 });
+  if (rows[0].data.memberId && +rows[0].data.memberId !== uid) throw Object.assign(new Error('Esa ficha ya es de otra persona que usa Red'), { status: 409 });
+  return { id: rows[0].id, ...rows[0].data };
+}
+// merge (por defecto): la ficha que tenía hasta ahora (por ejemplo la que se creó sola al aceptar) se une con la elegida,
+// con sus encuentros, vínculos e intros. merge: false la deja como un contacto más, ya sin cuenta.
+app.put('/api/admin/users/:id/contact', adminOnly, async (req, res, next) => {
+  try {
+    const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' });
+    const c = await ownContact(req.body.contactId, u.id);
+    const { rows: cur } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND (data->>'memberId')::int = $1 AND id <> $2`, [u.id, c.id]);
+    if (req.body.merge === false) { if (cur.length) await pool.query(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE id = ANY($1)`, [cur.map((r) => r.id)]); }
+    else for (const r of cur) await mergeContacts(c.id, r.id, { member: u.id });
+    const contactId = await linkMember(u.id, c.id, u.name, u.email);
+    await gq(`UPDATE items SET data = data || jsonb_build_object('contactId', $2::int) WHERE id=$1 AND kind='user'`, [u.id, contactId]);
+    await pool.query(`DELETE FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') AND (data->>'contactId')::int = $1`, [contactId]); // ya usa Red
+    res.json({ ok: true, contactId, merged: req.body.merge === false ? 0 : cur.length });
+  } catch (e) { if (e.status) return res.status(e.status).json({ error: e.message }); next(e); }
+});
+// Una invitación que todavía no se usó: al aceptarla, la persona queda atada a esa ficha en vez de crear una nueva
+app.put('/api/admin/invites/:id', adminOnly, async (req, res, next) => {
+  try {
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt')`, [+req.params.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Esa invitación ya no está' });
+    let contactId = null;
+    if (req.body.contactId) {
+      contactId = (await ownContact(req.body.contactId)).id;
+      await pool.query(`DELETE FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') AND (data->>'contactId')::int = $1 AND id <> $2`, [contactId, rows[0].id]); // una invitación viva por persona
+    }
+    await pool.query(`UPDATE items SET data = data || jsonb_build_object('contactId', $2::int), updated_at = now() WHERE id=$1`, [rows[0].id, contactId]);
+    res.json({ ok: true, contactId });
+  } catch (e) { if (e.status) return res.status(e.status).json({ error: e.message }); next(e); }
 });
 // Borra la cuenta de un invitado y toda su red. En la red del dueño sigue como contacto, ya sin cuenta.
 async function deleteUser(uid) {
@@ -1075,17 +1112,18 @@ app.post('/api/contacts/bulk', async (req, res, next) => {
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });
 
-app.post('/api/contacts/merge', async (req, res, next) => {
-  const keepId = +req.body.keep, dropId = +req.body.drop;
-  if (!keepId || !dropId || keepId === dropId) return res.status(400).json({ error: 'Elegí dos contactos distintos' });
+// Une dos contactos de la red actual: keep se queda con lo de los dos y todo lo que nombraba a drop pasa a nombrarlo.
+// Devuelve la fila que queda, o null si alguno no existe. member: con qué cuenta queda atado (si no, el de alguno de los dos).
+async function mergeContacts(keepId, dropId, { member = null } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: cs } = await client.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) FOR UPDATE`, [[keepId, dropId]]);
     const keep = cs.find((r) => r.id === keepId), drop = cs.find((r) => r.id === dropId);
-    if (!keep || !drop) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'No existe' }); }
+    if (!keep || !drop) { await client.query('ROLLBACK'); return null; }
     const merged = lib.mergeContactData(row(keep), row(drop));
-    if (!merged.memberId && (keep.data.memberId || drop.data.memberId)) merged.memberId = keep.data.memberId || drop.data.memberId; // si uno de los dos usa Red, el que queda también
+    if (member) merged.memberId = member;
+    else if (!merged.memberId && (keep.data.memberId || drop.data.memberId)) merged.memberId = keep.data.memberId || drop.data.memberId; // si uno de los dos usa Red, el que queda también
     const { rows: upd } = await client.query(`UPDATE items SET data=$1, updated_at=now() WHERE id=$2 RETURNING *`, [merged, keepId]);
     await client.query('DELETE FROM items WHERE id=$1', [dropId]);
     // reescribir referencias al contacto borrado (solo las filas que lo mencionan)
@@ -1106,8 +1144,17 @@ app.post('/api/contacts/merge', async (req, res, next) => {
     for (const r of rels) { const k = [+r.data.a, +r.data.b].sort((x, y) => x - y).join('-'); if (relSeen.has(k)) await client.query('DELETE FROM items WHERE id=$1', [r.id]); else relSeen.add(k); }
     await client.query('COMMIT');
     scheduleTagging();
-    res.json(row(upd[0]));
-  } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
+    return row(upd[0]);
+  } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
+}
+app.post('/api/contacts/merge', async (req, res, next) => {
+  const keepId = +req.body.keep, dropId = +req.body.drop;
+  if (!keepId || !dropId || keepId === dropId) return res.status(400).json({ error: 'Elegí dos contactos distintos' });
+  try {
+    const r = await mergeContacts(keepId, dropId); if (!r) return res.status(404).json({ error: 'No existe' });
+    await syncMemberContacts(); // si una de las dos fichas era de un invitado, su cuenta queda atada a la que queda
+    res.json(r);
+  } catch (e) { next(e); }
 });
 
 // Cambios en lote desde Buscar: cercanía, agregar/quitar una lista, mandar a la papelera, privado

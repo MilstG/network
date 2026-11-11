@@ -113,6 +113,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 **Invitados y red extendida**
 - **Invitar:** desde la ficha de un contacto (o desde Resumen → Administración) creás un link de invitación, de un solo uso y que vence en 7 días. Quien lo abre lee el aviso de qué vas a ver de su red, lo acepta y crea su cuenta con mail y contraseña.
+- **Su ficha en tu red:** quien acepta queda atado a la ficha desde la que lo invitaste. Si lo invitaste desde Administración, al crear el link (o después, en *Ficha*, mientras no se use) elegís si ya lo tenías cargado; si no, se crea una ficha nueva. Y si alguien que ya usa Red quedó con una ficha nueva, en *Opciones* lo atás a la que ya tenías: por defecto se unen las dos (pasan encuentros, vínculos e intros), o la nueva queda como un contacto más. Una ficha no puede ser de dos personas que usan Red.
 - **Cada invitado tiene su Red aparte:** sus contactos, notas, pendientes, backups y notificaciones son suyos. No ve tus contactos ni los de otros invitados.
 - **Queda como Cercano:** al aceptar, esa persona pasa a Cercano en tu red (si ya era Íntimo, sigue igual) y vos sos su primer contacto.
 - **Red extendida** (Red → *Red extendida*, o Resumen): un mapa con vos en el centro, tus invitados alrededor y la gente de cada uno afuera; los que ya están en tu red van rellenos y los que conocen dos invitados, más grandes. Tocás a un invitado y ves cuánta gente te abre; *Ver su red* muestra sus grupos (con los huecos de tu red), quiénes cubren algo que hoy buscás y a quién conocen los dos.
