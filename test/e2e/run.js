@@ -688,8 +688,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const olga2 = await api('POST', '/api/contact', { name: 'Olga Restauradora', closeness: 2 });
       await api('POST', '/api/contact', { name: 'Beto Presentado', closeness: 2, introducedBy: lau.id });
       for (const x of [juan, pia, olga2]) await api('POST', '/api/relation', { a: lau.id, b: x.id, source: 'manual', date: '2026-11-01' });
+      for (const [nm, src] of [['Nadia Grupo', 'whatsapp'], ['Ezequiel Evento', 'encuentro'], ['Sin Origen', null]]) { const x = await api('POST', '/api/contact', { name: nm, closeness: 2 }); await api('POST', '/api/relation', { a: lau.id, b: x.id, ...(src ? { source: src } : {}), date: '2026-11-01' }); }
       let sd = (await mget('/api/account/seeds')).body;
       ok(sd && sd.list.map((x) => x.n).join('|') === 'Juan Común|Beto Presentado' && !/4444|nota de juan|Pía|"id"/.test(JSON.stringify(sd)), 'a la invitada se le sugiere a quién marcaste que conoce: solo nombres, sin privados ni a quien ya tiene');
+      ok(!/Nadia|Ezequiel|Sin Origen/.test(JSON.stringify(sd)), 'solo lo que marcaste vos: no los vínculos que salen solos de un encuentro, un grupo de WhatsApp o sin origen');
       await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1500);
       ok(await mp.locator('[data-act=xseeds]').count() === 1, 'lo ve en Hoy');
       await mp.click('[data-act=xseeds]'); await mp.waitForTimeout(300);

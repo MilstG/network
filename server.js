@@ -859,14 +859,17 @@ app.put('/api/account/host', async (req, res, next) => {
     res.json({ ok: true, contactId: cid, merged: req.body.merge === false ? 0 : cur.length });
   } catch (e) { next(e); }
 });
-// Para poblar su red más rápido: la gente que quien administra marcó en su red que el invitado conoce (vínculos, a quién
-// presentó y quién se lo presentó). Solo los nombres: ni teléfonos, ni mails, ni notas. Nunca los privados ni quien pidió
-// no ser ofrecido. k: una clave opaca por persona (no es el id de la red del dueño).
+// Para poblar su red más rápido: la gente que quien administra marcó en su red que el invitado conoce. Solo lo que marcó
+// él (SEED_SOURCES: a mano en la ficha, confirmado en el grafo, una intro que hizo, el copiloto con su OK, o "te lo
+// presentó"); nunca lo que se deduce solo (estar en el mismo encuentro o grupo de WhatsApp, vínculos sin origen).
+// Solo los nombres: ni teléfonos, ni mails, ni notas. Nunca los privados ni quien pidió no ser ofrecido.
+// k: una clave opaca por persona (no es el id de la red del dueño).
+const SEED_SOURCES = ['manual', 'grafo', 'intro', 'presentado', 'copiloto'];
 async function seedCandidates(u) {
   if (!u.contactId) return [];
   return runAs(0, async () => {
     const cid = +u.contactId; const ids = new Set();
-    (await pool.query(`SELECT data FROM items WHERE kind='relation' AND (data->>'a' = $1 OR data->>'b' = $1)`, [String(cid)])).rows.forEach((r) => ids.add(+r.data.a === cid ? +r.data.b : +r.data.a));
+    (await pool.query(`SELECT data FROM items WHERE kind='relation' AND (data->>'a' = $1 OR data->>'b' = $1) AND data->>'source' = ANY($2)`, [String(cid), SEED_SOURCES])).rows.forEach((r) => ids.add(+r.data.a === cid ? +r.data.b : +r.data.a));
     (await pool.query(`SELECT id FROM items WHERE kind='contact' AND data->>'introducedBy' = $1`, [String(cid)])).rows.forEach((r) => ids.add(r.id));
     const me = (await pool.query(`SELECT data->>'introducedBy' AS by FROM items WHERE id=$1 AND kind='contact'`, [cid])).rows[0]; if (me && +me.by) ids.add(+me.by);
     ids.delete(cid); if (!ids.size) return [];
