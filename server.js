@@ -859,6 +859,49 @@ app.put('/api/account/host', async (req, res, next) => {
     res.json({ ok: true, contactId: cid, merged: req.body.merge === false ? 0 : cur.length });
   } catch (e) { next(e); }
 });
+// Para poblar su red más rápido: la gente que quien administra marcó en su red que el invitado conoce (vínculos, a quién
+// presentó y quién se lo presentó). Solo los nombres: ni teléfonos, ni mails, ni notas. Nunca los privados ni quien pidió
+// no ser ofrecido. k: una clave opaca por persona (no es el id de la red del dueño).
+async function seedCandidates(u) {
+  if (!u.contactId) return [];
+  return runAs(0, async () => {
+    const cid = +u.contactId; const ids = new Set();
+    (await pool.query(`SELECT data FROM items WHERE kind='relation' AND (data->>'a' = $1 OR data->>'b' = $1)`, [String(cid)])).rows.forEach((r) => ids.add(+r.data.a === cid ? +r.data.b : +r.data.a));
+    (await pool.query(`SELECT id FROM items WHERE kind='contact' AND data->>'introducedBy' = $1`, [String(cid)])).rows.forEach((r) => ids.add(r.id));
+    const me = (await pool.query(`SELECT data->>'introducedBy' AS by FROM items WHERE id=$1 AND kind='contact'`, [cid])).rows[0]; if (me && +me.by) ids.add(+me.by);
+    ids.delete(cid); if (!ids.size) return [];
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt') ORDER BY id`, [[...ids]]);
+    return rows.filter((r) => r.data.name && !r.data.private && !r.data.noOffer && +r.data.memberId !== u.id).map((r) => ({ k: sha256(u.id + ':' + r.id).slice(0, 16), n: String(r.data.name).slice(0, 120) }));
+  });
+}
+// Las que todavía no tiene en su red (por nombre) ni ya agregó o descartó
+async function pendingSeeds(u) {
+  const list = await seedCandidates(u); if (!list.length) return [];
+  const seen = new Set((await getSetting('seedSeen')) || []);
+  const { rows } = await pool.query(`SELECT data->>'name' AS n FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`);
+  const have = new Set(rows.map((r) => core.norm(r.n || '').trim()));
+  return list.filter((x) => !seen.has(x.k) && !have.has(core.norm(x.n).trim()));
+}
+app.get('/api/account/seeds', async (req, res, next) => {
+  try { if (isAdmin()) return res.json({ list: [] }); res.json({ from: await hostName(), list: await pendingSeeds(als.getStore().user) }); } catch (e) { next(e); }
+});
+// add: las que conoce (se crea su ficha, solo con el nombre, y el vínculo con quien lo invitó); skip: las que no
+app.post('/api/account/seeds', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'Esto es para quien fue invitado' });
+    const u = als.getStore().user; const list = await pendingSeeds(u); const byK = new Map(list.map((x) => [x.k, x]));
+    const add = [...new Set([].concat(req.body.add || []).map(String))].filter((k) => byK.has(k)); const skip = [].concat(req.body.skip || []).map(String).filter((k) => byK.has(k));
+    const host = (await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND (data->>'host')::boolean IS TRUE ORDER BY id LIMIT 1`)).rows[0];
+    const from = await hostName(); let created = 0;
+    for (const k of add) {
+      const c = await insert('contact', { name: byK.get(k).n, closeness: 2, source: 'invitacion', notes: `Te lo sugirió ${from} al sumarte a Red.`, methods: [], rubros: [] }); created++;
+      if (host) await insert('relation', { a: host.id, b: c.id, source: 'invitacion', date: localDate() });
+    }
+    await setSetting('seedSeen', [...new Set([...((await getSetting('seedSeen')) || []), ...add, ...skip])].slice(-5000));
+    if (created) scheduleTagging();
+    res.json({ ok: true, created, left: list.length - add.length - skip.length });
+  } catch (e) { next(e); }
+});
 app.post('/api/account/password', async (req, res, next) => {
   try {
     if (isAdmin()) return res.status(400).json({ error: 'La contraseña de quien administra se cambia en la variable APP_PASSWORD' });

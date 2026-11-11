@@ -682,6 +682,23 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const hr = await msend('PUT', '/api/account/host', { contactId: ya.id }); md2 = (await mget('/api/all')).body; const nh = md2.contacts.find((c) => c.host);
       ok(hr.status === 200 && hr.body.merged === 1 && nh && nh.id === ya.id && md2.contacts.filter((c) => c.host).length === 1 && !md2.contacts.find((c) => c.id === hc.id) && nh.closeness === 4 && md2.interactions.some((i) => /quien me invitó/.test(i.summary) && i.contactIds.includes(ya.id)), 'uniendo, queda una sola ficha de quien la invitó, con sus encuentros');
       ok(!(await data()).members[0].people.some((x) => x.co === 'Su empresa'), 'y esa ficha sigue sin contar como su red');
+      // a quién marcaste que conoce: se le sugiere sumarlos a su red, solo con el nombre
+      const juan = await api('POST', '/api/contact', { name: 'Juan Común', closeness: 3, methods: [{ type: 'phone', value: '11 4444 0001' }], notes: 'nota de juan' });
+      const pia = await api('POST', '/api/contact', { name: 'Pía Privada', closeness: 3, private: true });
+      const olga2 = await api('POST', '/api/contact', { name: 'Olga Restauradora', closeness: 2 });
+      await api('POST', '/api/contact', { name: 'Beto Presentado', closeness: 2, introducedBy: lau.id });
+      for (const x of [juan, pia, olga2]) await api('POST', '/api/relation', { a: lau.id, b: x.id, source: 'manual', date: '2026-11-01' });
+      let sd = (await mget('/api/account/seeds')).body;
+      ok(sd && sd.list.map((x) => x.n).join('|') === 'Juan Común|Beto Presentado' && !/4444|nota de juan|Pía|"id"/.test(JSON.stringify(sd)), 'a la invitada se le sugiere a quién marcaste que conoce: solo nombres, sin privados ni a quien ya tiene');
+      await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1500);
+      ok(await mp.locator('[data-act=xseeds]').count() === 1, 'lo ve en Hoy');
+      await mp.click('[data-act=xseeds]'); await mp.waitForTimeout(300);
+      await mp.locator('input[name=xseed]').nth(1).uncheck(); await mp.click('[data-act=xseedsgo]:not([data-v])'); await mp.waitForTimeout(1200);
+      md2 = (await mget('/api/all')).body; const nj = md2.contacts.find((c) => c.name === 'Juan Común'); const hostNow = md2.contacts.find((c) => c.host);
+      ok(nj && !nj.phone && !nj.notes.includes('nota de juan') && !md2.contacts.some((c) => c.name === 'Beto Presentado') && md2.relations.some((r) => [+r.a, +r.b].includes(nj.id) && [+r.a, +r.b].includes(hostNow.id)), 'al tildarla se crea su ficha (solo el nombre) y el vínculo con quien la invitó');
+      ok((await mget('/api/account/seeds')).body.list.length === 0 && await mp.locator('[data-act=xseeds]').count() === 0, 'lo agregado o descartado no se vuelve a sugerir');
+      const tomi = await api('POST', '/api/contact', { name: 'Tomi Nuevo', closeness: 2 }); await api('POST', '/api/relation', { a: lau.id, b: tomi.id, source: 'manual', date: '2026-11-02' });
+      ok((await mget('/api/account/seeds')).body.list.map((x) => x.n).join() === 'Tomi Nuevo', 'si después marcás a alguien más, se le sugiere');
       // cómo te ven tus invitados: tu nombre siempre; lo demás, si lo compartís. Se completa sin pisar lo que cambiaron
       ok((await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ hostCard: { email: 'no-es-mail' } }) })).status === 400, 'tu ficha para invitados valida el mail');
       await api('PUT', '/api/admin/settings', { hostCard: { email: 'gus@ejemplo.com', city: 'Rosario', company: 'Otra empresa' } }); md2 = (await mget('/api/all')).body; let hh = md2.contacts.find((c) => c.host);

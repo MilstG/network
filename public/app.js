@@ -2349,6 +2349,7 @@ function vHoy() {
   if (!S.data.contacts.length) return shell(b + `<div class="empty" style="margin-top:12px">Cuando cargues gente, acá vas a ver lo que conviene hacer cada día. <button class="btn sm" style="margin-top:10px" data-go="red">Empezar</button></div>`, 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
   if (window.RedPro) b += window.RedPro.hoyBanner();
+  b += seedBanner();
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
   const ck = goalCards() + rondaCard() + checkinCard();

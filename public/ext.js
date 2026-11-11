@@ -216,6 +216,20 @@ function sheetHost() {
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cerrar</button><button type="button" class="btn primary grow" data-act="xhostgo">Guardar</button></div>`);
 }
 
+// Gente que quien te invitó marcó que conocés: solo los nombres, para que sumes sus fichas a tu red con un toque
+function seedBanner() {
+  if (isOwner() || S.offline) return '';
+  if (S.seeds === undefined && !S.seedsBusy) { S.seedsBusy = true; api('GET', '/api/account/seeds').then((r) => { S.seeds = r; }).catch(() => { S.seeds = null; }).finally(() => { S.seedsBusy = false; if (S.seeds && S.seeds.list.length && route()[0] === 'hoy') render(); }); }
+  const r = S.seeds; if (!r || !r.list.length) return '';
+  return `<button class="banner" data-act="xseeds"><b>${esc(firstName(r.from))}</b> marcó que conocés a ${plural(r.list.length, 'persona', 'personas')} de su red. ¿Las sumás a la tuya? →</button>`;
+}
+function sheetSeeds() {
+  const r = S.seeds; if (!r || !r.list.length) return;
+  openSheet(`<h2>¿Conocés a esta gente?</h2><div class="small muted" style="margin:-4px 0 10px;line-height:1.45">En la red de ${esc(firstName(r.from))} figura que los conocés. Tildá a quienes conozcas y se crea su ficha en tu red, solo con el nombre (${esc(firstName(r.from))} no comparte teléfonos, mails ni notas). Las fichas son tuyas: completalas como quieras.</div>
+  <div class="col" style="gap:0;max-height:46vh;overflow:auto">${r.list.map((x) => `<label class="check" style="margin:0;padding:8px 0;border-bottom:1px solid var(--line)"><input type="checkbox" name="xseed" value="${esc(x.k)}" checked><span>${esc(x.n)}</span></label>`).join('')}</div>
+  <div class="row sheet-actions"><button type="button" class="btn grow" data-act="xseedsgo" data-v="none">No conozco a ninguno</button><button type="button" class="btn primary grow" data-act="xseedsgo">Agregar</button></div>`);
+}
+
 // Al entrar, a quien todavía no eligió (entró antes de esta opción): una sola pregunta. Cerrarla sin elegir la vuelve a hacer otro día.
 function askVig(me) {
   if (!me || !me.vigAsk || isOwner()) return;
@@ -248,6 +262,7 @@ function sheetInvite(c) {
   openSheet(`<h2>Invitar a ${who} a usar Red</h2><div class="small muted" style="margin:-4px 0 10px">Cuando acepte la invitación:</div>
   <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.</li>
   <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto${myName() ? `: <b style="color:var(--tx)">${esc(myName())}</b>, con lo que elegiste compartir en Administración` : ''}.</li>
+  <li><b style="color:var(--tx)">Le sugerimos sumar a quienes marcaste que conoce</b> (los vínculos que tiene en tu red): solo los nombres, sin teléfonos, mails ni notas. Nunca tus privados.</li>
   <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Y, salvo que lo apague, si está en contacto con cada uno (en rangos, nunca fechas). Se le avisa antes de crear la cuenta.</li></ol>
   ${myName() ? '' : '<label for="xi-me">Tu nombre</label><input id="xi-me" placeholder="Ej: Gustavo Milstein" autocomplete="name"><div class="tiny muted" style="margin-top:4px;line-height:1.45">Así te ve en su red: la ficha que se crea para vos lleva tu nombre.</div>'}
   ${c ? '' : `<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">
@@ -381,6 +396,11 @@ document.addEventListener('click', async (e) => {
         if (cur && merge && !confirm(`¿Unir «${cur.name}» con «${C(cid).name}»? Queda una sola ficha, con todo lo de las dos. No se puede deshacer.`)) return;
         await api('PUT', `/api/admin/users/${u.id}/contact`, { contactId: cid, merge }); closeSheet(); toast(`Listo: la ficha de ${firstName(u.name)} ahora es ${C(cid).name}`); await loadAdmin(); return reload(true).then(render); }
       case 'xhost': return sheetHost();
+      case 'xseeds': return sheetSeeds();
+      case 'xseedsgo': { const boxes = [...document.querySelectorAll('input[name=xseed]')]; const none = d.v === 'none';
+        const add = none ? [] : boxes.filter((b) => b.checked).map((b) => b.value); const skip = boxes.map((b) => b.value).filter((k) => !add.includes(k));
+        const r = await api('POST', '/api/account/seeds', { add, skip }); S.seeds = undefined; closeSheet();
+        toast(r.created ? `Sumaste ${plural(r.created, 'persona', 'personas')} a tu red` : 'Listo, no se vuelven a sugerir'); return reload(true).then(render); }
       case 'xhostcard': { const v = (k) => (document.getElementById('hc-' + k)?.value || '').trim(); const nm = v('name'); if (!nm) { document.getElementById('hc-name')?.focus(); return toast('Tu nombre es lo mínimo: así entienden que sos vos'); }
         if (nm !== myName()) { await api('PUT', '/api/settings', { myName: nm }); S.data.settings = { ...(S.data.settings || {}), myName: nm }; }
         const r = await api('PUT', '/api/admin/settings', { hostCard: { email: v('email'), phone: v('phone'), rubro: v('rubro'), role: v('role'), company: v('company'), city: v('city') } });
