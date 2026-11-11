@@ -645,13 +645,19 @@ async function peerIndex() {
   allPeers().forEach((peer) => { const set = new Set(); peer.people.forEach((p, i) => { const id = peer.member ? p.m : (p.h || []).map((h) => mine.get(h)).find(Boolean); if (!id) return; set.add(id); mineOf.set(peer.id + ':' + i, id); if (!byContact.has(id)) byContact.set(id, []); byContact.get(id).push({ peer, p }); }); common.set(peer.id, set); });
   S.peerIdx = { key, byContact, common, mineOf }; return S.peerIdx;
 }
+// Cómo se nombra a alguien de una red ajena: por su nombre si quien la comparte eligió mostrarlo; si no, por lo que hace.
+const peerTitle = (p) => p.n || p.ro || p.r || (p.co ? 'Alguien de ' + p.co : 'Alguien de su red');
+const peerSub = (p) => (p.n ? [p.ro || p.r, p.co, p.ci] : [p.ro || p.r ? p.co : '', p.ci]).filter(Boolean).join(' · ');
+// Para pedir la intro sin nombre: "la persona de tu red que es abogada laboral (Estudio Sur, Rosario)"
+const peerDesc = (p) => { if (p.n) return p.n; const what = p.ro || p.r; const where = [p.co, p.ci].filter(Boolean).join(', ');
+  return what ? `la persona de tu red que es ${what}${where ? ` (${where})` : ''}` : p.co ? `la persona de tu red que está en ${p.co}${p.ci ? ` (${p.ci})` : ''}` : 'una persona de tu red'; };
 // En ¿Quién hace…?: gente de la red de tu socio que no está en la tuya
 function peerSection(q) {
   if (!allPeers().length) return '';
   return allPeers().map((peer) => {
     const mineIds = S.peerIdx?.common.get(peer.id) || new Set(); const known = new Set([...mineIds].map((id) => norm(cname(id))));
-    const L = K.peerMatches(peer.people, q).filter((p) => !known.has(norm(p.n))).slice(0, 6); if (!L.length) return '';
-    return `<div class="section">En la red de ${esc(peer.from)} · ${L.length}</div>` + L.map((p) => `<div class="card row">${extDot}<div class="grow small"><b>${esc(p.n)}</b><div class="tiny muted">${esc([p.ro || p.r, p.co, p.ci].filter(Boolean).join(' · '))} · ${esc(CLOSE[(p.cl || 2) - 1].toLowerCase())} de ${esc(firstName(peer.from))}</div></div><button class="btn sm" data-act="peerask" data-peer="${peer.id}" data-n="${esc(p.n)}">Pedile a ${esc(firstName(peer.from))}</button></div>`).join('');
+    const L = K.peerMatches(peer.people, q).filter((p) => !(peer.member && p.m) && !(p.n && known.has(norm(p.n)))).slice(0, 6); if (!L.length) return '';
+    return `<div class="section">En la red de ${esc(peer.from)} · ${L.length}</div>` + L.map((p) => `<div class="card row">${extDot}<div class="grow small"><b>${esc(peerTitle(p))}</b><div class="tiny muted">${esc([peerSub(p), CLOSE[(p.cl || 2) - 1].toLowerCase() + ' de ' + firstName(peer.from)].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="peerask" data-peer="${peer.id}" data-n="${esc(peerDesc(p))}"${p.n ? '' : ' data-anon="1"'}>Pedile a ${esc(firstName(peer.from))}</button></div>`).join('');
   }).join('');
 }
 function peerResumen() {
@@ -2969,7 +2975,7 @@ document.addEventListener('click', async (e) => {
     // red extendida y minuto de la semana
     case 'sharenet': return shareFile(document.getElementById('share-scope')?.value || 'cercanos');
     case 'peerask': { const peer = allPeers().find((x) => x.id === +d.peer); if (!peer) return; const msg = `Hola ${firstName(peer.from)}! ¿Me presentarías a ${d.n}? Te cuento para qué cuando hablemos.`; const pm = (peer.contactId && C(peer.contactId)) || K.matchNames([peer.from], S.data.contacts)[0];
-      if (pm?.id) return sheetReconnect(pm.id, { msg, why: `${d.n} está en la red de ${peer.from}.` }); navigator.clipboard?.writeText(msg).then(() => toast('Mensaje copiado: mandáselo a ' + peer.from)); return; }
+      if (pm?.id) return sheetReconnect(pm.id, { msg, why: d.anon ? `Está en la red de ${peer.from}, que no comparte nombres: se la describís y te dice quién es.` : `${d.n} está en la red de ${peer.from}.` }); navigator.clipboard?.writeText(msg).then(() => toast('Mensaje copiado: mandáselo a ' + peer.from)); return; }
     case 'thankopener': { const c = C(+d.id); if (!c) return; return sheetReconnect(c.id, { why: 'Te abrió muchas puertas este año: vale la pena que lo sepa.', msg: `Hola ${firstName(c.name)}! Estaba repasando el año y me di cuenta de cuántas puertas me abriste. ¡Gracias de verdad! ¿Te puedo ayudar con algo?` }); }
     case 'rondawrite': { const c = C(+d.id); if (!c) return; const rs = rondaReasons(c); return sheetReconnect(c.id, { why: rs.length ? 'Por qué ahora: ' + rs.map((r) => r.why).join(' · ') + '.' : '' }); }
     case 'rondanew': { const R0 = ronda(); const more = rondaPick(R0.ids); if (!more.length) { toast('No hay más para esta semana'); return; } R0.ids = [...R0.ids.filter((id) => R0.sent[id]), ...more]; rondaSave(R0); return render(); }
@@ -3511,6 +3517,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal };
+window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();

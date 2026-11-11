@@ -127,3 +127,21 @@ test('bccLog: un mail tuyo con Red en copia oculta se anota con los contactos de
   assert.equal(lib.bccLog({ From: 'yo@me.com', To: 'red@hook.com' }, ['yo@me.com'], contacts), null); // reenviado: va a la bandeja
   assert.equal(lib.bccLog({ From: 'yo@me.com', To: 'ana@x.com' }, [], contacts), null);
 });
+
+test('cifrado: los campos sensibles van cifrados a la base y vuelven en claro', () => {
+  const s = lib.makeSealer('una clave larga de prueba');
+  const c = { name: 'Ana', city: 'Lima', methods: [{ type: 'phone', value: '+54 11 5555 0100' }], email: 'ana@x.com', notes: 'nota ñ', phone: '', summary: null };
+  const d = s.sealData(c);
+  assert.equal(d.name, 'Ana'); assert.equal(d.city, 'Lima'); assert.equal(d.phone, ''); assert.equal(d.summary, null);
+  assert.ok(['methods', 'email', 'notes'].every((k) => s.isSealed(d[k])) && !JSON.stringify(d).includes('5555') && !JSON.stringify(d).includes('ana@x.com'));
+  assert.notEqual(s.seal('x'), s.seal('x')); // cada vez con otro vector: dos valores iguales no se reconocen
+  assert.equal(s.sealData(d), d); assert.equal(s.sealData({ name: 'Beto' }).name, 'Beto'); // ya cifrado, o sin nada sensible: igual
+  assert.deepEqual(s.openDeep(JSON.parse(JSON.stringify(d))), c);
+  assert.deepEqual(s.openDeep({ data: { contact: [JSON.parse(JSON.stringify(d))] } }).data.contact[0], c); // esté donde esté
+  // un parche de SQL (data || parche) pisa solo su campo
+  assert.deepEqual(s.openDeep({ ...d, ...s.sealData({ notes: 'otra' }) }), { ...c, notes: 'otra' });
+  // con otra clave, o un texto que solo se parece, no rompe: devuelve lo que había
+  const otro = lib.makeSealer('otra clave'); assert.equal(otro.open(d.notes), d.notes); assert.equal(s.open('red:enc:v1:no-es'), 'red:enc:v1:no-es');
+  // sin clave no hace nada
+  const off = lib.makeSealer(''); assert.equal(off.on, false); assert.equal(off.sealData(c), c); assert.equal(off.openDeep(d), d);
+});
