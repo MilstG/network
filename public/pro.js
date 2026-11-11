@@ -27,7 +27,7 @@
     const who = x.kind === 'vouch' ? `${esc(x.who)} quiere llegar a alguien por vos` : `${esc(x.who)} busca`;
     return `<button class="banner" style="margin:0 0 8px" data-act="pro-open" data-i="${i}"><b>${INBOX_TITLE[x.kind]}</b><br>${who}: "${esc(x.need)}"${x.deadline ? `<br><span class="tiny">Vence en ${hoursLeft(x.deadline)} h</span>` : ''}</button>`;
   }
-  const candRow = (c, pickable, first) => `<label class="card row" style="margin:0 0 6px;cursor:${pickable ? 'pointer' : 'default'}">${pickable ? `<input type="radio" name="pro-cand" value="${c.id}" ${first ? 'checked' : ''} style="width:20px;height:20px;flex:none">` : ''}<span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(c.what || 'Sin rubro cargado')}</div></span></label>`;
+  const candRow = (c, pickable, first) => `<label class="card row" style="margin:0 0 6px;cursor:${pickable ? 'pointer' : 'default'}">${pickable ? `<input type="radio" name="pro-cand" value="${c.id}" ${first ? 'checked' : ''} style="width:20px;height:20px;flex:none">` : ''}<span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(c.what || 'Sin rubro cargado')}</div>${c.vig ? `<div class="tiny" style="color:var(--amber)">${esc(c.vig)}</div>` : ''}</span></label>`;
   function sheetInbox(i) {
     const x = (S.pro.inbox || [])[i]; if (!x) return;
     const act = (ok, label, cls = '', extra = '') => `<button class="btn grow ${cls}" data-act="pro-answer" data-q="${x.q}" data-o="${x.o}" data-ok="${ok ? 1 : 0}"${extra}>${label}</button>`;

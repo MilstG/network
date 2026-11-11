@@ -56,3 +56,16 @@ test('pedidos de venta: se reconocen para que cada uno decida si los acepta', ()
   assert.ok(A.SALES.test('quiero venderle mi software a bancos')); assert.ok(A.SALES.test('busco clientes para mi estudio'));
   assert.ok(!A.SALES.test('alguien que haya vendido una empresa')); assert.ok(!A.SALES.test('un contador que entienda de exportar servicios'));
 });
+
+test('vigencia: primero los cercanos y en contacto; "cercano" solo si no pasó más de un año', () => {
+  const list = [{ id: 1, cl: 5, vg: 'vieja' }, { id: 2, cl: 4, vg: 'vigente' }, { id: 3, cl: 2, vg: 'vigente' }, { id: 4, cl: 4, vg: 'sin_registro' }];
+  assert.deepEqual(A.rankCands(list).map((x) => x.id), [2, 4, 1, 3], 'íntimo de hace dos años queda detrás de un cercano que ve seguido');
+  assert.deepEqual(A.rankCands([{ id: 7, cl: 3 }, { id: 8, cl: 3 }]).map((x) => x.id), [7, 8], 'a igual cercanía y vigencia, se respeta el orden de la búsqueda');
+  assert.equal(A.strengthOf([{ cl: 5, vg: 'vieja' }], true), 'conocido');
+  assert.equal(A.strengthOf([{ cl: 5, vg: 'vieja' }], false), 'cercano', 'si el dueño no comparte su vigencia, no cambia lo que ven otros');
+  assert.equal(A.strengthOf([{ cl: 4, vg: 'sin_registro' }], true), 'cercano', 'sin encuentros anotados no se castiga');
+  assert.equal(A.strengthOf([{ cl: 4, vg: 'tibia' }, { cl: 2, vg: 'vigente' }], true), 'cercano');
+  assert.equal(A.strengthOf([{ cl: 3, vg: 'vigente' }], true), 'conocido');
+  assert.equal(A.autoOk([{ vg: 'vieja' }, { vg: 'vieja' }]), false, 'con todos de hace más de un año, pregunta antes');
+  assert.equal(A.autoOk([{ vg: 'vieja' }, { vg: 'sin_registro' }]), true);
+});
