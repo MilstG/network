@@ -93,10 +93,25 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('Primeros pasos');
     ok(await p.locator('.ob:has-text("Armá tu red")').count() === 1 && await p.locator('.ob .ob-step.done').count() >= 1, 'Hoy muestra la guía con la agenda ya cargada');
     ok(await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 1 && /4 de 5/.test(await p.textContent('.ob')), 'el paso en curso es completar a los cercanos, con el avance');
+    const talk = await api('POST', '/api/interaction', { date: days(-3), contactIds: [edu.id], summary: 'Café' }); await p.reload(); await wait(1000); // Edu (colega) es con quien más hablás
     await p.click('.ob [data-go=cercanos]'); await wait(400);
+    { const names = await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name));
+      ok(await p.locator('.section:has-text("Con los que más hablás")').count() === 1 && names[0].startsWith('ana') && names.findIndex((x) => x.startsWith('edu')) < names.findIndex((x) => x.startsWith('beto')), 'Tus más cercanos: primero los cercanos, después con los que más hablás'); }
+    ok(await p.locator('[data-act=obenough]:has-text("Con 4 alcanza")').count() === 1, 'con 3 o más completos se puede dar el paso por hecho');
+    { const before = await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name));
+      await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercpick]'); await wait(300);
+      ok(JSON.stringify(await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))) === JSON.stringify(before), 'la lista no salta al abrir y cerrar a alguien'); }
+    await api('DELETE', '/api/interaction/' + talk.id); // queda como antes para el resto de la prueba
     await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
     { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
     await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    await p.goto(U + '#/cercanos'); await wait(400); await p.click('[data-act=obenough]'); await wait(500);
+    ok((await p.evaluate(() => location.hash)) === '#/hoy' && await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 0 && await p.evaluate(() => localStorage.getItem('red.ob.enough')) === 'true', '"Con 4 alcanza" da el paso por hecho');
+    await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await wait(1000);
+    await p.goto(U + '#/encuentro'); await wait(400); await p.click('[data-act=epdue]:has-text("El viernes")');
+    { const v = await p.inputValue('#e-pdue'); const wd = new Date(v + 'T12:00:00Z').getUTCDay(); await p.click('[data-act=epdue]:has-text("El viernes")');
+      ok(wd === 5 && v > new Date().toISOString().slice(0, 10) && await p.inputValue('#e-pdue') === '', 'el pendiente de un encuentro tiene fechas rápidas (y tocar la elegida la saca)'); }
+    await p.goto(U + '#/hoy'); await wait(400);
     await p.goto(U + '#/editar/nuevo'); await wait(300); await p.click('#fc button[type=submit]'); await wait(200);
     ok(await p.isVisible('#f-name-err') && (await p.evaluate(() => location.hash)) === '#/editar/nuevo', 'sin nombre no guarda y lo dice');
     ok(!(await p.isVisible('#f-by-q')) && await p.isVisible('#f-help'), 'el alta arranca corta: lo demás está en Más detalles');
@@ -479,6 +494,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
     const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
     let md = (await mget('/api/all')).body;
+    ok(await mp.locator('h1:has-text("Hola, Laura")').count() === 1 && await mp.locator('.ob .ob-step.cur:has-text("Traé tu agenda")').count() === 1, 'el primer día la guía saluda, y quien te invitó no cuenta como tu agenda');
     ok(md && md.contacts.length === 1 && md.contacts[0].closeness === 4 && md.contacts[0].host === true, 'la invitada arranca con su red aparte: solo quien la invitó, como Cercano');
     ok(!JSON.stringify(md).includes('Carlos Común') && (md.members || []).length === 0, 'no ve los contactos de quien la invitó');
     ok((await mget('/api/admin')).status === 403, 'no entra a la administración');

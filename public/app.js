@@ -344,6 +344,7 @@ function render() {
   const same = render.last === location.hash; const y = window.scrollY; render.last = location.hash;
   if (!same && !$sheet.classList.contains('hidden')) closeSheet(); // al cambiar de pantalla no queda un panel abierto encima
   if (!same && p !== 'buscar') S.sel = null;
+  if (p !== 'cercanos') S.cercOrder = null; // al volver a Tus más cercanos, el orden se arma de nuevo
   S.dirty = false; refreshTC();
   $app.innerHTML = (views[p] || vHoy)(); cpInit($app);
   window.scrollTo(0, same ? y : 0);
@@ -1873,9 +1874,10 @@ function vEncuentro(preId) {
   <label class="check"><input type="checkbox" id="e-know" checked>Si había varios: se conocen entre sí</label>
   <label for="e-sum">De qué hablaron</label><textarea id="e-sum">${esc(pf.title || '')}</textarea>
   <label for="e-pend">Qué quedó pendiente</label><input id="e-pend" placeholder="Ej: mandarle el contacto del contador">
-  <label for="e-pdue">Para cuándo <span class="tiny">(si ponés fecha, queda como pendiente con aviso)</span></label><input id="e-pdue" type="date">
+  <label for="e-pdue">Para cuándo <span class="tiny">(si ponés fecha, queda como pendiente con aviso)</span></label><div class="row" style="flex-wrap:wrap"><div class="chips" style="padding:0;overflow:visible">${[['Mañana', addDays(today(), 1)], ['El viernes', nextWeekday(today(), 5)], ['En una semana', addDays(today(), 7)]].map(([l, v]) => `<button type="button" class="chip" data-act="epdue" data-v="${v}" aria-pressed="false">${l}</button>`).join('')}</div><input id="e-pdue" type="date" class="grow" style="width:auto;min-width:150px"></div>
   <button class="btn primary full" style="margin-top:14px" type="submit">Guardar encuentro</button></form>`;
-  setTimeout(() => { const f = document.getElementById('e-date'); if (f) f.addEventListener('input', () => document.querySelectorAll('[data-act="edate"]').forEach((x) => x.classList.toggle('on', f.value === addDays(today(), -(+x.dataset.v))))); });
+  setTimeout(() => { const f = document.getElementById('e-date'); if (f) f.addEventListener('input', () => document.querySelectorAll('[data-act="edate"]').forEach((x) => x.classList.toggle('on', f.value === addDays(today(), -(+x.dataset.v)))));
+    const pd = document.getElementById('e-pdue'); if (pd) pd.addEventListener('input', () => document.querySelectorAll('[data-act="epdue"]').forEach((x) => { x.classList.toggle('on', pd.value === x.dataset.v); x.setAttribute('aria-pressed', String(pd.value === x.dataset.v)); })); });
   return shell(b, 'form');
 }
 function parsedPreview(p) {
@@ -2120,6 +2122,10 @@ function cpSet(id, ids, focus = true) {
   cpDraw(box); if (focus && st.multi && matchMedia('(pointer:fine)').matches) qi.focus();
 }
 document.addEventListener('focusin', (e) => { const b = e.target.closest?.('.cpick'); if (b && e.target.classList.contains('cp-q')) { b.classList.add('open'); cpDraw(b); } });
+// Al salir del buscador (por ejemplo, a escribir en otro campo) la lista se cierra sola: si quedara abierta, el próximo toque
+// la cerraría y correría todo para arriba, y el toque caería en otro lado. Con un margen, para no perder el toque en un resultado.
+document.addEventListener('focusout', (e) => { const b = e.target.closest?.('.cpick'); if (!b || !e.target.classList.contains('cp-q') || b.classList.contains('keep')) return;
+  setTimeout(() => { if (!b.contains(document.activeElement) && b.classList.contains('open')) { b.classList.remove('open'); e.target.setAttribute('aria-expanded', 'false'); } }, 200); });
 document.addEventListener('pointerdown', (e) => { document.querySelectorAll('.cpick.open:not(.keep)').forEach((b) => { if (!b.contains(e.target)) { b.classList.remove('open'); b.querySelector('.cp-q')?.setAttribute('aria-expanded', 'false'); } }); });
 document.addEventListener('input', (e) => { if (e.target.classList?.contains('cp-q')) { const b = e.target.closest('.cpick'); CP[b.dataset.cp].hi = 0; b.classList.add('open'); cpDraw(b); } });
 document.addEventListener('keydown', (e) => {
@@ -2322,18 +2328,19 @@ const isSample = (c) => (c.tags || []).includes(SAMPLE_TAG);
 const realContacts = () => S.data.contacts.filter((c) => !isSample(c));
 const sampleContacts = () => S.data.contacts.filter(isSample);
 const hasProfile = (c) => !!(c.canHelp || c.seeks || c.interests);
-const OB_GOAL = 5;
+const OB_GOAL = 5, OB_MIN = 3; // cuántos cercanos completar; con OB_MIN se puede dar el paso por hecho
 const pushGranted = () => typeof Notification !== 'undefined' && Notification.permission === 'granted';
 function obState() {
-  const cs = realContacts(); const ids = new Set(cs.map((c) => c.id)); const st = S.data.settings || {};
+  const cs = realContacts().filter((c) => !c.host); const ids = new Set(cs.map((c) => c.id)); const st = S.data.settings || {}; // quien te invitó no cuenta como "tu agenda"
   const done = cs.filter(hasProfile).sort((a, b) => (b.closeness || 2) - (a.closeness || 2));
+  const enough = !!LS.get('red.ob.enough', false) && done.length >= OB_MIN; // "Con 3 alcanza": el paso queda hecho con 3
   const steps = {
     agenda: cs.length > 0,
-    cercanos: done.length >= OB_GOAL,
+    cercanos: done.length >= OB_GOAL || enough,
     encuentro: S.data.interactions.some((i) => (i.contactIds || []).some((x) => ids.has(x))),
     avisos: pushGranted() || !!(st.icsUrl || st.icsEnv) || !!LS.get('red.ob.avisos', false),
   };
-  const pct = Math.round((100 * (+steps.agenda + Math.min(done.length, OB_GOAL) / OB_GOAL + +steps.encuentro + +steps.avisos)) / 4);
+  const pct = Math.round((100 * (+steps.agenda + (steps.cercanos ? 1 : Math.min(done.length, OB_GOAL) / OB_GOAL) + +steps.encuentro + +steps.avisos)) / 4);
   return { cs, done, steps, pct, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.ob.off', false) || (steps.agenda && steps.cercanos && steps.encuentro) };
 }
 function obCard() {
@@ -2352,7 +2359,7 @@ function obCard() {
     <div class="ob-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${o.pct}" aria-label="Avance de los primeros pasos"><span style="width:${Math.max(4, o.pct)}%"></span></div>
     ${row('agenda', 1, 'Traé tu agenda', 'Desde Google, iCloud, LinkedIn o el teléfono. No hace falta cargar a nadie a mano.', `Tu agenda · ${o.cs.length} contacto${o.cs.length === 1 ? '' : 's'}`,
       `<div class="row" style="flex-wrap:wrap"><button class="btn primary grow" data-go="importar">Importar contactos</button><button class="btn" data-act="s-newcontact">Cargar a mano</button></div>`, 'data-go="importar"')}
-    ${row('cercanos', 2, `Completá a tus ${OB_GOAL} más cercanos`, 'Qué hacen y qué buscan, en una línea. Con eso aparecen las intros sugeridas.', `${OB_GOAL} cercanos completos`,
+    ${row('cercanos', 2, `Completá a tus ${OB_GOAL} más cercanos`, 'Qué hacen y qué buscan, en una línea. Con eso aparecen las intros sugeridas.', `${Math.min(o.done.length, OB_GOAL)} cercanos completos`,
       `<div class="row" style="gap:6px;margin-bottom:10px" aria-label="${o.done.length} de ${OB_GOAL} completos">${slots}<span class="small b" style="color:var(--teal);margin-left:auto">${o.done.length} de ${OB_GOAL}</span></div><button class="btn primary full" data-go="cercanos">${o.done.length ? `Seguir · falta${left === 1 ? '' : 'n'} ${left}` : 'Elegirlos'}</button>`, 'data-go="cercanos"')}
     ${row('encuentro', 3, 'Contá tu último encuentro', S.ai ? 'Dictalo o pegá un chat: Claude saca contactos, pedidos y pendientes.' : 'Con quién estuviste y de qué hablaron. Así la app sabe quién se enfría.', 'Registraste un encuentro',
       `<button class="btn primary full" data-act="s-encuentro">Contar un encuentro</button>`, 'data-act="s-encuentro"')}
@@ -2396,11 +2403,16 @@ const sampleBanner = () => (sampleContacts().length ? `<div class="card row ob-s
 // ¿Quiénes son tus más cercanos?: elegirlos de la agenda y contar en una línea qué hacen y qué buscan
 function vCercanos() {
   const o = obState(); const open = S.cercOpen;
-  const list = o.cs.slice().sort((a, b) => (hasProfile(b) - hasProfile(a)) || (b.closeness || 2) - (a.closeness || 2) || a.name.localeCompare(b.name));
+  // El orden se fija al entrar, para que la lista no salte mientras completás: primero los cercanos (4+), después con los
+  // que más hablás (cantidad de encuentros y el último), y el resto por cercanía y nombre.
+  const talks = new Map(); S.data.interactions.forEach((i) => (i.contactIds || []).forEach((x) => talks.set(+x, (talks.get(+x) || 0) + 1)));
+  if (!S.cercOrder) S.cercOrder = o.cs.slice().sort((a, b) => ((b.closeness || 2) >= 4) - ((a.closeness || 2) >= 4) || (talks.get(b.id) || 0) - (talks.get(a.id) || 0) || (lastContact(b.id) || '').localeCompare(lastContact(a.id) || '') || (b.closeness || 2) - (a.closeness || 2) || a.name.localeCompare(b.name)).map((c) => c.id);
+  const pos = new Map(S.cercOrder.map((id, i) => [id, i]));
+  const list = o.cs.slice().sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e9) - (pos.has(b.id) ? pos.get(b.id) : 1e9) || a.name.localeCompare(b.name));
   let b = header('Tus más cercanos') + `<h1 style="font-size:22px;line-height:1.2">¿Quiénes son tus ${OB_GOAL} más cercanos?</h1><p class="sub">Elegí con quiénes arrancar y contá en una línea qué hacen y qué buscan. El resto queda guardado y lo completás cuando quieras.</p>`;
   if (!list.length) return shell(b + `<div class="empty">Todavía no cargaste a nadie.<div class="row" style="justify-content:center;margin-top:10px;flex-wrap:wrap"><button class="btn sm primary" data-go="importar">Importar contactos</button><button class="btn sm" data-act="s-newcontact">Cargar a mano</button></div></div>`, 'form');
   if (list.length > 8) b += `<label for="cerc-q">Buscar en tu agenda</label><input id="cerc-q" type="search" autocomplete="off" placeholder="Nombre o empresa">`;
-  b += `<div class="col" id="cerc-list" style="margin-top:12px">${list.map((c, i) => {
+  b += `${talks.size ? '<div class="section">Con los que más hablás</div>' : ''}<div class="col" id="cerc-list" style="margin-top:12px">${list.map((c, i) => {
     const sub = [rubrosOf(c)[0] ? rubrosOf(c)[0].name + (rubrosOf(c)[0].role ? ' · ' + rubrosOf(c)[0].role : '') : c.company || '', c.canHelp ? 'ofrece ' + c.canHelp : '', c.seeks ? 'busca ' + c.seeks : ''].filter(Boolean).join(' · ');
     const dn = `data-name="${esc(norm(c.name + ' ' + (c.company || '')))}"`; const hide = i >= 30 && c.id !== open ? ' hidden' : '';
     if (c.id === open) return `<form id="fcerc" data-id="${c.id}" class="card sel cerc${hide}" ${dn} style="margin:0"><div class="row">${av(c, 'sm')}<span class="grow b">${esc(c.name)}</span><button type="button" class="btn sm" data-act="cercpick" data-id="">Cerrar</button></div>
@@ -2411,7 +2423,7 @@ function vCercanos() {
   }).join('')}</div>`;
   if (list.length > 30) b += `<div class="tiny muted" style="text-align:center;margin-top:8px">Se muestran 30 de ${list.length}: buscá por nombre para ver al resto.</div>`;
   b += `<button class="btn full" style="margin-top:12px" data-act="s-newcontact">+ Cargar a alguien que no está</button>
-    <div class="cerc-bar"><span class="grow small"><b>${Math.min(o.done.length, OB_GOAL)} de ${OB_GOAL}</b> <span class="muted">completos</span></span><button class="btn primary" data-go="hoy">${o.done.length >= OB_GOAL ? 'Listo' : o.done.length ? `Con ${o.done.length} alcanza por ahora` : 'Después'}</button></div>`;
+    <div class="cerc-bar"><span class="grow small"><b>${Math.min(o.done.length, OB_GOAL)} de ${OB_GOAL}</b> <span class="muted">completos</span></span>${o.done.length >= OB_GOAL || o.steps.cercanos ? '<button class="btn primary" data-act="cercdone">Listo</button>' : o.done.length >= OB_MIN ? `<button class="btn" data-act="cercdone">Después</button><button class="btn primary" data-act="obenough">Con ${o.done.length} alcanza</button>` : `<button class="btn primary" data-act="cercdone">${o.done.length ? 'Seguir después' : 'Después'}</button>`}</div>`;
   setTimeout(() => { const f = document.getElementById('cerc-q'); if (!f) return; f.addEventListener('input', () => { const t = norm(f.value).trim(); let n = 0; document.querySelectorAll('#cerc-list .cerc').forEach((l) => { const ok = !t || l.dataset.name.includes(t); l.classList.toggle('hidden', !(ok && n < 30)); if (ok) n++; }); }); });
   return shell(b, 'form');
 }
@@ -2515,7 +2527,8 @@ function hoyCard(x) {
 }
 function vHoy() {
   const d = new Date(); const items = hoyItems(); const inbox = S.data.inboxs.length; const soon = openTasks().filter((t) => t.due > today() && t.due <= addDays(today(), 7)); const undated = openTasks().filter((t) => !t.due);
-  let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>Hoy</h1></div>
+  const ob = obState(); const hello = !ob.hidden && !Object.values(ob.steps).some(Boolean) && S.data.settings?.myName; // el primer día, la guía saluda
+  let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>${hello ? `Hola, ${esc(firstName(S.data.settings.myName))}` : 'Hoy'}</h1></div>
     <div class="row m-only" style="gap:8px">${S.ai ? `<button class="icon-btn" data-go="copiloto" aria-label="Copiloto">${I.spark}</button>` : ''}<button class="icon-btn" data-go="ajustes" aria-label="Ajustes">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
   if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.</p>` + seedBanner() + obCard() + `<button class="btn full ob-demo" data-act="sampleload">Primero quiero verla con datos de ejemplo</button>`, 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
@@ -3140,9 +3153,13 @@ document.addEventListener('click', async (e) => {
     // primeros pasos, glosario y mapa simple
     case 'glos': return sheetGlos(d.v);
     case 'mapadv': S.mapAdv = true; return render();
+    case 'obenough': LS.set('red.ob.enough', true); S.cercOrder = null; toast('Con eso alcanza para arrancar'); return go('hoy');
+    case 'cercdone': S.cercOrder = null; return go('hoy');
     case 'obskip': LS.set('red.ob.avisos', true); return render();
     case 'obhide': LS.set('red.ob.off', true); render(); return toast('Guía oculta', { label: 'Deshacer', fn: () => { LS.set('red.ob.off', false); render(); } });
     case 'cercpick': S.cercOpen = +d.id || null; render(); if (S.cercOpen && matchMedia('(pointer:fine)').matches) document.getElementById('cq-help')?.focus(); return;
+    case 'epdue': { const f = document.getElementById('e-pdue'); if (!f) return; const off = el.classList.contains('on'); f.value = off ? '' : d.v; // tocar la elegida la saca
+      el.parentElement.querySelectorAll('button').forEach((x) => { const on = !off && x === el; x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); }); return; }
     case 'edate': { const f = document.getElementById('e-date'); if (f) f.value = addDays(today(), -(+d.v || 0)); el.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === el)); return; }
     // red extendida y minuto de la semana
     case 'sharenet': return shareFile(document.getElementById('share-scope')?.value || 'cercanos');
