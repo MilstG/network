@@ -337,6 +337,32 @@
   }
 
 
+  // ---------- ritmo: cada cuánto querés hablar con cada persona ----------
+  // Sale de la cercanía (ajustable en Resumen) salvo que la persona tenga el suyo. quiet = no avisar por ella.
+  const DEFAULT_CADENCE = { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 };
+  const CADENCE_PRESETS = [[7, 'Cada semana'], [14, 'Cada 2 semanas'], [30, 'Una vez por mes'], [60, 'Cada 2 meses'], [90, 'Cada 3 meses'], [180, 'Cada 6 meses'], [365, 'Una vez al año']];
+  const cadenceDays = (v) => { const n = Math.round(+v); return n >= 1 && n <= 3650 ? n : null; };
+  function cadenceDefaults(custom) {
+    const out = { ...DEFAULT_CADENCE };
+    if (custom && typeof custom === 'object') for (const k of [1, 2, 3, 4, 5]) { const n = cadenceDays(custom[k]); if (n) out[k] = n; }
+    return out;
+  }
+  const cadenceOf = (c, custom) => cadenceDays(c && c.cadence) || cadenceDefaults(custom)[Math.min(5, Math.max(1, Math.round(+(c && c.closeness) || 2)))];
+  function cadenceLabel(days) {
+    const n = cadenceDays(days); if (!n) return '';
+    const p = CADENCE_PRESETS.find((x) => x[0] === n); if (p) return p[1].toLowerCase();
+    return n % 30 === 0 ? `cada ${n / 30} meses` : n % 7 === 0 ? `cada ${n / 7} semanas` : `cada ${n} días`;
+  }
+  // Cada cuánto se hablan de verdad: la mediana de los días entre encuentros (hacen falta 3 o más), llevada al ritmo más parecido.
+  function suggestCadence(dates) {
+    const ds = [...new Set((dates || []).map((d) => String(d || '').slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort();
+    if (ds.length < 3) return null;
+    const gaps = ds.slice(1).map((d, i) => Math.round((Date.parse(d) - Date.parse(ds[i])) / 864e5)).sort((a, b) => a - b);
+    const med = gaps[Math.floor(gaps.length / 2)]; if (!(med >= 1)) return null;
+    const near = CADENCE_PRESETS.map((x) => x[0]).reduce((a, b) => (Math.abs(Math.log(b / med)) < Math.abs(Math.log(a / med)) ? b : a));
+    return { median: med, days: near, count: ds.length };
+  }
+
   // Qué intros te funcionaron: por cada par de rubros, cuántas dieron fruto contra cuántas no (con suavizado).
   // intros: [{a, b, status}], groupOf(id) → rubro. Devuelve (ga, gb) → factor entre 0.7 y 1.4 para las sugerencias.
   function outcomeBoost(intros, groupOf) {
@@ -751,5 +777,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

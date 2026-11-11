@@ -451,3 +451,25 @@ test('peerMatches: busca en la red de un socio por empresa, rubro, rol u oferta'
   assert.deepEqual(K.peerMatches(people, 'abogado').map((p) => p.n), ['Beto']);
   assert.deepEqual(K.peerMatches(people, ''), []);
 });
+
+test('ritmo: el de la persona, el de su cercanía o el que elegiste para esa cercanía', () => {
+  assert.equal(K.cadenceOf({ closeness: 4 }), 30);
+  assert.equal(K.cadenceOf({ closeness: 4, cadence: 90 }), 90);
+  assert.equal(K.cadenceOf({ closeness: 4 }, { 4: 21 }), 21);
+  assert.equal(K.cadenceOf({ closeness: 4, cadence: 90 }, { 4: 21 }), 90);
+  assert.equal(K.cadenceOf({}), 120); // sin cercanía: conocido
+  assert.equal(K.cadenceOf({ closeness: 3, cadence: 'x' }, { 3: -5 }), 60); // valores inválidos no cuentan
+  assert.deepEqual(K.cadenceDefaults({ 1: 400, 9: 3, 2: 0 }), { 1: 400, 2: 120, 3: 60, 4: 30, 5: 14 });
+});
+test('ritmo: se lee en palabras', () => {
+  assert.equal(K.cadenceLabel(30), 'una vez por mes');
+  assert.equal(K.cadenceLabel(120), 'cada 4 meses');
+  assert.equal(K.cadenceLabel(21), 'cada 3 semanas');
+  assert.equal(K.cadenceLabel(45), 'cada 45 días');
+  assert.equal(K.cadenceLabel(0), '');
+});
+test('ritmo sugerido: sale de cada cuánto se hablaron de verdad', () => {
+  assert.equal(K.suggestCadence(['2026-01-01', '2026-02-01']), null); // con dos encuentros no alcanza
+  assert.deepEqual(K.suggestCadence(['2026-01-01', '2026-02-10', '2026-03-25', '2026-05-01', '2026-05-01']), { median: 40, days: 30, count: 4 });
+  assert.equal(K.suggestCadence(['2026-01-01', '2026-01-08', '2026-01-16', 'mal']).days, 7);
+});

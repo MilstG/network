@@ -15,6 +15,7 @@ const { Pool } = require('pg');
 const webauthn = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const lib = require('./lib');
+const tools = require('./tools');
 const { core } = lib;
 
 const PORT = process.env.PORT || 3000;
@@ -670,9 +671,10 @@ app.post('/api/account/delete', async (req, res, next) => {
 });
 
 // ---------- con sesión: tokens, passkeys, backups (antes del CRUD genérico, que responde 404 a tipos que no conoce) ----------
-app.get('/api/tokens', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' ORDER BY id`); res.json(rows.map((r) => ({ id: r.id, name: r.data.name, hint: r.data.hint, lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
+app.get('/api/tokens', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' ORDER BY id`); res.json(rows.map((r) => ({ id: r.id, name: r.data.name, hint: r.data.hint, scope: r.data.scope || 'atajo', lastUsed: r.data.lastUsed || null, createdAt: r.created_at }))); } catch (e) { next(e); } });
 app.post('/api/tokens', async (req, res, next) => {
-  try { const token = 'red_' + crypto.randomBytes(20).toString('hex'); const name = String(req.body.name || 'Atajo').slice(0, 60); const r = await insert('apitoken', { hash: sha256(token), name, hint: token.slice(-4) }); res.json({ id: r.id, name, token }); } catch (e) { next(e); }
+  try { const token = 'red_' + crypto.randomBytes(20).toString('hex'); const name = String(req.body.name || 'Atajo').slice(0, 60); const scope = req.body.scope === 'mcp' ? 'mcp' : 'atajo'; // 'mcp': puede leer y cambiar la red desde Claude; 'atajo': solo deja cosas en la bandeja
+    const r = await insert('apitoken', { hash: sha256(token), name, hint: token.slice(-4), scope }); res.json({ id: r.id, name, token, scope }); } catch (e) { next(e); }
 });
 app.delete('/api/tokens/:id', async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='apitoken'`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
 
@@ -793,7 +795,7 @@ app.get('/api/all', async (req, res, next) => {
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
+    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -910,6 +912,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('reviewAt' in req.body) await setSetting('reviewAt', /^\d{4}-\d{2}-\d{2}$/.test(req.body.reviewAt) ? req.body.reviewAt : localDate());
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
+    if ('cadences' in req.body) { const c = req.body.cadences && typeof req.body.cadences === 'object' ? req.body.cadences : {}; await setSetting('cadences', Object.fromEntries([1, 2, 3, 4, 5].map((k) => [k, core.cadenceDays(c[k])]).filter((x) => x[1]))); }
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -987,6 +990,8 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
       if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
       if (b.private != null) d.private = !!b.private;
+      if (b.cadence !== undefined) d.cadence = core.cadenceDays(b.cadence); // null = según su cercanía
+      if (b.quiet != null) d.quiet = !!b.quiet;
       if (b.city != null) d.city = String(b.city).trim().slice(0, 80);
       if (b.country != null) d.country = String(b.country).trim().slice(0, 80);
       return [r.id, d];
@@ -1350,6 +1355,100 @@ app.post('/api/ai/ask', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// --- copiloto: Claude con herramientas ---
+// En vez de una consulta suelta, Claude puede buscar en la red (buscar_contactos, ver_contacto, agenda_de_hoy…) las veces
+// que haga falta y proponer cambios (un pendiente, un encuentro, una intro). Lo que cambia algo NO se ejecuta acá: vuelve
+// como una lista de acciones que confirmás con un toque (/api/ai/agent/apply). Las herramientas están en tools.js.
+async function toolEnv(extra = {}) {
+  let cache = null; const touched = (kind) => { cache = null; if (kind === 'contact') scheduleTagging(); };
+  return {
+    today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
+    data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
+    insert: async (kind, data) => { const r = await insert(kind, data); touched(kind); return r; },
+    patch: async (kind, id, fn) => {
+      const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind=$2 AND NOT (data ? 'deletedAt')`, [id, kind]); if (!rows[0]) return null;
+      const { rows: u } = await pool.query('UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *', [clean(fn(rows[0].data)), id, kind]);
+      touched(kind); return u[0] ? row(u[0]) : null;
+    },
+    ...extra,
+  };
+}
+const refsFrom = (o) => new Map(Object.entries(o && typeof o === 'object' ? o : {}).filter(([k, v]) => /^a\d+$/.test(k) && Number.isInteger(+v) && +v > 0).slice(0, 200).map(([k, v]) => [k, +v]));
+// Una vuelta de conversación con herramientas. Devuelve la respuesta cruda (content, stop_reason).
+async function claudeTurn(body, opts = {}) {
+  if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
+  const req = { model: CLAUDE_MODEL, max_tokens: MIN_MAX_TOKENS, ...body };
+  const effort = CLAUDE_EFFORT ? opts.effort || CLAUDE_EFFORT : ''; if (effort) req.output_config = { effort };
+  const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify(req) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
+  logUsage(CLAUDE_MODEL, j.usage, opts);
+  if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
+  return j;
+}
+const AGENT_SYS = SYS_BASE + ` Tenés herramientas para consultar la red del usuario y para proponer cambios en ella.
+- Arriba tenés un resumen de toda la red (un renglón por persona, con su id). Para más detalle usá las herramientas en vez de suponer: ver_contacto antes de hablar de alguien en profundidad, agenda_de_hoy para saber qué hay pendiente.
+- Las herramientas que cambian algo (crear, actualizar, registrar, anotar, cerrar, completar, vincular) NO se ejecutan: quedan como propuestas que el usuario confirma con un botón debajo de tu respuesta. Proponé todo lo que el pedido necesita en esta misma vuelta, sin preguntar antes "¿querés que lo anote?". Nunca digas que algo ya quedó hecho: decí que lo dejaste listo para confirmar.
+- Si te piden un mensaje (para avisar, pedir una intro, retomar contacto), escribilo listo para copiar, en el tono del usuario: cálido, corto, sin formalidades.
+- Hablá de la gente por su nombre, nunca por su id. Contestá en texto plano, sin markdown ni asteriscos; para listas usá guiones.
+- Sé breve: lo que hay que hacer y por qué, con nombres concretos. Si en la red no hay nadie que sirva, decilo y sugerí qué tipo de persona sumar.`;
+const AGENT_MAX_TURNS = 10;
+app.post('/api/ai/agent', async (req, res, next) => {
+  try {
+    const msg = String(req.body.message || '').trim().slice(0, 4000);
+    if (!msg) return res.status(400).json({ error: 'Escribí qué necesitás' });
+    await aiGate(); // un pedido al copiloto cuenta como una consulta, por más vueltas que dé
+    const history = (Array.isArray(req.body.history) ? req.body.history : []).slice(-12).map((h) => ({ role: h && h.role === 'assistant' ? 'assistant' : 'user', content: String((h && h.text) || '').trim().slice(0, 6000) })).filter((h) => h.content);
+    while (history.length && history[0].role !== 'user') history.shift();
+    const ctx = (await focusContext(await aiData(), [])).split(CTX_SPLIT)[0];
+    const day = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date());
+    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.` }];
+    const messages = [...history, { role: 'user', content: msg }];
+    const pending = new Map(); const env = await toolEnv({ dry: true, pending, refs: refsFrom(req.body.refs) });
+    let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; let answer = ''; const said = [];
+    for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
+      const j = await claudeTurn({ system, messages, tools: tools.forClaude() }, { route: 'ai/agent', bg: turn > 0 });
+      const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
+      if (text) said.push(text);
+      const calls = (j.content || []).filter((c) => c.type === 'tool_use');
+      if (j.stop_reason !== 'tool_use' || !calls.length) { answer = text; break; }
+      messages.push({ role: 'assistant', content: j.content }); // tal cual llegó (incluye los bloques de razonamiento)
+      const results = [];
+      for (const c of calls) {
+        const r = await tools.runTool(c.name, c.input, env); let out = r.error || r.text; let bad = !!r.error;
+        if (!r.error && tools.isWrite(c.name)) {
+          if (actions.length >= 20) { out = 'Ya hay 20 acciones propuestas en esta respuesta: no se pueden sumar más.'; bad = true; }
+          else {
+            const ref = 'a' + ++seq; if (c.name === 'crear_contacto' && r.name) pending.set(ref, r.name);
+            actions.push({ ref, tool: c.name, input: c.input, label: await tools.describe(c.name, c.input, env) });
+            out = `Propuesta ${ref} anotada. El usuario la ve con un botón para confirmarla; todavía NO está hecha.${c.name === 'crear_contacto' ? ` Para usar a esta persona en otras acciones de esta respuesta, pasá "${ref}" como su id.` : ''}`;
+          }
+        }
+        results.push({ type: 'tool_result', tool_use_id: c.id, content: String(out).slice(0, 12000), ...(bad ? { is_error: true } : {}) });
+      }
+      messages.push({ role: 'user', content: results }); // todos los resultados juntos, en un solo mensaje
+    }
+    if (!answer) answer = actions.length ? said.join('\n\n') || 'Te dejo esto listo para confirmar.' : said.join('\n\n') || 'No llegué a una respuesta. Probá con un pedido más concreto.';
+    res.json({ answer, actions, seq });
+  } catch (e) { next(e); }
+});
+// Confirmar acciones que propuso el copiloto. refs: referencias ("a1") de contactos creados antes en la misma conversación.
+app.post('/api/ai/agent/apply', async (req, res, next) => {
+  try {
+    const list = (Array.isArray(req.body.actions) ? req.body.actions : []).slice(0, 30);
+    const env = await toolEnv({ refs: refsFrom(req.body.refs) }); const results = [];
+    for (const a of list) {
+      const ref = String((a && a.ref) || '');
+      if (!a || !tools.isWrite(a.tool)) { results.push({ ref, ok: false, error: 'Acción desconocida' }); continue; }
+      const r = await tools.runTool(a.tool, a.input, env);
+      if (r.error) { results.push({ ref, ok: false, error: r.error }); continue; }
+      if (a.tool === 'crear_contacto' && r.id && /^a\d+$/.test(ref)) env.refs.set(ref, r.id);
+      results.push({ ref, ok: true, text: r.text, id: r.id || null, kind: r.kind || null });
+    }
+    res.json({ results, refs: Object.fromEntries(env.refs) });
+  } catch (e) { next(e); }
+});
+
 // --- quién resuelve un pedido o necesidad ---
 app.post('/api/ai/solve', async (req, res, next) => {
   try {
@@ -1557,8 +1656,8 @@ Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo 
 async function buildDigest(auto = false) {
   const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
   const last = {}; d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
-  const cad = (c) => +c.cadence || { 1: 365, 2: 120, 3: 60, 4: 30, 5: 14 }[c.closeness || 2];
-  const cooling = d.contact.filter((c) => (c.closeness || 0) >= 3 && last[c.id] && daysSince(last[c.id]) / cad(c) >= 1.2)
+  const cads = await getSetting('cadences'); const cad = (c) => core.cadenceOf(c, cads);
+  const cooling = d.contact.filter((c) => (c.closeness || 0) >= 3 && !c.quiet && last[c.id] && daysSince(last[c.id]) / cad(c) >= 1.2)
     .sort((a, b) => daysSince(last[b.id]) / cad(b) - daysSince(last[a.id]) / cad(a)).slice(0, 3);
   const open = d.request.filter((r) => r.status !== 'resuelto');
   const pendingOutcome = d.intro.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 21);
@@ -1784,6 +1883,52 @@ async function tick() {
 }
 
 app.use('/api', (req, res) => res.status(404).json({ error: 'No existe' }));
+
+// ---------- conector MCP: tu red desde Claude ----------
+// POST /mcp (Authorization: Bearer red_…) o POST /mcp/red_… para las apps que solo aceptan una URL. Habla JSON-RPC
+// (Model Context Protocol, transporte HTTP sin sesión): initialize, tools/list y tools/call sobre las herramientas de tools.js.
+// Solo sirven los tokens creados para esto (alcance "mcp"): los de los atajos siguen pudiendo únicamente dejar cosas en la bandeja.
+// Claude ve lo mismo que dentro de la app: nunca los contactos privados. Acá las acciones se ejecutan al llamarlas
+// (quien confirma es la app de Claude); no hay ninguna que borre.
+const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const mcpToken = (req) => req.params.token || (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || '';
+const byMcpToken = async (req) => { const tok = mcpToken(req); if (!/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 AND data->>'scope'='mcp' LIMIT 1`, [sha256(tok)])).rows.length > 0; };
+const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+async function mcpMessage(m, env) {
+  if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0') return rpcErr(null, -32600, 'Pedido inválido');
+  if (typeof m.method !== 'string') return null; // una respuesta del cliente: nada que contestar
+  const note = m.id === undefined || m.id === null; const ok = (result) => (note ? null : { jsonrpc: '2.0', id: m.id, result });
+  if (m.method.startsWith('notifications/')) return null;
+  if (m.method === 'initialize') {
+    const want = m.params && m.params.protocolVersion;
+    return ok({ protocolVersion: MCP_VERSIONS.includes(want) ? want : MCP_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'red', title: 'Red', version: require('./package.json').version },
+      instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.' });
+  }
+  if (m.method === 'ping') return ok({});
+  if (m.method === 'tools/list') return ok({ tools: tools.forMcp() });
+  if (m.method === 'tools/call') {
+    const name = m.params && m.params.name;
+    if (!tools.TOOLS.some((t) => t.name === name)) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);
+    const r = await tools.runTool(name, (m.params && m.params.arguments) || {}, env);
+    return ok({ content: [{ type: 'text', text: String(r.error || r.text) }], isError: !!r.error });
+  }
+  return note ? null : rpcErr(m.id, -32601, 'Método no soportado: ' + m.method.slice(0, 60));
+}
+app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) => {
+  try {
+    if (limited(req, 'mcp', 900, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Demasiados pedidos'));
+    if (!(await byMcpToken(req))) return res.status(401).set('WWW-Authenticate', 'Bearer').json(rpcErr(null, -32001, 'Token inválido. Creá uno en Red → Resumen → Claude (MCP).'));
+    pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text) WHERE kind='apitoken' AND data->>'hash'=$1`, [sha256(mcpToken(req)), new Date().toISOString()]).catch(() => {});
+    const batch = Array.isArray(req.body); const msgs = (batch ? req.body : [req.body]).slice(0, 50);
+    const env = await toolEnv(); const out = [];
+    for (const m of msgs) { const r = await mcpMessage(m, env); if (r) out.push(r); }
+    if (!out.length) return res.status(202).end();
+    res.json(batch ? out : out[0]);
+  } catch (e) { console.error('mcp', e); res.status(500).json(rpcErr(null, -32603, 'Error interno')); }
+}));
+app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
+// Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
+app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
