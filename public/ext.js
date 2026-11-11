@@ -227,14 +227,29 @@ function askVig(me) {
 }
 
 // ---------- invitar ----------
+const myName = () => (S.data.settings && S.data.settings.myName) || '';
+// Cómo te ven tus invitados: la ficha tuya que se crea en su red al aceptar. El nombre siempre (es lo que hace que entiendan
+// que sos vos); lo demás solo si lo completás.
+function hostCardForm(A) {
+  const h = A.settings.hostCard || {}; const f = (id, label, v, ph, extra = '') => `<div><label for="hc-${id}">${label}</label><input id="hc-${id}" value="${esc(v || '')}" placeholder="${ph}" autocomplete="off" ${extra}></div>`;
+  return `<div class="section">Cómo te ven tus invitados</div><div class="card col">
+    <div class="tiny muted" style="line-height:1.45">Al aceptar, en su red se crea una ficha tuya, marcada como quien lo invitó. Siempre lleva tu nombre, para que entienda que sos vos. Lo demás es opcional: lo que dejes vacío no se comparte.</div>
+    ${f('name', 'Tu nombre', A.settings.myName, 'Ej: Gustavo Milstein', 'autocomplete="name"')}
+    <div class="grid2">${f('email', 'Mail', h.email, 'Ej: vos@mail.com', 'inputmode="email"')}${f('phone', 'Teléfono', h.phone, 'Ej: +54 9 11 …', 'inputmode="tel"')}</div>
+    <div class="grid2">${f('rubro', 'Rubro', h.rubro, 'Ej: Inversiones')}${f('role', 'Rol', h.role, 'Ej: socio')}</div>
+    <div class="grid2">${f('company', 'Empresa', h.company, 'Ej: Mi empresa')}${f('city', 'Ciudad', h.city, 'Ej: Buenos Aires')}</div>
+    <div class="tiny muted" style="line-height:1.45">Si lo cambiás, se completa en las fichas que ya tienen, sin pisar lo que cada uno haya cambiado. Lo que ya compartiste no se borra de sus redes.</div>
+    <button class="btn sm primary" data-act="xhostcard">Guardar</button></div>`;
+}
 // Fichas que ya son de alguien que usa Red (salvo la de uid): no se pueden elegir para otra persona
 const memberFichas = (uid = null) => S.data.contacts.filter((x) => x.memberId && +x.memberId !== uid).map((x) => x.id);
 function sheetInvite(c) {
   const who = c ? esc(firstName(c.name)) : 'alguien';
   openSheet(`<h2>Invitar a ${who} a usar Red</h2><div class="small muted" style="margin:-4px 0 10px">Cuando acepte la invitación:</div>
   <ol class="small" style="margin:0 0 12px;padding-left:20px;line-height:1.5;color:var(--tx2)"><li><b style="color:var(--tx)">Tiene su propia Red.</b> Sus contactos, notas y contraseña son suyos. No ve tus contactos.</li>
-  <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto.</li>
+  <li><b style="color:var(--tx)">Queda como Cercano en tu red</b>${c && (c.closeness || 2) < 4 ? ` (hoy es ${CLOSE[(c.closeness || 2) - 1]})` : ''}, y vos sos su primer contacto${myName() ? `: <b style="color:var(--tx)">${esc(myName())}</b>, con lo que elegiste compartir en Administración` : ''}.</li>
   <li><b style="color:var(--tx)">Ves su red extendida, sola.</b> De sus contactos: ${SHARED_FIELDS.replace('la conoce', 'los conoce')}. Sin teléfonos, mails, notas ni privados. Y, salvo que lo apague, si está en contacto con cada uno (en rangos, nunca fechas). Se le avisa antes de crear la cuenta.</li></ol>
+  ${myName() ? '' : '<label for="xi-me">Tu nombre</label><input id="xi-me" placeholder="Ej: Gustavo Milstein" autocomplete="name"><div class="tiny muted" style="margin-top:4px;line-height:1.45">Así te ve en su red: la ficha que se crea para vos lleva tu nombre.</div>'}
   ${c ? '' : `<label for="xi-name">Cómo se llama</label><input id="xi-name" placeholder="Nombre y apellido" autocomplete="off">
   <label for="xi-c-q">¿Ya está en tu red?</label>${cpick('xi-c', { none: 'Es alguien nuevo', exclude: memberFichas(), label: '¿Ya está en tu red?' })}
   <div class="tiny muted" style="margin-top:4px;line-height:1.45">Si ya lo tenés, elegí su ficha: al aceptar queda atado a ella, con todo lo que ya anotaste, en vez de crear otra.</div>`}
@@ -245,7 +260,9 @@ async function inviteCreate(el) {
   const fromFicha = !!el.dataset.id; const c = fromFicha ? C(+el.dataset.id) : C(cpVal('xi-c')[0]) || null;
   const name = fromFicha ? c.name : (document.getElementById('xi-name')?.value || '').trim() || (c ? c.name : '');
   if (!name) { document.getElementById('xi-name')?.focus(); return toast('Poné el nombre'); }
-  const r = await api('POST', '/api/admin/invites', { contactId: c ? c.id : null, name });
+  const me = (document.getElementById('xi-me')?.value || '').trim(); if (!myName() && !me) { document.getElementById('xi-me')?.focus(); return toast('Poné tu nombre: así te ve en su red'); }
+  const r = await api('POST', '/api/admin/invites', { contactId: c ? c.id : null, name, ...(me ? { myName: me } : {}) });
+  if (me) S.data.settings = { ...(S.data.settings || {}), myName: me };
   const url = location.origin + r.path;
   const msg = `Hola ${firstName(name)}! Te invito a usar Red, la app donde llevo mi red de contactos. Con este link creás tu cuenta: ${url}`;
   const wa = c ? K.digits(K.phonesOf(c)[0] || '') : '';
@@ -292,6 +309,7 @@ function vAdmin() {
         <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="Opciones de ${esc(u.name)}">Opciones</button></div>`; }).join('')
       : '<div class="card small muted" style="line-height:1.45">Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.</div>';
     if (A.invites.length) b += `<div class="section">Invitaciones sin usar · ${A.invites.length}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || 'Sin nombre')}</b><div class="tiny muted">Creada el ${fmtDate(String(i.createdAt).slice(0, 10))} · vence el ${fmtDate(String(i.expiresAt).slice(0, 10))}</div><div class="tiny muted">${C(i.contactId) ? `Al aceptar queda atada a ${esc(C(i.contactId).name)}` : 'Al aceptar se crea una ficha nueva'}</div></div><button class="btn sm" data-act="xinvficha" data-id="${i.id}" aria-label="Elegir la ficha de ${esc(i.name || 'esta invitación')}">Ficha</button><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">Anular</button></div>`).join('');
+    b += hostCardForm(A);
     b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">Invitar a alguien</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">También podés invitar desde la ficha de un contacto: así queda atado a esa ficha. Si alguien ya usa Red y quedó con una ficha nueva, en Opciones lo atás a la que ya tenías.</div>`;
   } else {
     const us = A.usage;
@@ -363,6 +381,10 @@ document.addEventListener('click', async (e) => {
         if (cur && merge && !confirm(`¿Unir «${cur.name}» con «${C(cid).name}»? Queda una sola ficha, con todo lo de las dos. No se puede deshacer.`)) return;
         await api('PUT', `/api/admin/users/${u.id}/contact`, { contactId: cid, merge }); closeSheet(); toast(`Listo: la ficha de ${firstName(u.name)} ahora es ${C(cid).name}`); await loadAdmin(); return reload(true).then(render); }
       case 'xhost': return sheetHost();
+      case 'xhostcard': { const v = (k) => (document.getElementById('hc-' + k)?.value || '').trim(); const nm = v('name'); if (!nm) { document.getElementById('hc-name')?.focus(); return toast('Tu nombre es lo mínimo: así entienden que sos vos'); }
+        if (nm !== myName()) { await api('PUT', '/api/settings', { myName: nm }); S.data.settings = { ...(S.data.settings || {}), myName: nm }; }
+        const r = await api('PUT', '/api/admin/settings', { hostCard: { email: v('email'), phone: v('phone'), rubro: v('rubro'), role: v('role'), company: v('company'), city: v('city') } });
+        if (r && r.error) return toast(r.error); toast('Guardado: así te ven tus invitados'); return loadAdmin(); }
       case 'xhostgo': { const cid = cpVal('xh-c')[0]; const h = hostFicha(); if (!cid) return toast('Elegí su ficha'); if (h && cid === h.id) return toast('Ya es esa ficha');
         const merge = document.getElementById('xh-merge') ? document.getElementById('xh-merge').checked : true;
         if (h && merge && !confirm(`¿Unir «${h.name}» con «${C(cid).name}»? Queda una sola ficha, con todo lo de las dos. No se puede deshacer.`)) return;

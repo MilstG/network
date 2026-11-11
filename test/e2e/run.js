@@ -682,6 +682,17 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const hr = await msend('PUT', '/api/account/host', { contactId: ya.id }); md2 = (await mget('/api/all')).body; const nh = md2.contacts.find((c) => c.host);
       ok(hr.status === 200 && hr.body.merged === 1 && nh && nh.id === ya.id && md2.contacts.filter((c) => c.host).length === 1 && !md2.contacts.find((c) => c.id === hc.id) && nh.closeness === 4 && md2.interactions.some((i) => /quien me invitó/.test(i.summary) && i.contactIds.includes(ya.id)), 'uniendo, queda una sola ficha de quien la invitó, con sus encuentros');
       ok(!(await data()).members[0].people.some((x) => x.co === 'Su empresa'), 'y esa ficha sigue sin contar como su red');
+      // cómo te ven tus invitados: tu nombre siempre; lo demás, si lo compartís. Se completa sin pisar lo que cambiaron
+      ok((await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ hostCard: { email: 'no-es-mail' } }) })).status === 400, 'tu ficha para invitados valida el mail');
+      await api('PUT', '/api/admin/settings', { hostCard: { email: 'gus@ejemplo.com', city: 'Rosario', company: 'Otra empresa' } }); md2 = (await mget('/api/all')).body; let hh = md2.contacts.find((c) => c.host);
+      ok(hh && hh.email === 'gus@ejemplo.com' && hh.city === 'Rosario' && hh.company === 'Su empresa' && (await api('GET', '/api/admin')).settings.hostCard.email === 'gus@ejemplo.com', 'lo que compartís llega a la ficha tuya que ya tiene cada invitado, sin pisar lo que cambió');
+      await api('PUT', '/api/settings', { myName: 'Gustavo M.' }); md2 = (await mget('/api/all')).body; hh = md2.contacts.find((c) => c.host);
+      ok(hh && hh.name === 'Gustavo M.', 'si cambiás tu nombre, también cambia en su red');
+      await api('PUT', '/api/settings', { myName: '' });
+      const sinNombre = await fetch(U + 'api/admin/invites', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ name: 'Alguien' }) });
+      const conNombre = await api('POST', '/api/admin/invites', { name: 'Alguien', myName: 'Gus' }); md2 = (await mget('/api/all')).body;
+      ok(sinNombre.status === 400 && !!conNombre.id && md2.contacts.find((c) => c.host).name === 'Gus', 'sin tu nombre no se invita (así entienden que sos vos), y al ponerlo se actualiza en su red');
+      await api('DELETE', '/api/admin/invites/' + conNombre.id);
       // una invitación sin usar: se ata a una ficha que ya tenías y, al aceptarla, no se crea otra
       const inv = await api('POST', '/api/admin/invites', { name: 'Nora Nueva' }); const nora = await api('POST', '/api/contact', { name: 'Nora N.', closeness: 3, city: 'Córdoba' });
       ok((await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: lau.id })).error === 'Esa ficha ya es de otra persona que usa Red' && (await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: 999999 })).error === 'Ese contacto no existe', 'no se ata a una ficha de otra persona que usa Red ni a una que no existe');
@@ -689,10 +700,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await api('GET', '/api/admin')).invites.find((i) => i.id === inv.id).contactId === nora.id, 'una invitación sin usar se ata a una ficha que ya tenías');
       const acc = await fetch(U + 'api/public/invite/' + inv.path.split('/').pop(), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Nora Nueva', email: 'nora@ejemplo.com', password: 'clave-larga-2', accept: true }) });
       d = await data(); const nu = (await api('GET', '/api/admin')).users.find((u) => u.email === 'nora@ejemplo.com');
+      const ncookie = (acc.headers.get('set-cookie') || '').split(';')[0]; const nd = await (await fetch(U + 'api/all', { headers: { cookie: ncookie } })).json(); const noraHost = (nd.contacts || []).find((c) => c.host);
+      ok(noraHost && noraHost.name === 'Gus' && noraHost.email === 'gus@ejemplo.com' && noraHost.city === 'Rosario' && noraHost.company === 'Otra empresa' && nd.contacts.length === 1, 'quien acepta arranca con tu ficha: tu nombre y lo que elegiste compartir');
       ok(acc.status === 200 && nu && nu.contactId === nora.id && d.contacts.filter((c) => /Nora/.test(c.name)).length === 1 && d.contacts.find((c) => c.id === nora.id).memberId === nu.id && d.contacts.find((c) => c.id === nora.id).closeness === 4, 'al aceptarla queda atada a esa ficha, como Cercano, sin crear otra');
       // pantallas
       await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
       ok(await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
+      ok(await p.inputValue('#hc-name') === 'Gus' && await p.inputValue('#hc-email') === 'gus@ejemplo.com', 'en Administración ves cómo te ven tus invitados');
       await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await wait(300);
       ok(await p.locator('.cpick[data-cp="xu-c"] .cp-chip:has-text("Nora N.")').count() === 1 && await p.locator('#xu-merge').count() === 1 && await p.locator('[data-act=xulink]').count() === 1, 'en Opciones se elige su ficha');
       await p.click('[data-act=close]'); await wait(200);

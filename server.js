@@ -396,7 +396,33 @@ function touchSeen(u) { // última vez que entró (como mucho una escritura por 
   gq(`UPDATE items SET data = data || jsonb_build_object('lastSeen', $2::text) WHERE id=$1 AND kind='user'`, [u.id, new Date().toISOString()]).catch(() => {});
 }
 const adminSetting = (key) => runAs(0, () => getSetting(key));
-const hostName = async () => (await adminSetting('myName')) || 'Quien te invitó';
+const HOST_GENERIC = 'Quien te invitó';
+const hostName = async () => (await adminSetting('myName')) || HOST_GENERIC;
+// La ficha de quien administra en la red de cada invitado. Siempre con su nombre, para que se entienda que es él; y, si
+// quiere, con lo que eligió compartir en Administración (mail, teléfono, rubro, empresa, ciudad). Vacío = no se comparte.
+const HOST_CARD = { email: 160, phone: 40, rubro: 80, role: 80, company: 120, city: 80 };
+async function hostContactData() {
+  const name = await hostName(); const card = (await adminSetting('hostCard')) || {};
+  const methods = [card.email && { type: 'email', value: card.email }, card.phone && { type: 'phone', value: card.phone }].filter(Boolean);
+  return { name, hostAs: name, methods, ...core.legacyFields(methods), rubros: card.rubro ? [{ name: card.rubro, role: card.role || '' }] : [], company: card.company || '', city: card.city || '' };
+}
+// Al cambiar tu nombre o lo que compartís: se completa la ficha tuya que ya tiene cada invitado, sin pisar lo que haya
+// cambiado él. El nombre se actualiza solo si sigue siendo el que puso Red (no si lo renombró). prev: tu nombre anterior.
+async function syncHostCards(prev = '') {
+  const d = await hostContactData();
+  for (const u of await allUsers()) await runAs(u.id, async () => {
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND (data->>'host')::boolean IS TRUE ORDER BY id LIMIT 1`);
+    if (!rows[0]) return;
+    const c = rows[0].data; const out = { ...c };
+    if (!c.name || [HOST_GENERIC, c.hostAs, prev].filter(Boolean).includes(c.name)) out.name = d.name;
+    out.hostAs = d.name;
+    out.methods = core.mergeMethods(core.methodsOf(c), d.methods); Object.assign(out, core.legacyFields(out.methods));
+    if (!(c.rubros || []).some((r) => r && r.name) && d.rubros.length) out.rubros = d.rubros;
+    if (!c.company && d.company) out.company = d.company;
+    if (!c.city && d.city) out.city = d.city;
+    if (JSON.stringify(out) !== JSON.stringify(c)) await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1`, [rows[0].id, out]);
+  });
+}
 
 async function inviteByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
@@ -446,8 +472,8 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
       const salt = crypto.randomBytes(16).toString('hex');
       uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: true }])).rows[0].id;
       await ensureSchema(uid);
-      const host = await hostName();
-      await runAs(uid, async () => { await insert('contact', { name: host, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
+      const hostCard = await hostContactData();
+      await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
       const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email));
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]);
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
@@ -683,7 +709,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
     res.json({
       users: out,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')) },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -694,6 +720,9 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
 app.post('/api/admin/invites', adminOnly, async (req, res, next) => {
   try {
     const contactId = +req.body.contactId || null; let name = String(req.body.name || '').trim().slice(0, 120);
+    // tu nombre: es lo que hace que en su red se entienda que esa ficha sos vos
+    const me = String(req.body.myName || '').trim().slice(0, 80); if (me) { const prev = await getSetting('myName'); await setSetting('myName', me); if (prev !== me) await syncHostCards(prev || ''); }
+    if (!(await getSetting('myName'))) return res.status(400).json({ error: 'Poné tu nombre: así te va a ver en su red' });
     if (contactId) {
       const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [contactId]);
       if (!rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
@@ -776,6 +805,13 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
     if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
     if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
     if ('pro' in req.body) await setSetting('pro', !!req.body.pro);
+    if ('hostCard' in req.body) {
+      const b = req.body.hostCard || {}; const card = {};
+      for (const [k, max] of Object.entries(HOST_CARD)) { const v = String(b[k] || '').trim().slice(0, max); if (v) card[k] = v; }
+      if (card.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(card.email)) return res.status(400).json({ error: 'Ese mail no parece válido' });
+      if (card.phone && core.digits(card.phone).length < 6) return res.status(400).json({ error: 'Ese teléfono no parece válido' });
+      await setSetting('hostCard', card); await syncHostCards();
+    }
     if ('shareOthers' in req.body) {
       const on = !!req.body.shareOthers, was = !!(await getSetting('shareOthers'));
       await setSetting('shareOthers', on);
@@ -1097,7 +1133,7 @@ app.put('/api/settings', async (req, res, next) => {
     if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
-    if ('myName' in req.body) await setSetting('myName', String(req.body.myName || '').trim().slice(0, 80));
+    if ('myName' in req.body) { const prev = await getSetting('myName'); const v = String(req.body.myName || '').trim().slice(0, 80); await setSetting('myName', v); if (isAdmin() && v && v !== prev) await syncHostCards(prev || ''); }
     if ('reviewAt' in req.body) await setSetting('reviewAt', /^\d{4}-\d{2}-\d{2}$/.test(req.body.reviewAt) ? req.body.reviewAt : localDate());
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
