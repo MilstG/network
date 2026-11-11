@@ -27,9 +27,16 @@
     if (s.length > 4 && /[aeo]$/.test(s)) s = s.slice(0, -1);
     return s.length > 6 ? s.slice(0, 6) : s;
   }
+  // Frases hechas que nombran otra cosa que sus palabras sueltas: "atención al cliente" es un oficio (soporte), no
+  // tener ni conseguir clientes. Se llevan a una sola palabra para que no crucen con quien "busca clientes".
+  const PHRASE_FIX = [
+    [/\b(atencion|servicios?|soporte|asistencia|experiencia|trato)\s+(al?|del?|con|para)\s+(el\s+|los\s+)?(clientes?|publico|usuarios?|consumidor(es)?)\b/g, ' atclient '],
+    [/\bcustomer\s+(service|support|success|care|experience)\b/g, ' atclient '],
+  ];
+  const phrased = (n) => PHRASE_FIX.reduce((t, [re, to]) => t.replace(re, to), n);
   function tokens(s) {
     const out = new Set();
-    norm(s).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length >= 4 && !STOP.has(t)) out.add(t); });
+    phrased(norm(s)).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length >= 4 && !STOP.has(t)) out.add(t); });
     return out;
   }
   // Palabras por frase, separando la principal (la primera: "LOCAL comercial", "SOCIO comercial") de las que la acompañan.
@@ -41,7 +48,7 @@
     const all = new Set(), head = new Set();
     String(text || '').split(/[,;\n|/]+|\s+y\s+|\s+o\s+/i).forEach((ph) => {
       let first = true;
-      affirmed(norm(ph)).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
+      affirmed(phrased(norm(ph))).split(/[^a-z0-9ñ]+/).forEach((w) => { if (w.length < 4 || STOP.has(w)) return; const t = stem(w); if (t.length < 4 || STOP.has(t)) return; all.add(t); if (first) { head.add(t); first = false; } });
     });
     return { all, head };
   }
