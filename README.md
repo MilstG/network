@@ -125,7 +125,14 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Matchmaker semanal:** propone intros, ideas y huecos de la red. Se guarda en cache y se puede refrescar con "Pensar con IA".
 - **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
 - **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Resumen → Privacidad con Claude podés dejar de mandar tus notas.
-- **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Resumen → Administración. Para gastar menos: las preguntas sobre una persona o una búsqueda mandan un resumen corto de toda la red y la ficha completa solo de quienes tienen que ver; el contexto de la red va en cache, así las consultas seguidas lo pagan una vez; las tareas simples usan un modelo más barato; el matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
+- **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Resumen → Administración → Privacidad y uso, con el costo por función, el costo por uso y, para el copiloto, cuántas acciones propuso y cuántas confirmaste.
+- **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
+- **Topes por invitado:** en consultas por mes (300 por defecto) y en dólares por mes (5 por defecto); corta lo que llegue primero. Un pedido al copiloto cuenta como una consulta, por más búsquedas que haga.
+- **Para gastar menos:**
+  - El contexto de la red va en cache, y en el copiloto también la conversación: cada vuelta lee lo anterior de cache en vez de pagarlo de nuevo.
+  - Lo automático que no apura (etiquetar contactos, el matchmaker de la semana) se pide **por lotes**, a mitad de precio: las etiquetas llegan en unos minutos y el matchmaker se prepara el domingo para el resumen del lunes. Si la cuenta no soporta lotes, sigue con pedidos directos.
+  - Las tareas simples usan un modelo más barato, y el copiloto también para consultas cortas del tipo "¿qué pendientes tengo?" (se apaga en Administración). Redactar un brief o un mensaje corre con esfuerzo bajo.
+  - Lo que no cambió no se vuelve a pedir: un brief se guarda hasta una semana y una excusa para escribir hasta tres días, y se rehacen antes si cambia la ficha, hay un encuentro nuevo o cambia la gente relacionada. El matchmaker semanal no corre si la red no cambió, y a un invitado que hace dos semanas que no entra no se le arma el resumen.
 - **Contexto "Sobre vos"** (en Resumen → Inteligencia): le dice a Claude qué buscás vos, para que priorice mejor.
 
 ## Tu red desde Claude (MCP)

@@ -559,19 +559,63 @@ app.get('/api/jobs/:id', (req, res) => {
 
 // ---------- administración (solo el dueño): invitados, invitaciones, privacidad y uso de IA ----------
 // Precio estimado por millón de tokens: [entrada, salida, lectura de cache]. La escritura de cache cuesta 1,25× la entrada.
-const PRICES = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-opus-5-5': [4, 20, 0.2], 'claude-sonnet-5-5': [2, 10, 0.1], 'claude-haiku-5-5': [0.1, 0.5, 0.01] };
+const PRICES = { 'claude-fable-5-2': [8, 40, 0.2], 'claude-fable-5-1': [10, 50, 1], 'claude-fable-5': [10, 50, 1], 'claude-opus-5-5': [4, 20, 0.2], 'claude-opus-5': [5, 25, 0.5], 'claude-opus-4-8': [5, 25, 0.5], 'claude-opus-4-7': [5, 25, 0.5], 'claude-opus-4-6': [5, 25, 0.5],
+  'claude-sonnet-5-5': [2, 10, 0.1], 'claude-sonnet-5': [2, 10, 0.2], 'claude-sonnet-4-6': [3, 15, 0.3], 'claude-haiku-5-5': [0.1, 0.5, 0.01], 'claude-haiku-4-5': [1, 5, 0.1] };
+// Para el presupuesto, un modelo sin precio cargado se cuenta a precio de un modelo intermedio: mejor cortar de más que no cortar
+const costEst = (model, u) => costOf(model, u) ?? costOf('claude-sonnet-4-6', u);
 const costOf = (model, u) => { const p = PRICES[model]; return p ? ((+u.tin || 0) * p[0] + (+u.tout || 0) * p[1] + (+u.cr || 0) * p[2] + (+u.cw || 0) * p[0] * 1.25) / 1e6 : null; };
 const DEFAULT_AI_CAP = 300; // consultas a Claude por invitado y por mes
 const globalAiCap = async () => { const g = await adminSetting('aiCap'); return g == null || !Number.isFinite(+g) ? DEFAULT_AI_CAP : +g; }; // 0 es un tope válido: sin IA
 const aiCapOf = async (u) => (Number.isFinite(+u?.aiCap) && u.aiCap != null && u.aiCap !== '' ? +u.aiCap : globalAiCap());
 const capInput = (v) => (/^\d{1,6}$/.test(String(v).trim()) ? +v : null);
 async function usageMonth() {
-  const { rows } = await gq(`SELECT COALESCE((data->>'uid')::int, 0) AS uid, COALESCE(data->>'route', '') AS route, COALESCE(data->>'model', '') AS model, (data ? 'bg') AS bg, count(*)::int AS calls,
+  // follow: vueltas siguientes de un mismo pedido al copiloto (no cuentan como otra consulta). batch: pedido por lotes, a mitad de precio.
+  const { rows } = await gq(`SELECT COALESCE((data->>'uid')::int, 0) AS uid, COALESCE(data->>'route', '') AS route, COALESCE(data->>'model', '') AS model, (data ? 'bg' OR data ? 'follow') AS bg, (data ? 'batch') AS batch, count(*)::int AS calls,
     COALESCE(sum((data->>'in')::bigint), 0)::float8 AS tin, COALESCE(sum((data->>'out')::bigint), 0)::float8 AS tout, COALESCE(sum((data->>'cr')::bigint), 0)::float8 AS cr, COALESCE(sum((data->>'cw')::bigint), 0)::float8 AS cw
-    FROM items WHERE kind='usage' AND created_at >= date_trunc('month', now()) GROUP BY 1, 2, 3, 4`);
-  return rows.map((r) => ({ ...r, cost: costOf(r.model, r) }));
+    FROM items WHERE kind='usage' AND created_at >= date_trunc('month', now()) GROUP BY 1, 2, 3, 4, 5`);
+  return rows.map((r) => { const k = r.batch ? 0.5 : 1; const c = costOf(r.model, r); return { ...r, cost: c == null ? null : c * k, est: costEst(r.model, r) * k }; });
 }
 // counted: las consultas que cuentan para el tope (las tareas automáticas no)
+// ---------- presupuesto de IA ----------
+// aiBudget: tope en dólares por mes para toda la instalación (vos y tus invitados). Al 80 % avisa; al 100 % se pausan las tareas
+// automáticas y la IA de los invitados, y lo que pedís vos sigue salvo que elijas el corte total (aiBudgetHard).
+// El gasto es una estimación con precios de lista: el número exacto y el corte de verdad están en la consola de Anthropic.
+const DEFAULT_CAP_USD = 5; // tope en dólares por invitado y por mes, además del de consultas
+let spend = { at: 0, month: '', total: 0, by: new Map() };
+const monthKey = () => new Date().toISOString().slice(0, 7);
+async function monthSpend() {
+  if (Date.now() - spend.at < 60e3 && spend.month === monthKey()) return spend;
+  const by = new Map(); let total = 0;
+  (await usageMonth()).forEach((r) => { total += r.est; by.set(r.uid, (by.get(r.uid) || 0) + r.est); });
+  return (spend = { at: Date.now(), month: monthKey(), total, by });
+}
+const guestCapUsd = async () => { const v = await adminSetting('aiCapUsd'); return v === 'none' ? null : v == null ? DEFAULT_CAP_USD : +v; };
+const budgetErr = (msg) => Object.assign(new Error(msg), { status: 429, budget: true });
+let budgetNoticed = '';
+async function budgetNotice(level, spent, budget) {
+  const key = `${monthKey()}:${level}`; if (budgetNoticed === key) return; budgetNoticed = key;
+  const prev = await adminSetting('aiBudgetNoticed'); if (prev === key || (level === 80 && prev === `${monthKey()}:100`)) return;
+  await runAs(0, async () => {
+    await setSetting('aiBudgetNoticed', key);
+    await pushAll(level === 100 ? { title: 'IA: llegaste al presupuesto del mes', body: `Van US$ ${spent.toFixed(2)} de ${budget}. Quedan en pausa las tareas automáticas y la IA de los invitados hasta el mes que viene (o hasta que lo subas).`, url: '/#/admin' }
+      : { title: 'IA: 80 % del presupuesto del mes', body: `Van US$ ${spent.toFixed(2)} de ${budget}.`, url: '/#/admin' });
+  });
+}
+async function budgetGate(bg) {
+  const b = +(await adminSetting('aiBudget')); if (!(b > 0)) return;
+  const sp = await monthSpend(); const pct = sp.total / b;
+  if (pct >= 0.8) budgetNotice(pct >= 1 ? 100 : 80, sp.total, b).catch((e) => console.error('aviso de presupuesto', e.message));
+  if (pct < 1) return;
+  if (bg) throw budgetErr('Presupuesto de IA del mes agotado: las tareas automáticas quedan en pausa.');
+  if (uidNow()) throw budgetErr('La IA de esta Red llegó a su presupuesto del mes. Tu Red sigue andando sin IA y el mes que viene vuelve.');
+  if (await adminSetting('aiBudgetHard')) throw budgetErr(`Llegaste al presupuesto de IA del mes (US$ ${b}). Para seguir, subilo en Resumen → Administración.`);
+}
+// qué salió del copiloto este mes (para ver si lo que cuesta rinde)
+async function bumpAgent(add) {
+  const m = monthKey(); const cur = await getSetting('agentStats'); const st = cur && cur.m === m ? cur : { m, asks: 0, proposed: 0, done: 0 };
+  for (const k of ['asks', 'proposed', 'done']) st[k] += +add[k] || 0;
+  await setSetting('agentStats', st);
+}
 const sumUsage = (rows) => rows.reduce((a, r) => ({ calls: a.calls + r.calls, counted: a.counted + (r.bg ? 0 : r.calls), tokens: a.tokens + r.tin + r.tout + r.cr + r.cw, cost: a.cost + (r.cost || 0), unpriced: a.unpriced || r.cost == null }), { calls: 0, counted: 0, tokens: 0, cost: 0, unpriced: false });
 app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
@@ -583,7 +627,9 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
     res.json({
       users: out,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')) },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false },
+      budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
+      agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
       noticeVersion: NOTICE_VERSION,
     });
@@ -631,6 +677,11 @@ app.delete('/api/admin/users/:id', adminOnly, async (req, res, next) => {
 app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
     if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
+    const usd = (v) => (v === '' || v == null ? null : /^\d{1,6}([.,]\d{1,2})?$/.test(String(v).trim()) ? +String(v).trim().replace(',', '.') : NaN);
+    if ('aiBudget' in req.body) { const v = usd(req.body.aiBudget); if (Number.isNaN(v)) return res.status(400).json({ error: 'El presupuesto tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiBudget', v || null); await setSetting('aiBudgetNoticed', null); budgetNoticed = ''; }
+    if ('aiBudgetHard' in req.body) await setSetting('aiBudgetHard', !!req.body.aiBudgetHard);
+    if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
+    if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
     if ('shareOthers' in req.body) {
       const on = !!req.body.shareOthers, was = !!(await getSetting('shareOthers'));
       await setSetting('shareOthers', on);
@@ -1040,34 +1091,45 @@ let fastBroken = false;
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
   const u = await userById(uid); const cap = await aiCapOf(u);
-  const { rows } = await gq(`SELECT count(*)::int AS n FROM items WHERE kind='usage' AND (data->>'uid')::int = $1 AND NOT (data ? 'bg') AND created_at >= date_trunc('month', now())`, [uid]);
+  const { rows } = await gq(`SELECT count(*)::int AS n FROM items WHERE kind='usage' AND (data->>'uid')::int = $1 AND NOT (data ? 'bg') AND NOT (data ? 'follow') AND created_at >= date_trunc('month', now())`, [uid]);
   if (rows[0].n >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
+  // además del tope de consultas, uno en dólares: un pedido largo al copiloto cuesta bastante más que una pregunta
+  const capUsd = await guestCapUsd();
+  if (capUsd != null && ((await monthSpend()).by.get(uid) || 0) >= capUsd) throw Object.assign(new Error('Llegaste al tope de IA de este mes. Tu Red sigue andando sin IA y el mes que viene vuelve.'), { status: 429 });
 }
 function logUsage(model, usage, opts) {
   const u = usage || {}; const st = als.getStore() || {};
   const row = { uid: st.uid || 0, route: opts.route || st.route || 'tarea', model, in: +u.input_tokens || 0, out: +u.output_tokens || 0, cr: +u.cache_read_input_tokens || 0, cw: +u.cache_creation_input_tokens || 0 };
-  if (opts.bg) row.bg = true;
+  if (opts.bg) row.bg = true; if (opts.follow) row.follow = true; if (opts.batch) row.batch = true;
+  const est = costEst(model, { tin: row.in, tout: row.out, cr: row.cr, cw: row.cw }) * (opts.batch ? 0.5 : 1); spend.total += est; spend.by.set(row.uid, (spend.by.get(row.uid) || 0) + est); // el corte no espera al próximo recuento
   gq(`INSERT INTO items(kind,data) VALUES ('usage',$1)`, [row]).catch((e) => console.error('uso', e.message));
 }
-// opts: fast (modelo barato), effort (por esta llamada), route (nombre para el registro de uso), bg (tarea automática)
-async function claude(system, user, maxTokens = 1500, opts = {}) {
-  if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
-  if (!opts.bg) await aiGate();
+// opts: fast (modelo barato), effort (por esta llamada), route (nombre para el registro de uso), bg (tarea automática),
+// memo (días): si ya se contestó exactamente este pedido hace menos de esos días, devuelve lo guardado sin llamar a Claude.
+// La clave no incluye el resumen general de la red (lo que va antes de CTX_SPLIT): solo lo propio del pedido, así un brief
+// se vuelve a generar cuando cambia la ficha, los encuentros o la gente relacionada, no cada vez que tocás a otro contacto.
+function claudeParts(system, user) {
   let sys = system;
   if (typeof user === 'string' && user.includes(CTX_SPLIT)) {
     const at = user.indexOf(CTX_SPLIT);
     sys = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + user.slice(0, at), cache_control: { type: 'ephemeral' } }, { type: 'text', text: system }];
     user = user.slice(at + CTX_SPLIT.length).trim();
   }
-  const effort = CLAUDE_EFFORT ? opts.effort || CLAUDE_EFFORT : '';
+  return { sys, user };
+}
+const effortOf = (opts) => (CLAUDE_EFFORT ? opts.effort || CLAUDE_EFFORT : '');
+const claudeBody = (model, sys, user, maxTokens, effort) => { const body = { model, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system: sys, messages: [{ role: 'user', content: user }] }; if (effort) body.output_config = { effort }; return body; };
+const API_HEADERS = () => ({ 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' });
+async function claude(system, user0, maxTokens = 1500, opts = {}) {
+  if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
+  const { sys, user } = claudeParts(system, user0);
+  const memoKey = opts.memo && typeof user === 'string' ? sha256(JSON.stringify([opts.route || als.getStore()?.route || '', system, user])) : null;
+  if (memoKey) { const { rows } = await pool.query(`SELECT data->>'text' AS text FROM items WHERE kind='aicache' AND data->>'key'=$1 AND created_at > now() - make_interval(days => $2) ORDER BY id DESC LIMIT 1`, [memoKey, +opts.memo]); if (rows[0]?.text) return rows[0].text; }
+  if (!opts.bg) await aiGate();
+  await budgetGate(!!opts.bg);
+  const effort = effortOf(opts);
   const call = async (model) => {
-    const body = { model, max_tokens: Math.max(maxTokens, MIN_MAX_TOKENS), system: sys, messages: [{ role: 'user', content: user }] };
-    if (effort) body.output_config = { effort };
-    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify(body),
-    });
+    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(claudeBody(model, sys, user, maxTokens, effort)) });
     return { r, j: await r.json().catch(() => ({})), model };
   };
   let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
@@ -1080,7 +1142,68 @@ async function claude(system, user, maxTokens = 1500, opts = {}) {
   if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
   if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
   if (!text.trim()) throw Object.assign(new Error(j.stop_reason === 'max_tokens' ? 'Claude se quedó sin espacio para responder. Probá de nuevo.' : 'Claude devolvió una respuesta vacía'), { status: 502 });
+  if (memoKey && j.stop_reason !== 'max_tokens') pool.query(`INSERT INTO items(kind,data) VALUES ('aicache',$1)`, [{ key: memoKey, text }]).catch((e) => console.error('memo', e.message));
   return text;
+}
+
+// ---------- pedidos por lotes (Message Batches): mitad de precio a cambio de esperar ----------
+// Para lo automático que no apura (etiquetar contactos, el matchmaker de la semana). Se manda el lote, se guarda su id y
+// se lo va a buscar más tarde (a los pocos minutos y en cada tick). Si la cuenta o el proxy no lo soportan, se sigue como antes.
+let batchBroken = false;
+const BATCH_POLL_MS = +process.env.BATCH_POLL_MS || 90e3;
+// reqs: [{ custom_id, system, user, max }] → id del lote, o null si no se pudo (el que llama sigue con el pedido directo)
+async function batchSubmit(reqs, opts = {}) {
+  if (!ANTHROPIC_API_KEY || batchBroken || !reqs.length) return null;
+  await budgetGate(true);
+  const model = opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL;
+  const requests = reqs.map((q) => { const { sys, user } = claudeParts(q.system, q.user); return { custom_id: q.custom_id, params: claudeBody(model, sys, user, q.max || 1500, effortOf(opts)) }; });
+  try {
+    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages/batches', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify({ requests }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && typeof j.id === 'string' && j.processing_status) return j.id;
+    if (r.status !== 429 && r.status < 500) { batchBroken = true; console.error('lotes: no disponibles, sigo con pedidos directos:', j.error?.message || r.status); }
+  } catch (e) { console.error('lotes', e.message); }
+  return null;
+}
+// null: todavía no terminó. { gone: true }: ya no existe. Si terminó: Map custom_id → { text, usage, model }
+async function batchResults(id) {
+  const base = ANTHROPIC_BASE_URL + '/v1/messages/batches/' + encodeURIComponent(id);
+  const r = await fetch(base, { headers: API_HEADERS() }); if (r.status === 404) return { gone: true };
+  const j = await r.json().catch(() => ({})); if (!r.ok || j.processing_status !== 'ended') return null;
+  const rr = await fetch(base + '/results', { headers: API_HEADERS() }); if (!rr.ok) return null;
+  const out = new Map();
+  for (const line of (await rr.text()).split('\n')) {
+    if (!line.trim()) continue; let x; try { x = JSON.parse(line); } catch (_) { continue; }
+    const m = x.result && x.result.type === 'succeeded' ? x.result.message : null; if (!m) continue;
+    out.set(x.custom_id, { text: (m.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n'), usage: m.usage, model: m.model || CLAUDE_MODEL });
+  }
+  return out;
+}
+const pollBatchesSoon = () => [BATCH_POLL_MS, BATCH_POLL_MS * 4].forEach((ms) => setTimeout(() => collectBatches().catch((e) => console.error('lotes', e.message)), ms).unref());
+async function collectBatches() {
+  if (!ANTHROPIC_API_KEY) return;
+  const old = (b) => Date.now() - b.at > 26 * 3600e3; // un lote vence a las 24 h
+  const tb = await getSetting('tagBatch');
+  if (tb) {
+    const r = await batchResults(tb.id).catch((e) => { console.error('lote de etiquetas', e.message); return null; });
+    if (r || old(tb)) {
+      await setSetting('tagBatch', null); let n = 0;
+      if (r && !r.gone) for (const [i, hashes] of (tb.chunks || []).entries()) {
+        const x = r.get('tag-' + i); if (!x) continue;
+        logUsage(x.model, x.usage, { route: 'etiquetado', bg: true, batch: true });
+        try { n += await applyTags(extractJson(x.text), hashes); } catch (_) { /* ese grupo se vuelve a pedir cuando cambie algo */ }
+      }
+      if (n) scheduleTagging(); // lo que haya cambiado mientras el lote corría
+    }
+  }
+  const mb = await getSetting('matchBatch');
+  if (mb) {
+    const r = await batchResults(mb.id).catch((e) => { console.error('lote del matchmaker', e.message); return null; });
+    if (r || old(mb)) {
+      await setSetting('matchBatch', null); const x = r && !r.gone ? r.get('match') : null;
+      if (x) { logUsage(x.model, x.usage, { route: 'matchmaker', bg: true, batch: true }); try { await matchSave(extractJson(x.text), await aiData(), mb.ctxHash); } catch (e) { console.error('matchmaker por lote', e.message); } }
+    }
+  }
 }
 function extractJson(text) {
   const s = text.indexOf('{'), e = text.lastIndexOf('}');
@@ -1092,7 +1215,8 @@ function extractJson(text) {
     throw Object.assign(new Error('Claude no devolvió JSON'), { status: 502 });
   }
 }
-const claudeJson = async (system, user, max, opts) => extractJson(await claude(system + ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.', user, max, opts));
+const JSON_ONLY = ' Respondé SOLO con un objeto JSON válido, sin texto alrededor.';
+const claudeJson = async (system, user, max, opts) => extractJson(await claude(system + JSON_ONLY, user, max, opts));
 
 const localDate = (d) => lib.localDate(d); // zona: APP_TZ (por defecto Buenos Aires)
 const daysSince = (d) => Math.floor((new Date(localDate() + 'T12:00:00Z').getTime() - new Date(String(d).slice(0, 10) + 'T12:00:00Z').getTime()) / 864e5);
@@ -1190,6 +1314,23 @@ function shortlistPerson(d, id) {
 const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes == null ? c.notes : String(c.notes).slice(0, 300), c.tags])).digest('hex');
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
 // bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
+const TAG_SYS = SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.';
+const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
+${list}
+
+Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`; };
+const tagHashes = (batch) => Object.fromEntries(batch.map((c) => [c.id, hashContact(c)]));
+// out: lo que devolvió Claude; hashes: id → huella del contacto cuando se pidió (si después cambió, se vuelve a etiquetar)
+async function applyTags(out, hashes) {
+  let n = 0;
+  for (const [id, hash] of Object.entries(hashes)) {
+    const t = out[String(id)] || out['#' + id]; if (!t) continue;
+    const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash };
+    await pool.query(`UPDATE items SET data = data || jsonb_build_object('ai', $1::jsonb), updated_at = now() WHERE id=$2 AND kind='contact'`, [ai, +id]);
+    n++;
+  }
+  return n;
+}
 async function tagContacts(force = false, bg = true) {
   const ts = tstate();
   if (!ANTHROPIC_API_KEY || ts.tagging) return 0;
@@ -1197,29 +1338,25 @@ async function tagContacts(force = false, bg = true) {
   try {
     const { contact } = await aiData();
     const todo = contact.filter((c) => force || !c.ai || c.ai.hash !== hashContact(c));
-    let n = 0;
-    for (let i = 0; i < todo.length; i += 25) {
-      const batch = todo.slice(i, i + 25);
-      const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n');
-      const out = await claudeJson(SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.',
-        `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
-${list}
-
-Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`, 3000, { fast: true, effort: 'low', route: 'etiquetado', bg });
-      for (const c of batch) {
-        const t = out[String(c.id)] || out['#' + c.id]; if (!t) continue;
-        const ai = { offers: (t.offers || []).slice(0, 6), seeks: (t.seeks || []).slice(0, 6), interests: (t.interests || []).slice(0, 6), sectors: (t.sectors || []).slice(0, 6), hash: hashContact(c) };
-        await pool.query(`UPDATE items SET data = data || jsonb_build_object('ai', $1::jsonb), updated_at = now() WHERE id=$2 AND kind='contact'`, [ai, c.id]);
-        n++;
-      }
+    if (!todo.length) return 0;
+    const chunks = []; for (let i = 0; i < todo.length; i += 25) chunks.push(todo.slice(i, i + 25));
+    const opts = { fast: true, effort: 'low', route: 'etiquetado', bg };
+    // Lo automático no apura: va por lotes (mitad de precio) y las etiquetas llegan en unos minutos. Lo que pedís a mano, al toque.
+    if (bg && !batchBroken) {
+      if (await getSetting('tagBatch')) return 0; // hay un lote en curso: cuando llegue se mira qué falta
+      const id = await batchSubmit(chunks.map((b, i) => ({ custom_id: 'tag-' + i, system: TAG_SYS + JSON_ONLY, user: tagPrompt(b), max: 3000 })), opts);
+      if (id) { await setSetting('tagBatch', { id, at: Date.now(), chunks: chunks.map(tagHashes) }); pollBatchesSoon(); return 0; }
     }
+    let n = 0;
+    for (const b of chunks) n += await applyTags(await claudeJson(TAG_SYS, tagPrompt(b), 3000, opts), tagHashes(b));
     return n;
   } finally { ts.tagging = false; }
 }
 app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force && isAdmin(), false) }); } catch (e) { next(e); } }); // re-etiquetar todo: solo el dueño
 
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---
-async function runMatch({ auto = false, bg = auto } = {}) {
+// batch: pedirlo por lotes y guardarlo cuando llegue (devuelve null); si no se puede, sale directo
+async function runMatch({ auto = false, bg = auto, batch = false } = {}) {
   await tagContacts(false, bg);
   const d = await aiData();
   if (d.contact.length < 2) return { intros: [], ideas: [], at: new Date().toISOString() };
@@ -1227,8 +1364,7 @@ async function runMatch({ auto = false, bg = auto } = {}) {
   // el de todas las semanas: si nada cambió desde la última vez, Claude diría lo mismo; se deja lo que había
   const ctxHash = sha256(ctx).slice(0, 16); const prev = await getSetting('aiMatch');
   if (auto && prev && prev.ctxHash === ctxHash) { const same = { ...prev, at: new Date().toISOString() }; await setSetting('aiMatch', same); return same; }
-  const out = await claudeJson(SYS_BASE,
-    `${ctx}
+  const prompt = `${ctx}
 
 Pensá como el mejor conector de Buenos Aires. Proponé:
 1) "intros": pares de contactos que NO se conocen y NO fueron presentados y que ganarían DE VERDAD conociéndose. Calidad antes que cantidad: si hay 3 buenas, devolvé 3; máximo 12. Cada una necesita una razón concreta y específica (qué ofrece uno que el otro busca, un pedido que resuelve, un proyecto en común). NO propongas por coincidencias genéricas: mismo rubro amplio, "tecnología", "negocios", "emprendedores", "les gusta viajar", o porque ambos invierten o ambos son de la misma ciudad. Tipos: "puntual" (uno resuelve un pedido o necesidad concreta del otro), "negocio" (oferta↔búsqueda, socios, clientes, proveedores, inversión), "afinidad" (intereses o momento de vida muy específicos en común, no genéricos). Priorizá cruces entre grupos distintos y lazos débiles. Razón concreta, máx. 25 palabras.
@@ -1236,7 +1372,11 @@ Pensá como el mejor conector de Buenos Aires. Proponé:
 2) "ideas": hasta 5 ideas o proyectos que podrían nacer juntando a 2-4 personas de la red (y al usuario si encaja). Cada una con quiénes y qué rol cumple cada uno.
 3) "gaps": hasta 3 tipos de persona que le faltan a la red para lo que el usuario y sus contactos buscan.
 
-Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`, 4000, { route: 'matchmaker', bg });
+Formato: {"intros":[{"a":id,"b":id,"type":"puntual|negocio|afinidad","reason":"...","score":1-10}],"ideas":[{"title":"...","why":"...","people":[{"id":id,"role":"..."}]}],"gaps":[{"profile":"...","why":"..."}]}`;
+  if (batch) { const id = await batchSubmit([{ custom_id: 'match', system: SYS_BASE + JSON_ONLY, user: prompt, max: 4000 }], { route: 'matchmaker' }); if (id) { await setSetting('matchBatch', { id, at: Date.now(), ctxHash }); pollBatchesSoon(); return null; } }
+  return matchSave(await claudeJson(SYS_BASE, prompt, 4000, { route: 'matchmaker', bg }), d, ctxHash);
+}
+async function matchSave(out, d, ctxHash) {
   const ids = new Set(d.contact.map((c) => c.id));
   const today = localDate();
   const known = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today))].map((r) => [+r.a, +r.b].sort((x, y) => x - y).join('-')));
@@ -1377,14 +1517,32 @@ const refsFrom = (o) => new Map(Object.entries(o && typeof o === 'object' ? o : 
 // Una vuelta de conversación con herramientas. Devuelve la respuesta cruda (content, stop_reason).
 async function claudeTurn(body, opts = {}) {
   if (!ANTHROPIC_API_KEY) throw Object.assign(new Error('Falta ANTHROPIC_API_KEY'), { status: 400 });
-  const req = { model: CLAUDE_MODEL, max_tokens: MIN_MAX_TOKENS, ...body };
-  const effort = CLAUDE_EFFORT ? opts.effort || CLAUDE_EFFORT : ''; if (effort) req.output_config = { effort };
-  const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' }, body: JSON.stringify(req) });
-  const j = await r.json().catch(() => ({}));
+  await budgetGate(false);
+  const effort = effortOf(opts);
+  const call = async (model) => {
+    const req = { model, max_tokens: MIN_MAX_TOKENS, ...body }; if (effort) req.output_config = { effort };
+    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(req) });
+    return { r, j: await r.json().catch(() => ({})), model };
+  };
+  let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
+  if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('copiloto: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); if (out.r.ok) fastBroken = true; }
+  const { r, j } = out;
   if (!r.ok) throw Object.assign(new Error(j.error?.message || 'Error de Claude'), { status: 502 });
-  logUsage(CLAUDE_MODEL, j.usage, opts);
+  logUsage(out.model, j.usage, opts);
   if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
   return j;
+}
+// Qué pedidos van al modelo barato: consultas cortas de "decime qué hay" (pendientes, cumpleaños, quién es, cuándo hablé).
+// Todo lo que pide criterio o cambia algo (armar, presentar, redactar, anotar, recomendar) va al principal. Ante la duda, al principal.
+const AGENT_EASY = /(pendientes?|cumplea|cumple\b|cu[aá]ndo (habl|vi |fue|nos)|qui[eé]n(es)? (es|son)\b|d[oó]nde vive|list[aá]me|mostr[aá]me|cu[aá]nt[oa]s |qu[eé] busca|qu[eé] ofrece|a qu[eé] se dedica|qu[eé] (tengo|hay) (para )?hoy|bandeja)/i;
+const AGENT_HARD = /(arm[aá]|mesa|cena|almuerzo|evento|viaje|present|intro|redact|escrib|mensaje|excusa|estrateg|plan|convien|recomend|suger|idea|por qu[eé]|c[oó]mo |ayud|resolv|anot[aá]|registr|cre[aá]|agreg|sum[aá]|actualiz|cambi|pon[eé]|marc[aá]|cerr[aá]|qued[eé]|quedamos|almorc|cen[eé]|me junt|conoc[ií]|descuid|enfr[ií]|prioriz|deber[ií]a|mejor)/i;
+const agentSimple = (msg) => msg.length <= 160 && AGENT_EASY.test(msg) && !AGENT_HARD.test(msg);
+// La conversación crece en cada vuelta (respuestas y resultados de herramientas): se marca el final para que la vuelta
+// siguiente lea todo lo anterior de cache en vez de pagarlo entero otra vez. Una sola marca, que se va corriendo.
+function markCache(messages) {
+  messages.forEach((m) => { if (Array.isArray(m.content)) m.content.forEach((b) => { if (b && b.cache_control) delete b.cache_control; }); });
+  const last = messages[messages.length - 1]; if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+  last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
 }
 const AGENT_SYS = SYS_BASE + ` Tenés herramientas para consultar la red del usuario y para proponer cambios en ella.
 - Arriba tenés un resumen de toda la red (un renglón por persona, con su id). Para más detalle usá las herramientas en vez de suponer: ver_contacto antes de hablar de alguien en profundidad, agenda_de_hoy para saber qué hay pendiente.
@@ -1406,8 +1564,10 @@ app.post('/api/ai/agent', async (req, res, next) => {
     const messages = [...history, { role: 'user', content: msg }];
     const pending = new Map(); const env = await toolEnv({ dry: true, pending, refs: refsFrom(req.body.refs) });
     let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; let answer = ''; const said = [];
+    const fast = (await adminSetting('agentFast')) !== false && agentSimple(msg);
     for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
-      const j = await claudeTurn({ system, messages, tools: tools.forClaude() }, { route: 'ai/agent', bg: turn > 0 });
+      markCache(messages);
+      const j = await claudeTurn({ system, messages, tools: tools.forClaude() }, { route: 'ai/agent', follow: turn > 0, fast });
       const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
       if (text) said.push(text);
       const calls = (j.content || []).filter((c) => c.type === 'tool_use');
@@ -1429,6 +1589,7 @@ app.post('/api/ai/agent', async (req, res, next) => {
       messages.push({ role: 'user', content: results }); // todos los resultados juntos, en un solo mensaje
     }
     if (!answer) answer = actions.length ? said.join('\n\n') || 'Te dejo esto listo para confirmar.' : said.join('\n\n') || 'No llegué a una respuesta. Probá con un pedido más concreto.';
+    bumpAgent({ asks: 1, proposed: actions.length }).catch(() => {});
     res.json({ answer, actions, seq });
   } catch (e) { next(e); }
 });
@@ -1445,6 +1606,7 @@ app.post('/api/ai/agent/apply', async (req, res, next) => {
       if (a.tool === 'crear_contacto' && r.id && /^a\d+$/.test(ref)) env.refs.set(ref, r.id);
       results.push({ ref, ok: true, text: r.text, id: r.id || null, kind: r.kind || null });
     }
+    bumpAgent({ done: results.filter((x) => x.ok).length }).catch(() => {});
     res.json({ results, refs: Object.fromEntries(env.refs) });
   } catch (e) { next(e); }
 });
@@ -1488,7 +1650,7 @@ Conoce a: ${knows.join(', ') || 'nadie cargado'}
 Historial: ${hist.map((i) => `${i.date}: ${i.summary || ''}${i.pending ? ' (pendiente: ' + i.pending + ')' : ''}`).join(' | ') || 'sin encuentros'}
 Favores: ${favs.map((f) => (f.dir === 'di' ? 'le diste: ' : 'te dio: ') + f.desc).join(' | ') || 'ninguno registrado'}
 
-Secciones cortas con viñetas: "Contexto" (2 líneas), "Pendientes", "Para preguntarle", "A quién le podés presentar" (nombres de la red y por qué), "Qué le podés pedir". Máx. 170 palabras.`, 900);
+Secciones cortas con viñetas: "Contexto" (2 líneas), "Pendientes", "Para preguntarle", "A quién le podés presentar" (nombres de la red y por qué), "Qué le podés pedir". Máx. 170 palabras.`, 900, { effort: 'low', memo: req.body.fresh ? 0 : 7 });
     res.json({ text });
   } catch (e) { next(e); }
 });
@@ -1646,7 +1808,7 @@ ${c.birthday ? 'Cumpleaños: ' + c.birthday : ''}
 ${req.body.reason ? 'El usuario se anotó escribirle por esto (usalo como motivo principal): ' + String(req.body.reason).slice(0, 300) : ''}
 Hoy es ${localDate()}.
 
-Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700, { effort: 'low' });
+Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo rioplatense, natural, máx. 50 palabras"}`, 700, { effort: 'low', memo: req.body.fresh ? 0 : 3 });
     res.json(out);
   } catch (e) { next(e); }
 });
@@ -1837,12 +1999,18 @@ async function tick() {
     await briefPush().catch((e) => console.error('brief push', e.message));
     await timedReminders().catch((e) => console.error('recordatorios', e.message));
     const now = lib.localClock();
-    if ((await getSetting('trashPurged')) !== now.date) { await setSetting('trashPurged', now.date); await purgeTrash(); }
+    if ((await getSetting('trashPurged')) !== now.date) { await setSetting('trashPurged', now.date); await purgeTrash(); await pool.query(`DELETE FROM items WHERE kind='aicache' AND created_at < now() - interval '14 days'`); }
+    await collectBatches().catch((e) => console.error('lotes', e.message));
     // resumen: lunes 9-10 hs (hora local), una vez por semana
     // a un invitado que hace más de dos semanas que no entra no se le arma (ni se paga) el resumen
     const me = uidNow() ? await userById(uidNow()) : null;
     const idle = !!me && (!me.lastSeen || Date.now() - Date.parse(me.lastSeen) > 14 * 864e5);
     if (isAdmin() && (await getSetting('usagePurged')) !== now.date) { await setSetting('usagePurged', now.date); await pool.query(`DELETE FROM items WHERE kind='usage' AND created_at < now() - interval '400 days'`); }
+    // el matchmaker de la semana se pide el domingo por lotes (mitad de precio): el lunes el resumen lo encuentra hecho
+    if (ANTHROPIC_API_KEY && !idle && now.weekday === 'Sun' && now.hour >= 12 && (await getSetting('matchPrepared')) !== now.date) {
+      await setSetting('matchPrepared', now.date); const m = await getSetting('aiMatch');
+      if ((!m || daysSince(String(m.at).slice(0, 10)) >= 5) && !(await getSetting('matchBatch'))) await runMatch({ auto: true, batch: true }).catch((e) => console.error('matchmaker', e.message));
+    }
     if (!idle && now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
       const dg = await buildDigest(true);
