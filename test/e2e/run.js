@@ -584,6 +584,18 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('POST', '/api/contact', { name: 'Vera Vet', closeness: 4, canHelp: 'veterinaria de caballos de carrera' });
       await post('/api/pro/quest', { need: 'veterinario para caballos de carrera' }); mine = await proOf();
       ok(mine.quests[0].offers.length === 0 && mine.quests[1].offers.length === 0 && mine.quests[2].offers.length === 1, 'insistir con el mismo pedido en otras palabras no cambia la respuesta');
+      // vigencia: la única cercana que encaja hace más de un año que no habla con su dueña → "conocido", y a la dueña se le avisa
+      { const olga = (await msend('POST', '/api/contact', { name: 'Olga Restauradora', closeness: 5, metAt: '2020-03-01', canHelp: 'restauración de muebles antiguos' })).body;
+        await msend('POST', '/api/interaction', { date: '2024-02-01', contactIds: [olga.id], summary: 'taller' });
+        await msend('PUT', '/api/pro/settings', { mode: 'ask' });
+        await post('/api/pro/quest', { need: 'alguien de restauración de muebles antiguos' });
+        const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /muebles/.test(x.need)); const oc = pre && pre.candidates.find((c) => c.name === 'Olga Restauradora');
+        ok(!!oc && /hace más de un año que no hablan/.test(oc.note) && !/\d/.test(oc.note), 'a la dueña de la red se le avisa que el vínculo está frío, sin fechas');
+        await msend('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); await msend('PUT', '/api/pro/settings', { mode: 'auto' }); mine = await proOf();
+        const qo = mine.quests.find((q) => /muebles/.test(q.need)); const oo = qo && qo.offers[0]; const raw = JSON.stringify(qo || {});
+        ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
+        // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
+        { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
