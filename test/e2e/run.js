@@ -669,6 +669,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(r.ok && d.contacts.find((c) => c.id === otra.id).memberId === lm.member && d.contacts.find((c) => c.id === otra.id).closeness === 4 && !d.contacts.find((c) => c.id === lau.id).memberId && (await api('GET', '/api/admin')).users[0].contactId === otra.id, 'se puede atar a alguien que usa Red a otra ficha, sin unir');
       r = await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: lau.id }); d = await data();
       ok(r.ok && r.merged === 1 && !d.contacts.find((c) => c.id === otra.id) && d.contacts.find((c) => c.id === lau.id).memberId === lm.member && d.contacts.find((c) => c.id === lau.id).company === 'Estudio Norte' && d.interactions.some((i) => /almuerzo de trabajo/.test(i.summary) && i.contactIds.includes(lau.id)) && d.members[0].contactId === lau.id, 'y uniendo, la ficha que tenía pasa a la elegida con sus encuentros');
+      // y al revés: del lado de la invitada, quien la invitó se ata a la ficha que ya tenía de esa persona
+      let md2 = (await mget('/api/all')).body; const hc = md2.contacts.find((c) => c.host);
+      const ya = (await msend('POST', '/api/contact', { name: hc.name, closeness: 3, company: 'Su empresa' })).body;
+      await msend('POST', '/api/interaction', { date: '2026-09-01', contactIds: [hc.id], summary: 'charla con quien me invitó' });
+      await mp.goto(U + '#/resumen'); await mp.reload(); await mp.waitForTimeout(1500);
+      ok(await mp.locator('[data-act=xhost]').count() === 1 && await mp.locator('text=Parece que ya tenías otra ficha suya').count() === 1, 'la invitada ve quién es en su red quien la invitó, y si parece tener otra ficha suya');
+      await mp.click('[data-act=xhost]'); await mp.waitForTimeout(300);
+      ok(await mp.locator(`.cpick[data-cp="xh-c"] .cp-chip:has-text("${hc.name}")`).count() === 1 && await mp.locator('#xh-merge').count() === 1, 'y puede elegir esa ficha');
+      await mp.click('[data-act=close]'); await mp.waitForTimeout(200);
+      ok((await api('PUT', '/api/account/host', { contactId: 1 })).error === 'Esto es para quien fue invitado', 'quien administra no tiene "quien te invitó"');
+      const hr = await msend('PUT', '/api/account/host', { contactId: ya.id }); md2 = (await mget('/api/all')).body; const nh = md2.contacts.find((c) => c.host);
+      ok(hr.status === 200 && hr.body.merged === 1 && nh && nh.id === ya.id && md2.contacts.filter((c) => c.host).length === 1 && !md2.contacts.find((c) => c.id === hc.id) && nh.closeness === 4 && md2.interactions.some((i) => /quien me invitó/.test(i.summary) && i.contactIds.includes(ya.id)), 'uniendo, queda una sola ficha de quien la invitó, con sus encuentros');
+      ok(!(await data()).members[0].people.some((x) => x.co === 'Su empresa'), 'y esa ficha sigue sin contar como su red');
       // una invitación sin usar: se ata a una ficha que ya tenías y, al aceptarla, no se crea otra
       const inv = await api('POST', '/api/admin/invites', { name: 'Nora Nueva' }); const nora = await api('POST', '/api/contact', { name: 'Nora N.', closeness: 3, city: 'Córdoba' });
       ok((await api('PUT', `/api/admin/invites/${inv.id}`, { contactId: lau.id })).error === 'Esa ficha ya es de otra persona que usa Red' && (await api('PUT', `/api/admin/users/${lm.member}/contact`, { contactId: 999999 })).error === 'Ese contacto no existe', 'no se ata a una ficha de otra persona que usa Red ni a una que no existe');

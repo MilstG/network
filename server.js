@@ -805,6 +805,24 @@ app.post('/api/account/vig', async (req, res, next) => {
     netCache.delete(u.id); res.json({ ok: true, vig: on });
   } catch (e) { next(e); }
 });
+// Del lado del invitado, lo mismo que hace quien administra con su ficha: quien lo invitó (la ficha "host", que se crea
+// sola al aceptar) se ata a un contacto que ya tenía. Por defecto se unen las dos; sin unir, la de antes queda como un
+// contacto más. La ficha host no cuenta como "su red" (quien lo invitó no se ve a sí mismo en su red extendida).
+app.put('/api/account/host', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'Esto es para quien fue invitado' });
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [+req.body.contactId || 0]);
+    if (!rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
+    if (rows[0].data.peerNode) return res.status(409).json({ error: 'Esa ficha ya es de otra persona que usa Red' });
+    const cid = rows[0].id;
+    const { rows: cur } = await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND (data->>'host')::boolean IS TRUE AND id <> $1`, [cid]);
+    if (req.body.merge === false) { if (cur.length) await pool.query(`UPDATE items SET data = data - 'host', updated_at = now() WHERE id = ANY($1)`, [cur.map((r) => r.id)]); }
+    else for (const r of cur) await mergeContacts(cid, r.id);
+    await pool.query(`UPDATE items SET data = data || jsonb_build_object('host', true, 'closeness', GREATEST(COALESCE((data->>'closeness')::int, 2), 4)), updated_at = now() WHERE id=$1`, [cid]);
+    netCache.delete(uidNow());
+    res.json({ ok: true, contactId: cid, merged: req.body.merge === false ? 0 : cur.length });
+  } catch (e) { next(e); }
+});
 app.post('/api/account/password', async (req, res, next) => {
   try {
     if (isAdmin()) return res.status(400).json({ error: 'La contraseña de quien administra se cambia en la variable APP_PASSWORD' });
