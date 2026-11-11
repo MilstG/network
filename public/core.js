@@ -227,9 +227,10 @@
   }
   // Camino más cálido desde vos (id 0). Vos→c cuesta 6-cercanía; vínculo entre contactos cuesta 2.
   // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
-  function warmPath(contacts, adj, targetId, linkCost = null) {
+  // meCost(c): costo extra de arrancar por c (por ejemplo, si hace mucho que no hablan: ver vigencia).
+  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null) {
     const dist = new Map([[0, 0]]), prev = new Map(), done = new Set();
-    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2)]) : [...(adj.get(v) || [])].map((w) => [w, linkCost ? linkCost(v, w) : 2]));
+    const neighbors = (v) => (v === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0)]) : [...(adj.get(v) || [])].map((w) => [w, linkCost ? linkCost(v, w) : 2]));
     for (;;) {
       let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
       if (u === null || u === +targetId) break; done.add(u);
@@ -336,6 +337,48 @@
       .sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || String(a.seeksAt || '').localeCompare(String(b.seeksAt || '')));
   }
 
+
+  // ---------- vigencia: qué tan al día está lo que sabés de alguien ----------
+  // Dos cosas por separado:
+  //  link (el vínculo): cuánto hace que hablaron. Vigente hasta 3 meses, o hasta 6 si su ritmo es más largo;
+  //    tibia hasta un año; vieja después. Sin encuentros registrados, cuenta haberse conocido hace poco.
+  //  datos: lo que busca envejece rápido (se confirma en el repaso o al cambiarlo) y el perfil (rubro, empresa,
+  //    ciudad) lento; un repaso o un encuentro lo refrescan.
+  // Niveles: 'vigente' · 'tibia' · 'vieja' · 'sin_registro'. Para mostrarle algo a otra persona se usan solo los
+  // niveles, nunca los días: no le cuentan a nadie cuándo ve alguien a su gente.
+  // opt: { today, last (fecha del último encuentro), cadence (días de su ritmo) }
+  const VIG_LEVELS = ['vigente', 'tibia', 'vieja', 'sin_registro'];
+  const VIG_COST = { vigente: 0, tibia: 0.8, vieja: 2, sin_registro: 0.6 };
+  const VIG_LINK_LABEL = { vigente: 'hablaron hace poco', tibia: 'hace meses que no hablan', vieja: 'hace más de un año que no hablan', sin_registro: 'sin encuentros registrados' };
+  function vigencia(c, opt = {}) {
+    const day = (d) => { const s = String(d || '').slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(Date.parse(s)) ? s : null; };
+    const today = day(opt.today) || new Date().toISOString().slice(0, 10);
+    const since = (d) => (d ? Math.max(0, Math.round((Date.parse(today) - Date.parse(d)) / 864e5)) : null);
+    const newest = (...ds) => ds.map(day).filter(Boolean).sort().pop() || null;
+    const band = (n, fresh, warm) => (n == null ? 'sin_registro' : n <= fresh ? 'vigente' : n <= warm ? 'tibia' : 'vieja');
+    const cad = cadenceDays(opt.cadence) || cadenceOf(c);
+    const last = day(opt.last); const met = day(c.metAt) || day(c.createdAt);
+    let linkDays = since(last); let link;
+    if (linkDays != null) link = linkDays <= 90 || (linkDays <= cad && linkDays <= 180) ? 'vigente' : linkDays <= 365 ? 'tibia' : 'vieja';
+    else if (met && since(met) <= 90) { link = 'vigente'; linkDays = since(met); } // se conocieron hace poco
+    else link = 'sin_registro';
+    const hasSeeks = !!String(c.seeks || '').trim();
+    const seeksDays = hasSeeks ? since(newest(c.seeksAt, c.reviewedAt) || met) : null;
+    const seeks = hasSeeks ? band(seeksDays, 90, 180) : null;
+    const profileDays = since(newest(c.reviewedAt, c.seeksAt, last, met));
+    const profile = band(profileDays, 365, 730);
+    const worst = (...ls) => ls.filter(Boolean).sort((a, b) => VIG_LEVELS.indexOf(b) - VIG_LEVELS.indexOf(a))[0];
+    return { link, linkDays, seeks, seeksDays, profile, profileDays, data: worst(seeks, profile) };
+  }
+  // Costo extra de pedir algo a través de alguien según qué tan vigente está el vínculo (para warmPath).
+  const vigenciaCost = (v) => VIG_COST[typeof v === 'string' ? v : v && v.link] ?? VIG_COST.sin_registro;
+  // Avisos cortos sobre los datos que pueden estar viejos (nada si están al día).
+  function vigenciaNotes(v) {
+    const out = [];
+    if (v && (v.seeks === 'tibia' || v.seeks === 'vieja')) out.push(v.seeks === 'vieja' ? 'lo que busca puede ya no estar vigente' : 'lo que busca no se confirma hace meses');
+    if (v && v.profile === 'vieja') out.push('su perfil puede estar desactualizado');
+    return out;
+  }
 
   // ---------- ritmo: cada cuánto querés hablar con cada persona ----------
   // Sale de la cercanía (ajustable en Resumen) salvo que la persona tenga el suyo. quiet = no avisar por ella.
@@ -777,5 +820,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

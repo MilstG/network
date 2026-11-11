@@ -190,6 +190,10 @@ function lastContact(id) {
   return _last.get(+id) || null;
 }
 function temperature(c) { if (c.quiet) return null; const d = lastContact(c.id); return d ? daysSince(d) / cadence(c) : null; }
+// qué tan al día está lo que sabés de alguien (vínculo y datos): ver K.vigencia
+const vig = (c) => K.vigencia(c, { today: today(), last: lastContact(c.id), cadence: cadence(c) });
+// "Con Ana: hablaron hace poco" y los avisos de datos viejos de la persona a la que querés llegar
+const vigLine = (via, target) => [via && C(via) ? `Con ${firstName(cname(via))}: ${K.VIG_LINK_LABEL[vig(C(via)).link]}` : '', ...(target && C(target) ? K.vigenciaNotes(vig(C(target))).map((n) => `${firstName(cname(target))}: ${n}`) : [])].filter(Boolean).join(' · ');
 function tempLabel(t) { if (t == null) return ['Sin registro', 'var(--mut)']; if (t < 0.8) return ['Bien', 'var(--green)']; if (t < 1.5) return ['Mirar', 'var(--amber)']; return ['Fría', 'var(--red)']; }
 
 let _adj = null;
@@ -276,7 +280,8 @@ const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
 // vínculos por pareja (para su fuerza y fecha); el camino más cálido pasa por los vínculos fuertes
 let _rm = null;
 const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(r.a, r.b), r])));
-const warmPath = (targetId) => { const d0 = today(); return K.warmPath(S.data.contacts, adjacency(), targetId, (a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0)); };
+// arrancar por alguien con quien hace mucho que no hablás cuesta más (K.vigenciaCost)
+const warmPath = (targetId) => { const d0 = today(); return K.warmPath(S.data.contacts, adjacency(), targetId, (a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0), (c) => K.vigenciaCost(vig(c))); };
 
 function favorBalance(id) {
   const f = S.data.favors.filter((x) => x.contactId === +id);
@@ -1255,7 +1260,8 @@ function showGraphCard() {
   const c = G.sel ? C(G.sel) : null; const cm = !c && G.comm ? G.comms.get(G.comm) : null;
   if (c) {
     const n = (adjacency().get(c.id) || new Set()).size; const p = warmPath(c.id); const chain = p ? p.path.slice(1) : [];
-    const route = !p ? '<span style="color:var(--amber)">Nadie de tu red te acerca: cargá a quién conoce.</span>' : chain.length === 1 ? 'Lo conocés directo.' : `Tu camino: <b style="color:var(--tx)">Vos → ${chain.map((x) => esc(firstName(cname(x)))).join(' → ')}</b>`;
+    const vl = p ? vigLine(p.path[1], chain.length > 1 ? c.id : null) : '';
+    const route = (!p ? '<span style="color:var(--amber)">Nadie de tu red te acerca: cargá a quién conoce.</span>' : chain.length === 1 ? 'Lo conocés directo.' : `Tu camino: <b style="color:var(--tx)">Vos → ${chain.map((x) => esc(firstName(cname(x)))).join(' → ')}</b>`) + (vl ? `<br><span class="tiny muted">${esc(vl)}</span>` : '');
     const act = p && chain.length > 1 ? `<button class="btn sm primary" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir intro a ${esc(firstName(cname(p.path[1])))}</button>` : `<button class="btn sm primary" data-act="reconnect" data-id="${c.id}">Escribirle</button>`;
     el.innerHTML = `<div class="card col" style="margin-top:8px;gap:8px"><div class="row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name).join(' · ') || 'Sin rubro')} · conoce a ${n} de tu red${extsOf(c.id).length ? ` y a ${extsOf(c.id).length} de afuera` : ''}</div></div><button class="btn sm" data-go="mundo/${c.id}">Su mundo</button></div><div class="row small" style="color:var(--tx2);justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="grow">${route}</span>${act}</div></div>`;
   } else if (cm) {
@@ -1578,7 +1584,8 @@ function vLlegar() {
       if (!p) { b += `<div class="card small">${esc(c.name)}: no hay camino cargado.</div>`; return; }
       const chain = p.path.map((x) => (x === 0 ? '<span class="person">Vos</span>' : `<span class="person clickable" data-go="contacto/${x}">${av(C(x), 'sm')}${esc(firstName(C(x).name))}</span>`)).join('<span class="muted">→</span>');
       const steps = p.path.length === 2 ? ((c.closeness || 2) >= 3 ? 'Lo tenés cerca: escribile directo.' : 'Lo conocés poco: retomá el contacto con algo concreto.') : `Pedile a ${esc(cname(p.path[1]))} que te presente a ${esc(cname(p.path[2]))}${p.path.length > 3 ? ', y así sigue la cadena' : ''}.`;
-      b += `<div class="card col"><div class="b">${esc(c.name)}</div><div class="row" style="flex-wrap:wrap;gap:6px">${chain}</div><div class="small" style="color:var(--tx2)">${steps}</div>${p.path.length > 2 ? `<button class="btn sm" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir esta intro</button>` : ''}</div>`;
+      const vl = vigLine(p.path[1], c.id);
+      b += `<div class="card col"><div class="b">${esc(c.name)}</div><div class="row" style="flex-wrap:wrap;gap:6px">${chain}</div><div class="small" style="color:var(--tx2)">${steps}</div>${vl ? `<div class="tiny muted">${esc(vl)}</div>` : ''}${p.path.length > 2 ? `<button class="btn sm" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">Pedir esta intro</button>` : ''}</div>`;
     });
   }
   return shell(b, 'form');
@@ -3497,6 +3504,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { S, K, C, cname, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB };
+window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB };
 boot();
 })();

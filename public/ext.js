@@ -1,11 +1,16 @@
 /* Red — invitados, red extendida y administración. Usa lo que define app.js (S, K, api, esc, openSheet…). */
-const { S, K, C, cname, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB } = window.RedApp;
+const { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB } = window.RedApp;
 const MEMBER_COLORS = ['var(--amber)', 'var(--teal)', 'var(--violet)', 'var(--pink)', 'var(--green)', 'var(--frost)', 'var(--red)', 'var(--t-ok)'];
 const members = () => S.data.members || [];
 const isOwner = () => !S.me || S.me.admin !== false; // quien administra esta Red (el resto son invitados)
 const memberColor = (m) => MEMBER_COLORS[Math.max(0, members().indexOf(m)) % MEMBER_COLORS.length];
 const memberById = (uid) => members().find((m) => m.member === +uid);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// Qué tan vigente está tu vínculo con el invitado (solo lo sabe quien administra, que lo tiene como contacto).
+// Es un dato tuyo: no viaja a nadie ni dice nada del vínculo del invitado con su gente.
+const memberLink = (m) => (m && m.contactId && C(m.contactId) ? vig(C(m.contactId)).link : null);
+const LINK_BONUS = { vigente: 0.5, tibia: 0, vieja: -0.5, sin_registro: 0 };
+const bestVia = (e) => e.via.slice().sort((a, b) => b.cl - a.cl || (LINK_BONUS[memberLink(b.m)] || 0) - (LINK_BONUS[memberLink(a.m)] || 0))[0];
 const SHARED_FIELDS = 'nombre, empresa, rubro, qué ofrece, ciudad y cuán bien la conoce';
 
 // ---------- índice de las redes extendidas ----------
@@ -13,7 +18,7 @@ const SHARED_FIELDS = 'nombre, empresa, rubro, qué ofrece, ciudad y cuán bien 
 // y por qué te puede interesar: calza con un pedido abierto, con una idea, con lo que busca alguien cercano, cubre un
 // rubro que no tenés o la conocen varios.
 function extIndex() {
-  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length].join('|');
+  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length, S.data.interactions.length].join('|');
   if (S.extIdx?.key === key && S.extIdx.src === S.data.members) return S.extIdx; // si llegó otra copia de las redes, se rearma
   const byG = new Map(); const list = []; S.extP = null; // el índice cambió: lo elegido en el mapa ya no vale
   members().forEach((m) => (m.people || []).forEach((p, i) => {
@@ -36,7 +41,7 @@ function extIndex() {
     const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.has(norm(x)));
     if (gap) { e.why.push({ kind: 'hueco', text: `${gap}: no tenés a nadie de ese rubro` }); e.score += 2; }
     if (e.via.length > 1) { e.why.push({ kind: 'varios', text: `La conocen ${e.via.map((v) => firstName(v.m.from)).join(' y ')}` }); e.score += 3; }
-    e.score += e.cl / 5;
+    e.score += e.cl / 5 + Math.max(...e.via.map((v) => LINK_BONUS[memberLink(v.m)] || 0));
   });
   list.forEach((e) => e.why.sort((a, b) => (a.kind === 'pedido' ? 0 : 1) - (b.kind === 'pedido' ? 0 : 1)));
   S.extIdx = { key, list, fresh, src: S.data.members };
@@ -53,11 +58,12 @@ function extResults(q, chip, uid) {
   return L.slice().sort((a, b) => b.score - a.score || a.n.localeCompare(b.n));
 }
 function extRow(e) {
-  const best = e.via.slice().sort((a, b) => b.cl - a.cl)[0];
+  const best = bestVia(e); const bl = memberLink(best.m);
   const k = extIndex().list.indexOf(e);
   return `<div class="card row" style="align-items:flex-start"><div class="grow small" style="min-width:0"><b>${esc(e.n)}</b>
     <div class="tiny muted">${esc([e.ro || e.r, e.co, e.ci].filter(Boolean).join(' · ') || 'Sin datos de a qué se dedica')}</div>
     <div class="tiny" style="color:var(--tx2)">${e.via.map((v) => `<span aria-hidden="true" style="color:${memberColor(v.m)}">●</span> Vía ${esc(firstName(v.m.from))} · ${esc(CLOSE[(v.cl || 2) - 1].toLowerCase())}`).join(' &nbsp; ')}</div>
+    ${bl === 'tibia' || bl === 'vieja' ? `<div class="tiny muted">Con ${esc(firstName(best.m.from))}: ${esc(K.VIG_LINK_LABEL[bl])}</div>` : ''}
     ${e.why.slice(0, 2).map((w) => `<div class="tiny" style="color:var(--teal)">${esc(w.text)}</div>`).join('')}
     ${e.o ? `<div class="tiny muted">Ofrece: ${esc(e.o)}</div>` : ''}</div>
     ${e.mine ? `<button class="btn sm" data-go="contacto/${e.mine}">Ver ficha</button>` : `<button class="btn sm" data-act="peerask" data-peer="${best.m.id}" data-n="${esc(e.n)}" data-k="${k}">Pedir intro</button>`}</div>`;

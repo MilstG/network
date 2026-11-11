@@ -395,6 +395,45 @@ test('linkCost: vínculo fuerte cuesta menos, débil y viejo cuesta más', () =>
   assert.deepEqual(K.warmPath(contacts, adj, 3, w).path, [0, 2, 3]);
 });
 
+test('vigencia del vínculo: por días desde el último encuentro, con el ritmo de la persona', () => {
+  const T = '2026-11-11';
+  assert.equal(K.vigencia({ closeness: 4 }, { today: T, last: '2026-09-01' }).link, 'vigente'); // 71 días
+  assert.equal(K.vigencia({ closeness: 4 }, { today: T, last: '2026-06-01' }).link, 'tibia'); // 163 días, ritmo de 30
+  assert.equal(K.vigencia({ closeness: 1 }, { today: T, last: '2026-06-01' }).link, 'vigente'); // ritmo anual: 163 días está bien
+  assert.equal(K.vigencia({ closeness: 1 }, { today: T, last: '2026-03-01' }).link, 'tibia'); // más de 6 meses, aunque su ritmo sea anual
+  assert.equal(K.vigencia({ closeness: 5 }, { today: T, last: '2025-01-01' }).link, 'vieja');
+  assert.equal(K.vigencia({ closeness: 4, cadence: 365 }, { today: T, last: '2026-06-01', cadence: 365 }).link, 'vigente');
+  // sin encuentros: conocerse hace poco cuenta; si no, no se sabe
+  assert.equal(K.vigencia({ metAt: '2026-10-20' }, { today: T }).link, 'vigente');
+  assert.equal(K.vigencia({ createdAt: '2026-10-20T10:00:00Z' }, { today: T }).link, 'vigente');
+  assert.equal(K.vigencia({ createdAt: '2023-01-01' }, { today: T }).link, 'sin_registro');
+  assert.equal(K.vigencia({}, { today: T, last: 'cualquier cosa' }).link, 'sin_registro');
+});
+
+test('vigencia de los datos: lo que busca envejece rápido, el perfil lento', () => {
+  const T = '2026-11-11';
+  const v = K.vigencia({ seeks: 'socio', seeksAt: '2026-03-01', createdAt: '2024-01-01' }, { today: T, last: '2026-10-01' });
+  assert.equal(v.seeks, 'vieja'); assert.equal(v.profile, 'vigente'); assert.equal(v.data, 'vieja'); // el encuentro refresca el perfil, no lo que busca
+  assert.equal(K.vigencia({ seeks: 'socio', seeksAt: '2026-03-01', reviewedAt: '2026-10-15' }, { today: T }).seeks, 'vigente'); // el repaso lo confirma
+  assert.equal(K.vigencia({ seeks: 'socio', seeksAt: '2026-06-01' }, { today: T }).seeks, 'tibia');
+  assert.equal(K.vigencia({ seeks: '  ' }, { today: T }).seeks, null);
+  assert.equal(K.vigencia({ createdAt: '2025-06-01' }, { today: T }).profile, 'tibia');
+  assert.equal(K.vigencia({ createdAt: '2022-01-01' }, { today: T }).profile, 'vieja');
+  assert.deepEqual(K.vigenciaNotes(K.vigencia({ seeks: 'x', createdAt: '2022-01-01' }, { today: T })), ['lo que busca puede ya no estar vigente', 'su perfil puede estar desactualizado']);
+  assert.deepEqual(K.vigenciaNotes(K.vigencia({ seeks: 'x', seeksAt: '2026-11-01' }, { today: T })), []);
+});
+
+test('warmPath con vigencia: entre dos igual de cercanos, prefiere al que viste hace poco', () => {
+  const contacts = [{ id: 1, closeness: 4 }, { id: 2, closeness: 4 }, { id: 3, closeness: 1 }];
+  const adj = new Map([[1, new Set([3])], [2, new Set([3])], [3, new Set([1, 2])]]);
+  const last = { 1: '2024-01-01', 2: '2026-10-01' };
+  const me = (c) => K.vigenciaCost(K.vigencia(c, { today: '2026-11-11', last: last[c.id] }));
+  assert.deepEqual(K.warmPath(contacts, adj, 3, null, me).path, [0, 2, 3]);
+  last[1] = '2026-11-01'; last[2] = '2024-01-01';
+  assert.deepEqual(K.warmPath(contacts, adj, 3, null, me).path, [0, 1, 3]);
+  assert.equal(K.vigenciaCost('vigente'), 0); assert.ok(K.vigenciaCost('vieja') > K.vigenciaCost('tibia')); assert.equal(K.vigenciaCost(undefined), K.vigenciaCost('sin_registro'));
+});
+
 test('staleSeeks: cercanos con una búsqueda sin revisar hace 90 días', () => {
   const cs = [{ id: 1, closeness: 4, seeks: 'local', seeksAt: '2025-01-01' }, { id: 2, closeness: 4, seeks: 'socio', seeksAt: '2025-12-20' }, { id: 3, closeness: 2, seeks: 'x', seeksAt: '2024-01-01' }, { id: 4, closeness: 5, seeks: '' }];
   assert.deepEqual(K.staleSeeks(cs, '2026-01-10').map((c) => c.id), [1]);
