@@ -19,6 +19,8 @@ jobs:
         run: npm test
   e2e:
     runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_VERSION: 1.63.0
     services:
       postgres:
         image: postgres:16
@@ -35,8 +37,21 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Playwright (Chromium)
-        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Playwright
+        run: npm install --no-save playwright@${{ env.PLAYWRIGHT_VERSION }}
+      # El navegador se guarda entre corridas: cambia solo cuando cambia la versión de Playwright
+      - name: Chromium guardado
+        id: chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Chromium (descarga)
+        if: steps.chromium.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - name: Chromium (solo dependencias del sistema)
+        if: steps.chromium.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       - name: Prueba en el navegador
         run: npm run e2e
         env:
