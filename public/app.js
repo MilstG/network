@@ -386,7 +386,7 @@ function sheetExt(o = {}) {
   <form id="fext" data-id="${o.id || ''}">
   <label for="x-via-q">Quién lo conoce</label>${cpick('x-via', { value: v, create: true, label: 'Quién lo conoce' })}
   <label for="x-role">A qué se dedica</label><input id="x-role" required value="${esc(o.role || '')}" placeholder="Ej: escribana, tiene una bodega">
-  <div class="grid2"><div><label for="x-rel">Qué es de esa persona</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="cuñado, ex socio…"></div><div><label for="x-name">Nombre (opcional)</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
+  <div class="grid2"><div><label for="x-rel">Qué es de esa persona</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="Ej: cuñado, ex socio…"></div><div><label for="x-name">Nombre (opcional)</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
   <label for="x-co">Empresa (opcional)</label><input id="x-co" value="${esc(o.company || '')}">
   <div class="grid2"><div><label for="x-rub">Rubro (opcional)</label><input id="x-rub" value="${esc(o.rubro || '')}"></div><div><label for="x-city">Dónde está (opcional)</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div>
@@ -1552,7 +1552,7 @@ function vMesa() {
   const t = S.table; const rs = rubroStats(); const o = S.tableOpts || { size: 8, minClose: 2, rubros: [], tags: [], anchors: [], occasion: '' };
   let b = header('Mesa óptima') + `<p class="sub">Armá una cena o un evento que genere la mayor cantidad de conexiones útiles: mezcla grupos que no se tocan y gente que se necesita.</p>
   <div class="card"><div class="grid2"><div><label for="m-size">Personas (sin vos)</label><input id="m-size" type="number" min="3" max="20" value="${o.size}"></div><div><label for="m-close">Cercanía mínima</label><select id="m-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${o.minClose === i + 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
-  <label for="m-occ">Ocasión</label><input id="m-occ" placeholder="Cena omakase, asado, after office…" value="${esc(o.occasion)}">
+  <label for="m-occ">Ocasión</label><input id="m-occ" placeholder="Ej: cena omakase, asado, after office…" value="${esc(o.occasion)}">
   ${placeStats('city').length ? `<label>Ciudad (vacío = todas)</label><div class="chips" style="flex-wrap:wrap">${placeStats('city').slice(0, 10).map(([n]) => `<button type="button" class="chip ${(o.cities || []).includes(n) ? 'on' : ''}" data-act="mcity" data-v="${esc(n)}">${esc(n)}</button>`).join('')}</div>` : ''}
   <label>Rubros (vacío = todos)</label><div class="chips" style="flex-wrap:wrap">${rs.map(([n]) => `<button type="button" class="chip ${o.rubros.includes(n) ? 'on' : ''}" data-act="mrub" data-v="${esc(n)}">${esc(n)}</button>`).join('')}</div>
   ${allTags().length ? `<label>Listas (vacío = todas)</label><div class="chips" style="flex-wrap:wrap">${allTags().map((n) => `<button type="button" class="chip ${(o.tags || []).includes(n) ? 'on' : ''}" data-act="mtag" data-v="${esc(n)}">#${esc(n)}</button>`).join('')}</div>` : ''}
@@ -1815,8 +1815,8 @@ const INLINE_FIELDS = ['canHelp', 'seeks', 'interests', 'notes'];
 // Ciudad y país, con lo que ya usaste en otros contactos como sugerencia
 function placeInputs(c, pre) {
   const countries = [...new Set([...placeStats('country').map((x) => x[0]), ...COUNTRIES])];
-  return `<div class="grid2"><div><label for="${pre}-city">Ciudad</label><input id="${pre}-city" list="${pre}-cities" autocomplete="off" value="${esc(c.city || '')}" placeholder="Buenos Aires"><datalist id="${pre}-cities">${placeStats('city').map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div>
-  <div><label for="${pre}-country">País</label><input id="${pre}-country" list="${pre}-countries" autocomplete="off" value="${esc(c.country || '')}" placeholder="Argentina"><datalist id="${pre}-countries">${countries.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div></div>`;
+  return `<div class="grid2"><div><label for="${pre}-city">Ciudad</label><input id="${pre}-city" list="${pre}-cities" autocomplete="off" value="${esc(c.city || '')}" placeholder="Ej: Buenos Aires"><datalist id="${pre}-cities">${placeStats('city').map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div>
+  <div><label for="${pre}-country">País</label><input id="${pre}-country" list="${pre}-countries" autocomplete="off" value="${esc(c.country || '')}" placeholder="Ej: Argentina"><datalist id="${pre}-countries">${countries.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div></div>`;
 }
 function rubroRow(r = {}) { return `<div class="rub-row"><input class="rb-n" list="rubros" placeholder="Rubro" value="${esc(r.name || '')}"><input class="rb-r" placeholder="Rol (ej: inversor)" value="${esc(r.role || '')}"><button type="button" class="icon-btn" style="width:36px;height:44px;border-radius:10px" data-act="rmrub" aria-label="Quitar rubro">${I.x}</button></div>`; }
 function vEdit(id) {
@@ -1825,21 +1825,21 @@ function vEdit(id) {
   const rubs = c.rubros && c.rubros.length ? c.rubros : [{}];
   return shell(header(id ? 'Editar contacto' : 'Nuevo contacto') + `${!id && S.ai ? `<button type="button" class="banner" style="margin:0 0 8px" data-act="vcontact" data-mic="1">${I.mic} Dictalo y Claude lo carga solo →</button>` : ''}
   <form id="fc" data-id="${id || ''}" novalidate>
-  <label for="f-name">Nombre</label><input id="f-name" autocomplete="off" aria-describedby="f-name-err" value="${esc(c.name || '')}"${id ? '' : ' placeholder="Paula Gómez"'}><div id="f-name-err" class="ferr hidden" role="alert">Poné al menos el nombre para guardar.</div>
+  <label for="f-name">Nombre</label><input id="f-name" autocomplete="off" aria-describedby="f-name-err" value="${esc(c.name || '')}"${id ? '' : ' placeholder="Ej: Paula Gómez"'}><div id="f-name-err" class="ferr hidden" role="alert">Poné al menos el nombre para guardar.</div>
   <label>Cuán bien lo conocés</label><div class="seg" id="f-close">${CLOSE.map((l, i) => `<button type="button" class="${(c.closeness || 2) === i + 1 ? 'on' : ''}" data-act="pickclose" data-v="${i + 1}">${l}</button>`).join('')}</div>
   <label>Rubros (el primero es el principal)</label><div id="rubs">${rubs.map(rubroRow).join('')}</div><button type="button" class="btn sm" data-act="addrub">+ Rubro</button>
   <datalist id="rubros">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist>
-  <label for="f-help">Ofrece / puede ayudar con (separá con comas)</label><input id="f-help" placeholder="capital, bancos, médicos del club" value="${esc(c.canHelp || '')}">
-  <label for="f-seeks">Ahora busca</label><input id="f-seeks" placeholder="local en Núñez, socio técnico…" value="${esc(c.seeks || '')}">
+  <label for="f-help">Ofrece / puede ayudar con (separá con comas)</label><input id="f-help" placeholder="Ej: capital, bancos, médicos del club" value="${esc(c.canHelp || '')}">
+  <label for="f-seeks">Ahora busca</label><input id="f-seeks" placeholder="Ej: local en Núñez, socio técnico…" value="${esc(c.seeks || '')}">
   ${id ? '' : '<div class="tiny muted" style="margin-top:8px;line-height:1.45">Con esto alcanza: lo que falte te lo voy preguntando en Hoy, de a una cosa por vez.</div>'}
   <details id="f-more" class="more"${id ? ' open' : ''}><summary><span class="b">Más detalles</span><span class="tiny muted">Teléfono, ciudad, cumpleaños, quién te lo presentó…</span></summary>
   <label>Medios de contacto <span class="tiny">(el email sirve para cruzar el calendario)</span></label><div id="methods">${(K.methodsOf(c).length ? K.methodsOf(c) : [{ type: 'phone', value: '' }]).map(methodRow).join('')}</div><button type="button" class="btn sm" data-act="addmethod">+ Medio de contacto</button>
   ${placeInputs(c, 'f')}
   <div class="grid2"><div><label for="f-co">Empresa donde está</label><input id="f-co" autocomplete="organization" value="${esc(c.company || '')}" placeholder="Ej: Mercado Libre"></div><div><label for="f-pco">Dónde estuvo antes</label><input id="f-pco" value="${esc(c.pastCompanies || '')}" placeholder="separá con comas"></div></div>
-  <label for="f-int">Le interesa</label><input id="f-int" placeholder="vinos naturales, pádel, deals gastro" value="${esc(c.interests || '')}">
+  <label for="f-int">Le interesa</label><input id="f-int" placeholder="Ej: vinos naturales, pádel, deals gastro" value="${esc(c.interests || '')}">
   <label for="f-by-q">Te lo presentó</label>${cpick('f-by', { value: c.introducedBy, exclude: id ? [id] : [], none: 'Nadie / no me acuerdo', suggest: introducerSuggest(id), create: true, label: 'Quién te lo presentó' })}
   <div class="grid2"><div><label for="f-met">Lo conociste</label><input id="f-met" type="date" value="${esc(c.metAt || '')}"></div><div><label for="f-cad">Hablar cada (días)</label><input id="f-cad" placeholder="según cercanía" type="number" inputmode="numeric" min="1" value="${esc(c.cadence || '')}"></div></div>
-  <div class="grid2"><div><label for="f-bday">Cumpleaños</label><input id="f-bday" placeholder="dd/mm o dd/mm/aaaa" inputmode="numeric" value="${esc(K.fmtBirthday(c.birthday))}"></div><div><label for="f-tags">Listas</label><input id="f-tags" placeholder="cena, inversores" value="${esc((c.tags || []).join(', '))}"></div></div>
+  <div class="grid2"><div><label for="f-bday">Cumpleaños</label><input id="f-bday" placeholder="dd/mm o dd/mm/aaaa" inputmode="numeric" value="${esc(K.fmtBirthday(c.birthday))}"></div><div><label for="f-tags">Listas</label><input id="f-tags" placeholder="Ej: cena, inversores" value="${esc((c.tags || []).join(', '))}"></div></div>
   ${allTags().length ? `<div class="chips" style="flex-wrap:wrap;padding-top:6px">${allTags().map((t) => `<button type="button" class="chip ${(c.tags || []).includes(t) ? 'on' : ''}" data-act="picktag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   <label for="f-notes">Notas</label><textarea id="f-notes">${esc(c.notes || '')}</textarea>
   ${window.RedPro ? window.RedPro.noOfferField(c) : ''}
@@ -1866,7 +1866,7 @@ function vEncuentro(preId) {
   <label for="e-who-q">Con quién</label>${cpick('e-who', { multi: true, value: [...pre], create: true, label: 'Con quién estuviste', placeholder: S.data.contacts.length ? 'Escribí un nombre: si no está, lo creás acá' : 'Escribí el nombre y lo creás acá' })}
   <label class="check"><input type="checkbox" id="e-know" checked>Si había varios: se conocen entre sí</label>
   <label for="e-sum">De qué hablaron</label><textarea id="e-sum">${esc(pf.title || '')}</textarea>
-  <label for="e-pend">Qué quedó pendiente</label><input id="e-pend" placeholder="Mandarle el contacto del contador">
+  <label for="e-pend">Qué quedó pendiente</label><input id="e-pend" placeholder="Ej: mandarle el contacto del contador">
   <label for="e-pdue">Para cuándo <span class="tiny">(si ponés fecha, queda como pendiente con aviso)</span></label><input id="e-pdue" type="date">
   <button class="btn primary full" style="margin-top:14px" type="submit">Guardar encuentro</button></form>`;
   setTimeout(() => { const f = document.getElementById('e-date'); if (f) f.addEventListener('input', () => document.querySelectorAll('[data-act="edate"]').forEach((x) => x.classList.toggle('on', f.value === addDays(today(), -(+x.dataset.v))))); });
@@ -1991,7 +1991,7 @@ function vAjustes(g) {
   b += `<div class="section">Calendario</div><div class="card col">${st.icsEnv ? '<div class="small">Conectado por variable de entorno.</div>' : `<div class="small muted">Google Calendar → Configuración → tu calendario → "Dirección secreta en formato iCal". Pegala acá. Cada 30 minutos reviso las reuniones que terminaron y te pregunto cómo fueron.</div><input id="s-ics" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" value="${esc(st.icsUrl || '')}"><button class="btn" data-act="saveics">Guardar</button>`}<button class="btn" data-act="calsync">Sincronizar ahora</button></div>`;
   }
   if (g === 'cuenta') {
-  b += `<div class="section">Tu nombre</div><div class="card col"><div class="small muted">Se muestra en los links que mandás (para confirmar una intro).</div><div class="row"><input id="s-name" class="grow" value="${esc(st.myName || '')}" placeholder="Cómo te conocen" autocomplete="name"><button class="btn" data-act="savename">Guardar</button></div></div>`;
+  b += `<div class="section">Tu nombre</div><div class="card col"><div class="small muted">Se muestra en los links que mandás (para confirmar una intro) y es cómo te ven tus invitados en su red.</div><div class="row"><input id="s-name" class="grow" value="${esc(st.myName || '')}" placeholder="Cómo te conocen" autocomplete="name"><button class="btn" data-act="savename">Guardar</button></div></div>`;
     if (!owner) b += extResumen();
     b += adminCards('seguridad');
   b += `<div class="section">Apariencia</div><div class="segtoggle" style="grid-template-columns:1fr 1fr 1fr">${[['auto', 'Automático'], ['light', 'Claro'], ['dark', 'Oscuro']].map(([k, l]) => `<button class="${theme() === k ? 'on' : ''}" data-act="theme" data-v="${k}">${l}</button>`).join('')}</div>`;
@@ -2184,13 +2184,13 @@ function sheetFab() {
 }
 function sheetReq(need = '') {
   openSheet(`<h2>Nuevo pedido</h2><form id="freq"><label for="r-from-q">¿Quién lo necesita?</label>${cpick('r-from', { none: 'Vos', label: 'Quién lo necesita' })}
-  <label for="r-need">¿Qué necesita?</label><input id="r-need" required placeholder="pediatra en Núñez, contador que sepa cripto…" value="${esc(need)}">
+  <label for="r-need">¿Qué necesita?</label><input id="r-need" required placeholder="Ej: pediatra en Núñez, contador que sepa cripto…" value="${esc(need)}">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetIdea(id) {
   const i = id ? S.data.ideas.find((x) => x.id === id) : { needs: [] };
-  openSheet(`<h2>${id ? 'Editar idea' : 'Nueva idea'}</h2><form id="fidea" data-id="${id || ''}"><label for="i-t">Idea</label><input id="i-t" required value="${esc(i.title || '')}" placeholder="Omakase de 13 cubiertos">
-  <label for="i-needs">Qué hace falta (separado por comas)</label><input id="i-needs" value="${esc((i.needs || []).map((n) => n.label).join(', '))}" placeholder="inversor, arquitecto, proveedor de pescado">
+  openSheet(`<h2>${id ? 'Editar idea' : 'Nueva idea'}</h2><form id="fidea" data-id="${id || ''}"><label for="i-t">Idea</label><input id="i-t" required value="${esc(i.title || '')}" placeholder="Ej: Omakase de 13 cubiertos">
+  <label for="i-needs">Qué hace falta (separado por comas)</label><input id="i-needs" value="${esc((i.needs || []).map((n) => n.label).join(', '))}" placeholder="Ej: inversor, arquitecto, proveedor de pescado">
   <label for="i-from-q">¿Te la pasó alguien?</label>${cpick('i-from', { value: i.fromId, none: 'Es mía', label: 'Quién te pasó la idea' })}
   <label for="i-notes">Notas</label><textarea id="i-notes" style="min-height:60px">${esc(i.notes || '')}</textarea>
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
@@ -2203,7 +2203,7 @@ function sheetRel(id) {
 }
 function sheetFavor(id) {
   openSheet(`<h2>Favor con ${esc(firstName(cname(id)))}</h2><form id="ffav" data-id="${id}"><div class="seg" style="grid-template-columns:1fr 1fr" id="fav-dir"><button type="button" class="on" data-act="pickdir" data-v="di">Le di</button><button type="button" data-act="pickdir" data-v="recibi">Me dio</button></div>
-  <label for="fav-d">Qué</label><input id="fav-d" required placeholder="Me pasó el contacto del arquitecto"><label for="fav-date">Cuándo</label><input id="fav-date" type="date" value="${today()}">
+  <label for="fav-d">Qué</label><input id="fav-d" required placeholder="Ej: me pasó el contacto del arquitecto"><label for="fav-date">Cuándo</label><input id="fav-date" type="date" value="${today()}">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetIntro(d) {
@@ -2295,14 +2295,14 @@ function taskRow(t, opts = {}) {
 function sheetRemind(c, t = {}) {
   const d0 = today(); const quick = [['Mañana', addDays(d0, 1)], ['En una semana', addDays(d0, 7)], ['En un mes', addDays(d0, 30)], ['En 3 meses', addDays(d0, 91)]];
   openSheet(`<h2>Recordarme escribirle a ${esc(firstName(c.name))}</h2><form id="fremind" data-c="${c.id}" data-id="${t.id || ''}">
-  <label for="rm-why">Por qué</label><input id="rm-why" value="${esc(t.reason || '')}" placeholder="preguntarle cómo le fue con la mudanza">
+  <label for="rm-why">Por qué</label><input id="rm-why" value="${esc(t.reason || '')}" placeholder="Ej: preguntarle cómo le fue con la mudanza">
   <label for="rm-due">Cuándo</label><div class="chips" style="flex-wrap:wrap;padding-bottom:6px">${quick.map(([l, v]) => `<button type="button" class="chip ${(t.due || '') === v ? 'on' : ''}" data-act="remdue" data-v="${v}">${l}</button>`).join('')}</div><input id="rm-due" type="date" required value="${esc(t.due || '')}">
   <label for="rm-time">Hora <span class="tiny">(opcional: te aviso a esa hora; si no, en el aviso de la mañana)</span></label><input id="rm-time" type="time" value="${esc(t.time || '')}">
   <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="taskdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetTask(t = {}) {
   const d0 = today(); const quick = [['Hoy', d0], ['Mañana', addDays(d0, 1)], ['Viernes', nextWeekday(d0, 5)], ['En una semana', addDays(d0, 7)], ['Sin fecha', '']];
-  openSheet(`<h2>${t.id ? 'Editar pendiente' : 'Nuevo pendiente'}</h2><form id="ftask" data-id="${t.id || ''}"><label for="t-title">Qué tenés que hacer</label><input id="t-title" required value="${esc(t.title || '')}" placeholder="Mandarle a Paula el contacto del contador">
+  openSheet(`<h2>${t.id ? 'Editar pendiente' : 'Nuevo pendiente'}</h2><form id="ftask" data-id="${t.id || ''}"><label for="t-title">Qué tenés que hacer</label><input id="t-title" required value="${esc(t.title || '')}" placeholder="Ej: mandarle a Paula el contacto del contador">
   <label for="t-who-q">Con quién (opcional)</label>${cpick('t-who', { value: t.contactId, none: 'Con nadie en particular', label: 'Con quién' })}
   <label for="t-due">Cuándo</label><div class="chips" style="flex-wrap:wrap;padding-bottom:6px">${quick.map(([l, v]) => `<button type="button" class="chip ${(t.due || '') === v ? 'on' : ''}" data-act="taskdue" data-v="${v}">${l}</button>`).join('')}</div><input id="t-due" type="date" value="${esc(t.due || '')}">
   <label for="t-time">Hora <span class="tiny">(opcional: te aviso a esa hora)</span></label><input id="t-time" type="time" value="${esc(t.time || '')}">
@@ -2398,8 +2398,8 @@ function vCercanos() {
     const sub = [rubrosOf(c)[0] ? rubrosOf(c)[0].name + (rubrosOf(c)[0].role ? ' · ' + rubrosOf(c)[0].role : '') : c.company || '', c.canHelp ? 'ofrece ' + c.canHelp : '', c.seeks ? 'busca ' + c.seeks : ''].filter(Boolean).join(' · ');
     const dn = `data-name="${esc(norm(c.name + ' ' + (c.company || '')))}"`; const hide = i >= 30 && c.id !== open ? ' hidden' : '';
     if (c.id === open) return `<form id="fcerc" data-id="${c.id}" class="card sel cerc${hide}" ${dn} style="margin:0"><div class="row">${av(c, 'sm')}<span class="grow b">${esc(c.name)}</span><button type="button" class="btn sm" data-act="cercpick" data-id="">Cerrar</button></div>
-      <label for="cq-help">Qué hace u ofrece</label><input id="cq-help" value="${esc(c.canHelp || '')}" placeholder="chef, hace catering">
-      <label for="cq-seeks">Qué anda buscando</label><input id="cq-seeks" value="${esc(c.seeks || '')}" placeholder="un local en Núñez">
+      <label for="cq-help">Qué hace u ofrece</label><input id="cq-help" value="${esc(c.canHelp || '')}" placeholder="Ej: chef, hace catering">
+      <label for="cq-seeks">Qué anda buscando</label><input id="cq-seeks" value="${esc(c.seeks || '')}" placeholder="Ej: un local en Núñez">
       <div class="row" style="margin-top:12px">${S.ai && !c.private ? `<button type="button" class="btn" data-act="profile" data-id="${c.id}">${I.mic} Contarlo libre</button>` : ''}<button type="submit" class="btn primary grow">Guardar</button></div></form>`;
     return `<button class="card row clickable cerc${hasProfile(c) ? ' sel' : ''}${hide}" ${dn} style="margin:0;width:100%;text-align:left;color:inherit" data-act="cercpick" data-id="${c.id}" aria-pressed="${hasProfile(c)}">${av(c, 'sm')}<span class="grow"><span class="b small">${esc(c.name)}</span>${sub ? `<br><span class="tiny muted">${esc(sub)}</span>` : ''}</span><span class="selbox">${hasProfile(c) ? I.check : ''}</span></button>`;
   }).join('')}</div>`;
@@ -2511,10 +2511,11 @@ function vHoy() {
   const d = new Date(); const items = hoyItems(); const inbox = S.data.inboxs.length; const soon = openTasks().filter((t) => t.due > today() && t.due <= addDays(today(), 7)); const undated = openTasks().filter((t) => !t.due);
   let b = `<div class="row" style="justify-content:space-between;align-items:flex-end"><div><div class="eyebrow">${DIAS[d.getDay()]} ${d.getDate()} ${MES[d.getMonth()]}</div><h1>Hoy</h1></div>
     <div class="row m-only" style="gap:8px">${S.ai ? `<button class="icon-btn" data-go="copiloto" aria-label="Copiloto">${I.spark}</button>` : ''}<button class="icon-btn" data-go="ajustes" aria-label="Ajustes">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="Buscar">${I.search}</button></div></div>`;
-  if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.</p>` + obCard() + `<button class="btn full ob-demo" data-act="sampleload">Primero quiero verla con datos de ejemplo</button>`, 'hoy');
+  if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.</p>` + seedBanner() + obCard() + `<button class="btn full ob-demo" data-act="sampleload">Primero quiero verla con datos de ejemplo</button>`, 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Contar</span><small>por voz</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>Contacto</span><small>voz o texto</small></button><label class="card clickable cap">${I.camera}<span>Foto</span><small>de tarjeta</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>Encuentro</span><small>una charla</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>Contacto</span><small>nuevo</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>Pendiente</span><small>con aviso</small></button></div>`;
   b += sampleBanner() + obCard();
   if (window.RedPro) b += window.RedPro.hoyBanner();
+  b += seedBanner();
   if (inbox) b += `<button class="banner" data-go="bandeja"><b>${inbox}</b> para registrar (calendario, chats, atajos y mails) →</button>`;
   b += meetingsBlock();
   const ck = goalCards() + rondaCard() + checkinCard();
@@ -2587,12 +2588,12 @@ function sheetThank(i, p, c) {
 function sheetProfile(c) {
   const noRub = !rubrosOf(c).length; const ai = S.ai && !c.private;
   openSheet(`<h2>${esc(c.name)}</h2><p class="sub">${ai ? 'Contalo como te salga y Claude lo ordena, o completalo directo.' : 'Con esto aparece en sugerencias y pedidos.'}</p><form id="fprof" data-id="${c.id}">
-  ${ai ? `<textarea id="voice" style="min-height:80px" placeholder="Es contadora, trabaja con pymes, busca clientes nuevos y le encanta el pádel" aria-label="Contá a qué se dedica"></textarea><div class="row" style="margin-top:6px"><button type="button" class="btn sm mic" id="micbtn" data-act="mic">${I.mic}<span>Dictar</span></button><button type="button" class="btn sm" data-act="profai" data-id="${c.id}">${I.spark} Ordenar con Claude</button></div>` : ''}
-  ${noRub ? `<div class="grid2"><div><label for="pf-rub">Rubro</label><input id="pf-rub" list="rubros-pf" placeholder="Contabilidad"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">Rol</label><input id="pf-role" placeholder="contadora"></div></div>` : ''}
+  ${ai ? `<textarea id="voice" style="min-height:80px" placeholder="Ej: «es contadora, trabaja con pymes, busca clientes nuevos y le encanta el pádel»" aria-label="Contá a qué se dedica"></textarea><div class="row" style="margin-top:6px"><button type="button" class="btn sm mic" id="micbtn" data-act="mic">${I.mic}<span>Dictar</span></button><button type="button" class="btn sm" data-act="profai" data-id="${c.id}">${I.spark} Ordenar con Claude</button></div>` : ''}
+  ${noRub ? `<div class="grid2"><div><label for="pf-rub">Rubro</label><input id="pf-rub" list="rubros-pf" placeholder="Ej: Contabilidad"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">Rol</label><input id="pf-role" placeholder="Ej: contadora"></div></div>` : ''}
   ${!c.city || !c.country ? placeInputs(c, 'pf') : ''}
-  <label for="pf-help">Ofrece / puede ayudar con</label><input id="pf-help" value="${esc(c.canHelp || '')}" placeholder="impuestos, sociedades">
-  <label for="pf-seeks">Ahora busca</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="clientes nuevos">
-  <label for="pf-int">Le interesa</label><input id="pf-int" value="${esc(c.interests || '')}" placeholder="pádel">
+  <label for="pf-help">Ofrece / puede ayudar con</label><input id="pf-help" value="${esc(c.canHelp || '')}" placeholder="Ej: impuestos, sociedades">
+  <label for="pf-seeks">Ahora busca</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="Ej: clientes nuevos">
+  <label for="pf-int">Le interesa</label><input id="pf-int" value="${esc(c.interests || '')}" placeholder="Ej: pádel">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
   const dr = S.drafts['pf:' + c.id]; if (dr) { delete S.drafts['pf:' + c.id]; fillProfile(dr); }
 }
@@ -2658,7 +2659,7 @@ const tripLocals = (t) => S.data.contacts.filter((c) => (t.city ? K.samePlace(c,
 function sheetTrip(t = {}) {
   openSheet(`<h2>${t.id ? 'Editar viaje' : 'Nuevo viaje'}</h2><form id="ftrip" data-id="${t.id || ''}">${placeInputs(t, 'tr')}
   <div class="grid2"><div><label for="tr-from">Desde</label><input id="tr-from" type="date" required value="${esc(t.from || '')}"></div><div><label for="tr-to">Hasta</label><input id="tr-to" type="date" value="${esc(t.to || '')}"></div></div>
-  <label for="tr-notes">Para qué vas (opcional)</label><input id="tr-notes" value="${esc(t.notes || '')}" placeholder="Feria de vinos, reuniones con inversores…">
+  <label for="tr-notes">Para qué vas (opcional)</label><input id="tr-notes" value="${esc(t.notes || '')}" placeholder="Ej: feria de vinos, reuniones con inversores…">
   <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="tripdel" data-id="${t.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function vViajes() {
@@ -2700,14 +2701,14 @@ function vViaje(id) {
 }
 
 function sheetGathering(e = {}) {
-  openSheet(`<h2>${e.id ? 'Editar evento' : 'Nuevo evento'}</h2><form id="fgath" data-id="${e.id || ''}"><label for="ga-t">Qué</label><input id="ga-t" required value="${esc(e.title || '')}" placeholder="Conferencia de fintech, cena de ex alumnos…">
-  <div class="grid2"><div><label for="ga-d">Cuándo</label><input id="ga-d" type="date" required value="${esc(e.date || '')}"></div><div><label for="ga-p">Dónde (opcional)</label><input id="ga-p" value="${esc(e.place || '')}" placeholder="Hotel Faena"></div></div>
+  openSheet(`<h2>${e.id ? 'Editar evento' : 'Nuevo evento'}</h2><form id="fgath" data-id="${e.id || ''}"><label for="ga-t">Qué</label><input id="ga-t" required value="${esc(e.title || '')}" placeholder="Ej: conferencia de fintech, cena de ex alumnos…">
+  <div class="grid2"><div><label for="ga-d">Cuándo</label><input id="ga-d" type="date" required value="${esc(e.date || '')}"></div><div><label for="ga-p">Dónde (opcional)</label><input id="ga-p" value="${esc(e.place || '')}" placeholder="Ej: Hotel Faena"></div></div>
   <label for="ga-n">Notas (opcional)</label><input id="ga-n" value="${esc(e.notes || '')}" placeholder="Qué querés sacar de este evento">
   <div class="row" style="margin-top:14px">${e.id ? `<button type="button" class="btn danger" data-act="gathdel" data-id="${e.id}">Borrar</button>` : ''}<button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function sheetAttendees(e) {
   const on = new Set(e.attendees || []);
-  openSheet(`<h2>Quiénes van</h2><form id="fatt" data-id="${e.id}"><label for="att-paste">¿Tenés la lista de asistentes? Pegala (un nombre por línea)</label><textarea id="att-paste" style="min-height:70px" placeholder="Paula Ríos&#10;Esteban Gil"></textarea>
+  openSheet(`<h2>Quiénes van</h2><form id="fatt" data-id="${e.id}"><label for="att-paste">¿Tenés la lista de asistentes? Pegala (un nombre por línea)</label><textarea id="att-paste" style="min-height:70px" placeholder="Ej:&#10;Paula Ríos&#10;Esteban Gil"></textarea>
   <label for="att-q">O elegí de tu red</label><input id="att-q" type="search" placeholder="Buscar…" autocomplete="off">
   <div class="col" id="att-list" style="gap:0;max-height:40vh;overflow:auto;margin-top:6px">${S.data.contacts.slice().sort((a, b) => (on.has(b.id) - on.has(a.id)) || a.name.localeCompare(b.name)).map((c) => `<label class="check att-row" data-n="${esc(norm(c.name + ' ' + rubrosOf(c).map((r) => r.name).join(' ')))}"><input type="checkbox" class="att-c" value="${c.id}" ${on.has(c.id) ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('')}</div>
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
@@ -2808,7 +2809,7 @@ function sheetValue(i) {
   const v = i.value || {};
   openSheet(`<h2>¿Qué generó?</h2><p class="sub">${esc(cname(i.a))} × ${esc(cname(i.b))}. Así ves el impacto real de tus intros.</p><form id="fvalue" data-id="${i.id}"><div class="chips" style="flex-wrap:wrap" role="group" aria-label="Tipo de resultado">${VALUE_KINDS.map(([k, l]) => `<button type="button" class="chip ${v.kind === k ? 'on' : ''}" data-act="valkind" data-v="${k}">${l}</button>`).join('')}</div>
   <label for="v-amount">Monto aproximado en USD (opcional)</label><input id="v-amount" type="number" inputmode="decimal" min="0" step="any" value="${esc(v.amount ?? '')}" placeholder="0">
-  <label for="v-note">Nota (opcional)</label><input id="v-note" value="${esc(v.note || '')}" placeholder="Cerraron la obra del local">
+  <label for="v-note">Nota (opcional)</label><input id="v-note" value="${esc(v.note || '')}" placeholder="Ej: cerraron la obra del local">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Ahora no</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 function valueSummary() {
@@ -2820,7 +2821,7 @@ function valueSummary() {
 
 // ---------------- novedades de vida ----------------
 function sheetEvent(id) {
-  openSheet(`<h2>Novedad de ${esc(firstName(cname(id)))}</h2><form id="fevent" data-id="${id}"><label for="ev-t">Qué pasó</label><input id="ev-t" required placeholder="Cambió de trabajo, se mudó, tuvo un hijo…"><label for="ev-d">Cuándo</label><input id="ev-d" type="date" value="${today()}">
+  openSheet(`<h2>Novedad de ${esc(firstName(cname(id)))}</h2><form id="fevent" data-id="${id}"><label for="ev-t">Qué pasó</label><input id="ev-t" required placeholder="Ej: cambió de trabajo, se mudó, tuvo un hijo…"><label for="ev-d">Cuándo</label><input id="ev-d" type="date" value="${today()}">
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
 }
 
@@ -3217,7 +3218,7 @@ document.addEventListener('click', async (e) => {
     case 'brief': closeSheet(); return openBrief(+d.id);
     case 'revstart': S.rev = null; return go('repaso');
     case 'revskip': return revNext(false);
-    case 'revchange': { const box = el.closest('.col'); box.innerHTML = `<form id="frev" data-id="${esc(d.id)}" class="col" style="width:100%"><label for="rev-v" class="tiny muted" style="margin:0">Qué busca ahora</label><input id="rev-v" placeholder="local en Palermo, socio técnico, inversor…"><button class="btn primary full" type="submit">Guardar</button></form>`; document.getElementById('rev-v').focus(); return; }
+    case 'revchange': { const box = el.closest('.col'); box.innerHTML = `<form id="frev" data-id="${esc(d.id)}" class="col" style="width:100%"><label for="rev-v" class="tiny muted" style="margin:0">Qué busca ahora</label><input id="rev-v" placeholder="Ej: local en Palermo, socio técnico, inversor…"><button class="btn primary full" type="submit">Guardar</button></form>`; document.getElementById('rev-v').focus(); return; }
     case 'inlineedit': {
       const c = C(+d.id); if (!c || !INLINE_FIELDS.includes(d.f)) return; const big = d.f === 'notes';
       const f = document.createElement('form'); f.className = 'card col'; f.id = 'finline'; f.dataset.id = c.id; f.dataset.f = d.f; f.style.gap = '8px';
@@ -3238,7 +3239,7 @@ document.addEventListener('click', async (e) => {
     }
     case 'bulk': {
       if (!S.sel?.size) return;
-      if (d.v === 'tag') return openSheet(`<h2>Agregar a una lista</h2><p class="sub">${S.sel.size} contacto${S.sel.size === 1 ? '' : 's'}</p><form id="fbulktag"><label for="bk-tag">Lista</label><input id="bk-tag" required list="bk-tags" placeholder="cena, inversores…" autocomplete="off"><datalist id="bk-tags">${allTags().map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${allTags().length ? `<div class="chips" style="flex-wrap:wrap;padding-top:8px">${allTags().map((t) => `<button type="button" class="chip" data-act="bktag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}<div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Agregar</button></div></form>`);
+      if (d.v === 'tag') return openSheet(`<h2>Agregar a una lista</h2><p class="sub">${S.sel.size} contacto${S.sel.size === 1 ? '' : 's'}</p><form id="fbulktag"><label for="bk-tag">Lista</label><input id="bk-tag" required list="bk-tags" placeholder="Ej: cena, inversores…" autocomplete="off"><datalist id="bk-tags">${allTags().map((t) => `<option value="${esc(t)}">`).join('')}</datalist>${allTags().length ? `<div class="chips" style="flex-wrap:wrap;padding-top:8px">${allTags().map((t) => `<button type="button" class="chip" data-act="bktag" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}<div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Agregar</button></div></form>`);
       if (d.v === 'place') return openSheet(`<h2>Dónde viven</h2><p class="sub">${S.sel.size} contacto${S.sel.size === 1 ? '' : 's'}. Lo que dejes vacío no se cambia.</p><form id="fbulkplace">${placeInputs({}, 'bp')}<div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">Cancelar</button><button type="submit" class="btn primary grow">Guardar</button></div></form>`);
       if (d.v === 'cad') return openSheet(`<h2>Cada cuánto hablarles</h2><p class="sub">${S.sel.size} contacto${S.sel.size === 1 ? '' : 's'}</p><div class="col"><button class="btn full" data-act="bulkcad" data-v="0">Según su cercanía</button>${K.CADENCE_PRESETS.map(([n, l]) => `<button class="btn full" data-act="bulkcad" data-v="${n}">${l}</button>`).join('')}<button class="btn full" data-act="bulkcad" data-v="quiet">No avisarme por ellos</button><button class="btn full" data-act="close">Cancelar</button></div>`);
       if (d.v === 'close') return openSheet(`<h2>Cercanía</h2><p class="sub">${S.sel.size} contacto${S.sel.size === 1 ? '' : 's'}</p><div class="col">${CLOSE.map((l, i) => `<button class="btn full" data-act="bulkclose" data-v="${i + 1}">${l}</button>`).join('')}<button class="btn full" data-act="close">Cancelar</button></div>`);
@@ -3694,6 +3695,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB };
+window.RedApp = { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal };
 boot();
 })();

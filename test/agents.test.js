@@ -56,3 +56,47 @@ test('pedidos de venta: se reconocen para que cada uno decida si los acepta', ()
   assert.ok(A.SALES.test('quiero venderle mi software a bancos')); assert.ok(A.SALES.test('busco clientes para mi estudio'));
   assert.ok(!A.SALES.test('alguien que haya vendido una empresa')); assert.ok(!A.SALES.test('un contador que entienda de exportar servicios'));
 });
+test('encuentros: cuántos y el último con cada contacto', () => {
+  const m = A.meetings([{ date: '2026-03-01', contactIds: [1, 2] }, { date: '2026-05-10', contactIds: ['1'] }, { date: '2025-01-01', contactIds: [1] }, { contactIds: [3] }]);
+  assert.equal(m.n.get(1), 3); assert.equal(m.last.get(1), '2026-05-10'); assert.equal(m.last.get(2), '2026-03-01');
+  assert.equal(m.n.get(3), 1); assert.equal(m.last.has(3), false, 'sin fecha cuenta como encuentro pero no como último');
+  assert.equal(A.meetings(null).n.size, 0);
+});
+test('vigencia en el agente: ordena por cercanía y por qué tan al día está el vínculo', () => {
+  const today = '2026-11-11'; const vg = (c, last) => require('../public/core.js').vigencia(c, { today, last });
+  const old = { id: 1, cl: 5, v: vg({ closeness: 5, metAt: '2020-01-01' }, '2024-06-01') }; // cercanísimo, pero hace más de un año
+  const warm = { id: 2, cl: 4, v: vg({ closeness: 4, metAt: '2020-01-01' }, '2026-10-20') };
+  const tibio = { id: 3, cl: 4, v: vg({ closeness: 4, metAt: '2020-01-01' }, '2026-04-01') };
+  assert.equal(old.v.link, 'vieja'); assert.equal(warm.v.link, 'vigente'); assert.equal(tibio.v.link, 'tibia');
+  assert.deepEqual(A.rankCands([old, tibio, warm]).map((x) => x.id), [2, 3, 1]);
+  const a = { id: 7, cl: 3, v: 'vigente' }, b = { id: 8, cl: 3, v: 'vigente' };
+  assert.deepEqual(A.rankCands([a, b]).map((x) => x.id), [7, 8], 'empate: queda el orden de relevancia');
+  assert.deepEqual(A.rankCands([b, a]).map((x) => x.id), [8, 7]);
+  assert.ok(A.priority({ cl: 4, v: { link: 'vigente', profile: 'vieja' } }) < A.priority({ cl: 4, v: { link: 'vigente', profile: 'vigente' } }), 'un perfil viejo resta');
+  assert.ok(A.priority({ cl: 4, v: { link: 'vigente', seeks: 'vieja' } }) < A.priority({ cl: 4, v: { link: 'vigente', seeks: null } }), 'lo que busca viejo resta');
+  assert.ok(A.priority({ cl: 2 }) < A.priority({ cl: 2, v: 'vigente' }), 'sin vigencia cuenta como sin registro');
+});
+test('"cercano": alguien cercano con quien el dueño no dejó de hablar hace más de un año', () => {
+  assert.equal(A.strengthOf([{ cl: 4, v: { link: 'vigente' } }]), 'cercano');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'tibia' } }]), 'cercano');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }]), 'conocido', 'el único cercano está viejo');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'sin_registro' } }]), 'cercano', 'sin encuentros anotados cuenta la cercanía');
+  assert.equal(A.strengthOf([{ cl: 5 }]), 'cercano', 'sin dato de vigencia, igual');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 3, v: { link: 'vigente' } }]), 'conocido', 'el vigente no es cercano');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 4, v: { link: 'vigente' } }]), 'cercano');
+  assert.equal(A.strengthOf([]), 'conocido');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }], false), 'cercano', 'si el dueño no comparte su vigencia, "cercano" sale solo de la cercanía');
+  assert.equal(A.strengthOf([{ cl: 3, v: { link: 'vigente' } }], false), 'conocido');
+});
+test('"responde solo": si con todos los que encajan hace más de un año que no habla, pregunta antes', () => {
+  assert.equal(A.autoOk([{ v: { link: 'vieja' } }, { v: 'vieja' }]), false);
+  assert.equal(A.autoOk([{ v: { link: 'vieja' } }, { v: { link: 'sin_registro' } }]), true);
+  assert.equal(A.autoOk([{ v: { link: 'tibia' } }]), true);
+});
+test('aviso para el dueño (solo lo ve él): vínculo frío o datos viejos', () => {
+  assert.equal(A.staleNote({ link: 'vigente', profile: 'vigente', seeks: null }), '');
+  assert.equal(A.staleNote({ link: 'vieja', profile: 'vieja' }), 'hace más de un año que no hablan · su perfil puede estar desactualizado');
+  assert.match(A.staleNote({ link: 'tibia', seeks: 'vieja' }), /hace meses que no hablan · lo que busca puede ya no estar vigente/);
+  assert.equal(A.staleNote({ link: 'sin_registro' }), '');
+  assert.doesNotMatch(A.staleNote({ link: 'vieja', linkDays: 500, profile: 'vieja', profileDays: 900 }), /\d/, 'nunca días ni fechas');
+});
