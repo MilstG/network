@@ -76,11 +76,12 @@ test('vigencia en el agente: ordena por cercanía y por qué tan al día está e
   assert.ok(A.priority({ cl: 4, v: { link: 'vigente', seeks: 'vieja' } }) < A.priority({ cl: 4, v: { link: 'vigente', seeks: null } }), 'lo que busca viejo resta');
   assert.ok(A.priority({ cl: 2 }) < A.priority({ cl: 2, v: 'vigente' }), 'sin vigencia cuenta como sin registro');
 });
-test('"cercano" solo si hay alguien cercano con quien el dueño habla', () => {
+test('"cercano": alguien cercano con quien el dueño no dejó de hablar hace más de un año', () => {
   assert.equal(A.strengthOf([{ cl: 4, v: { link: 'vigente' } }]), 'cercano');
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'tibia' } }]), 'cercano');
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }]), 'conocido', 'el único cercano está viejo');
-  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'sin_registro' } }]), 'conocido');
+  assert.equal(A.strengthOf([{ cl: 5, v: { link: 'sin_registro' } }]), 'cercano', 'sin encuentros anotados cuenta la cercanía');
+  assert.equal(A.strengthOf([{ cl: 5 }]), 'cercano', 'sin dato de vigencia, igual');
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 3, v: { link: 'vigente' } }]), 'conocido', 'el vigente no es cercano');
   assert.equal(A.strengthOf([{ cl: 5, v: { link: 'vieja' } }, { cl: 4, v: { link: 'vigente' } }]), 'cercano');
   assert.equal(A.strengthOf([]), 'conocido');

@@ -171,7 +171,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras no cambia la respuesta.
 - Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red).
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
-- Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana (alguien cercano con quien hablaste en el último año; si hace más que no hablan, dice "conocido"). Nunca fechas ni cuánto hace.
+- Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana (alguien cercano con quien hablaste en el último año; si hace más que no hablan, dice "conocido"; si no anotaste ningún encuentro, cuenta la cercanía que le pusiste). Nunca fechas ni cuánto hace.
 
 **Los terceros**
 - Nada sobre alguien sale de la red de quien lo cargó hasta que esa persona dice que sí a esa intro puntual.

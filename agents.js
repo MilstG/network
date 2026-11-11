@@ -64,11 +64,12 @@ const STALE = { profile: 1, seeks: 0.5 };
 const priority = ({ cl, v }) => (cl || 2) - core.vigenciaCost(linkOf(v)) - (v && v.profile === 'vieja' ? STALE.profile : 0) - (v && v.seeks === 'vieja' ? STALE.seeks : 0);
 // Orden estable: con la misma prioridad queda el orden de relevancia del pedido (whoDoes)
 const rankCands = (list) => (list || []).map((x, i) => [x, priority(x), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((x) => x[0]);
-// 'cercano' solo si alguien que encaja es cercano (4+) y el dueño habla con esa persona (vínculo vigente o tibio).
+// 'cercano' si alguien que encaja es cercano (4+) y no pasó más de un año sin que el dueño hable con esa persona.
+// Sin encuentros anotados ('sin_registro') cuenta la cercanía: mucha gente no los anota, y castigarlo haría que
+// compartir la vigencia deje peor parado que no compartirla.
 // vig: si la vigencia del dueño puede cambiar lo que ven otros (quien administra siempre; un invitado, solo si aceptó
 // mostrar si está en contacto con su gente). Si no, "cercano" sale solo de la cercanía, como antes.
-const WARM = new Set(['vigente', 'tibia']);
-const strengthOf = (list, vig = true) => ((list || []).some((x) => (x.cl || 2) >= 4 && (!vig || WARM.has(linkOf(x.v)))) ? 'cercano' : 'conocido');
+const strengthOf = (list, vig = true) => ((list || []).some((x) => (x.cl || 2) >= 4 && (!vig || linkOf(x.v) !== 'vieja')) ? 'cercano' : 'conocido');
 // En "Responde solo", contesta sin preguntar solo si con alguien que encaja no pasó más de un año sin hablar
 const autoOk = (list) => (list || []).some((x) => linkOf(x.v) !== 'vieja');
 // Para el dueño, al decidir a quién presentar: si el vínculo está frío o sus datos pueden estar viejos
