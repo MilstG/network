@@ -16,6 +16,7 @@ const webauthn = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const lib = require('./lib');
 const tools = require('./tools');
+const makeAgents = require('./agents');
 const { core } = lib;
 
 const PORT = process.env.PORT || 3000;
@@ -129,7 +130,7 @@ const app = express();
 app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
 // Cuerpos JSON: chicos para lo público, grandes solo para restaurar y mails con adjuntos
 const jsonTiny = express.json({ limit: '100kb' }), jsonCapture = express.json({ limit: '2mb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
-const PUBLIC_RE = /^\/api\/(public\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
+const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
 app.use((req, res, next) => (req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 
@@ -205,7 +206,7 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '' }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')) }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
@@ -303,14 +304,22 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     if (!me || !ot) return res.status(404).json({ error: 'Este link ya no existe' });
     const r0 = (ot.rubros || []).find((r) => r && r.name);
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
-    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status });
+    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
+      // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
+      agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
   try {
     if (limited(req, 'optin', 30, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
     const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
-    const answer = req.body?.answer === 'si' ? 'si' : req.body?.answer === 'no' ? 'no' : null; if (!answer) return res.status(400).json({ error: 'Elegí sí o no' });
+    if (req.body?.never) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "lo pidió desde un link"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]);
+    if (['si', 'no'].includes(req.body?.outcome)) { // ¿le sirvió la presentación? (una vez hecha)
+      if (!['hecha', 'dio_fruto'].includes(o.d.status)) return res.status(409).json({ error: 'Esta presentación todavía no se hizo' });
+      await pool.query(`UPDATE items SET data = jsonb_set(data, $2::text[], $3::jsonb), updated_at = now() WHERE id=$1`, [o.id, `{optin,${o.side}}`, { ...o.d.optin[o.side], outcome: req.body.outcome, outcomeAt: new Date().toISOString() }]);
+      return res.json({ ok: true });
+    }
+    const answer = req.body?.answer === 'si' ? 'si' : req.body?.answer === 'no' ? 'no' : null; if (!answer) return res.status(req.body?.never ? 200 : 400).json(req.body?.never ? { ok: true } : { error: 'Elegí sí o no' });
     if (o.d.status && !['consultando', 'propuesta'].includes(o.d.status)) return res.status(409).json({ error: 'Esta intro ya está cerrada' });
     const note = String(req.body?.note || '').trim().slice(0, 500);
     const s = o.side; const today = localDate();
@@ -524,6 +533,38 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
   } catch (e) { loginFailed(ip); next(Object.assign(e, { status: 400 })); }
 });
 
+// ---------- Red PRO: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
+let agents; // se arma más abajo, cuando existen las funciones que necesita
+const fedAuth = (handler) => async (req, res) => {
+  try {
+    if (limited(req, 'fed', 600, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
+    const link = await runAs(0, () => agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1]));
+    if (!link) return res.status(401).json({ error: 'Vínculo inválido' });
+    res.json(await runAs(0, () => handler(link, req)));
+  } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); if (!e.status) console.error('fed', e); }
+};
+app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin', 20, 3600e3)) return res.status(429).json({ error: 'Probá más tarde' }); res.json(await runAs(0, () => agents.fedJoin(req.body || {}))); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); } });
+app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {})));
+app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
+app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
+app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
+// Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
+// No se le contesta si figura o no (sería una forma de averiguar quién está en la red de quién).
+app.get('/no-ofrecer', (req, res) => res.sendFile(path.join(__dirname, 'public', 'no-ofrecer.html')));
+app.post('/api/public/no-ofrecer', async (req, res, next) => {
+  try {
+    if (limited(req, 'noofrecer', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const v = String(req.body?.value || '').trim().toLowerCase(); const mail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? 'e:' + v : null; const ph = core.digits(v).length >= 8 ? 'p:' + core.digits(v).slice(-8) : null;
+    if (!mail && !ph) return res.status(400).json({ error: 'Poné un mail o un teléfono' });
+    for (const uid of await tenantIds()) await runAs(uid, async () => {
+      const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`);
+      const hit = rows.filter((r) => contactKeys(r.data).includes(mail || ph)).map((r) => r.id);
+      if (hit.length) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id = ANY($1)`, [hit]);
+    });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
 app.use('/api', (req, res, next) => authed(req).then((who) => {
   if (!who) return res.status(401).json({ error: 'No autorizado' });
   if (who.uid) touchSeen(who.user);
@@ -627,7 +668,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
     res.json({
       users: out,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')) },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -682,6 +723,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
     if ('aiBudgetHard' in req.body) await setSetting('aiBudgetHard', !!req.body.aiBudgetHard);
     if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
     if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
+    if ('pro' in req.body) await setSetting('pro', !!req.body.pro);
     if ('shareOthers' in req.body) {
       const on = !!req.body.shareOthers, was = !!(await getSetting('shareOthers'));
       await setSetting('shareOthers', on);
@@ -844,6 +886,7 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
+    out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
     out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '' };
@@ -876,6 +919,21 @@ function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.statu
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; } return d; }
+
+// ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: () => localDate(), sha256, assertPublicUrl: (u) => assertPublicUrl(u) });
+const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
+const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
+app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
+app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id }; }));
+app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
+app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
+app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
+app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
+app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
+app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
   if (!KINDS.includes(req.params.kind)) return next(); // rutas como /api/digest se definen más abajo
@@ -1503,6 +1561,7 @@ async function toolEnv(extra = {}) {
   let cache = null; const touched = (kind) => { cache = null; if (kind === 'contact') scheduleTagging(); };
   return {
     today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
+    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // Red PRO: la red de agentes
     data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
     insert: async (kind, data) => { const r = await insert(kind, data); touched(kind); return r; },
     patch: async (kind, id, fn) => {
@@ -1567,7 +1626,7 @@ app.post('/api/ai/agent', async (req, res, next) => {
     const fast = (await adminSetting('agentFast')) !== false && agentSimple(msg);
     for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
       markCache(messages);
-      const j = await claudeTurn({ system, messages, tools: tools.forClaude() }, { route: 'ai/agent', follow: turn > 0, fast });
+      const j = await claudeTurn({ system, messages, tools: tools.forClaude(!!env.pro) }, { route: 'ai/agent', follow: turn > 0, fast });
       const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
       if (text) said.push(text);
       const calls = (j.content || []).filter((c) => c.type === 'tool_use');
@@ -1991,7 +2050,7 @@ async function todayItems(date) {
   return out;
 }
 // las tareas periódicas corren una vez por cada red (la del dueño y la de cada invitado activo)
-async function tickAll() { try { for (const uid of await tenantIds()) await runAs(uid, tick); } catch (e) { console.error('tick', e.message); } }
+async function tickAll() { try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } }
 async function tick() {
   try {
     const ts = tstate();
@@ -2073,7 +2132,7 @@ async function mcpMessage(m, env) {
       instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.' });
   }
   if (m.method === 'ping') return ok({});
-  if (m.method === 'tools/list') return ok({ tools: tools.forMcp() });
+  if (m.method === 'tools/list') return ok({ tools: tools.forMcp(!!env.pro) });
   if (m.method === 'tools/call') {
     const name = m.params && m.params.name;
     if (!tools.TOOLS.some((t) => t.name === name)) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);

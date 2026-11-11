@@ -49,15 +49,24 @@ button:disabled{opacity:.6}
     var from = d.from ? esc(d.from) : 'Te';
     var html = '<h1>Hola' + (d.you ? ' ' + esc(d.you) : '') + '!</h1><p>' + (d.from ? from + ' te quiere presentar a alguien.' : 'Te quiero presentar a alguien.') + '</p>';
     html += '<div class="card"><div class="who">' + esc(d.other.name) + '</div>' + (d.other.what || d.other.place ? '<div class="what">' + esc([d.other.what, d.other.place].filter(Boolean).join(' · ')) + '</div>' : '') + (d.why ? '<div class="why">' + esc(d.why) + '</div>' : '') + '</div>';
+    var post = function (body) { return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); }); };
+    if (d.agents) html += '<p class="prev">Te llega porque alguien buscaba a una persona como vos y ' + (d.from ? from : 'quien te escribe') + ' pensó en vos. Todavía no se compartió tu nombre ni ningún dato tuyo: eso pasa solo si decís que sí.</p>';
+    if (!d.open && d.done && d.agents) { // ya los presentaron: ¿sirvió?
+      if (d.outcome) { m.innerHTML = html + '<p>Ya nos contaste cómo te fue. Gracias.</p>'; return; }
+      m.innerHTML = html + '<p><b>¿Te sirvió esta presentación?</b> Tu respuesta ayuda a que solo te lleguen las que valen la pena.</p><div class="btns"><button class="yes" data-o="si">Sí, sirvió</button><button class="no" data-o="no">No mucho</button></div><div id="msg" role="status" aria-live="polite"></div>';
+      m.querySelectorAll('button[data-o]').forEach(function (b) { b.addEventListener('click', function () { m.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); post({ outcome: b.getAttribute('data-o') }).then(function () { m.innerHTML = '<div class="done"><h1>Gracias</h1><p>Anotado.</p></div>'; }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }); }); });
+      return;
+    }
     if (!d.open) { m.innerHTML = html + '<p>Esta intro ya está cerrada.</p>'; return; }
     if (d.answer) html += '<p class="prev">Ya respondiste que <b>' + (d.answer === 'si' ? 'sí' : 'no') + '</b>. Si cambiaste de idea, elegí de nuevo.</p>';
     html += '<label for="note">¿Algo que quieras agregar? (opcional)</label><textarea id="note" placeholder="Ej: buenísimo, pero mejor la semana que viene"></textarea>';
+    if (d.agents) html += '<label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0 4px;font-size:14px"><input type="checkbox" id="never" style="width:20px;height:20px;flex:none;margin-top:1px"><span>No quiero que me propongan más presentaciones por esta vía</span></label>';
     html += '<div class="btns"><button class="yes" data-a="si">Sí, presentame</button><button class="no" data-a="no">Ahora no</button></div><div id="msg" role="status" aria-live="polite"></div>';
     m.innerHTML = html;
     m.querySelectorAll('button[data-a]').forEach(function (b) {
       b.addEventListener('click', function () {
         var answer = b.getAttribute('data-a'); m.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
-        fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: answer, note: document.getElementById('note').value.trim() }) })
+        fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: answer, note: document.getElementById('note').value.trim(), never: !!(document.getElementById('never') && document.getElementById('never').checked) }) })
           .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'No se pudo enviar'); }); })
           .then(function () { done(answer); })
           .catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); });
