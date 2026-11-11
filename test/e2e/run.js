@@ -90,6 +90,21 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(await p.locator('.card:has-text("sigue necesitando un contador")').count() === 1, 'pedido de hace 30 días aparece como sin novedad');
     ok(await p.locator('.card:has-text("¿A qué se dedica Sofía Vacía")').count() === 1, 'pide completar el perfil vacío más cercano');
 
+    console.log('Primeros pasos');
+    ok(await p.locator('.ob:has-text("Armá tu red")').count() === 1 && await p.locator('.ob .ob-step.done').count() >= 1, 'Hoy muestra la guía con la agenda ya cargada');
+    ok(await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 1 && /4 de 5/.test(await p.textContent('.ob')), 'el paso en curso es completar a los cercanos, con el avance');
+    await p.click('.ob [data-go=cercanos]'); await wait(400);
+    await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
+    { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.click('#fc button[type=submit]'); await wait(200);
+    ok(await p.isVisible('#f-name-err') && (await p.evaluate(() => location.hash)) === '#/editar/nuevo', 'sin nombre no guarda y lo dice');
+    ok(!(await p.isVisible('#f-by-q')) && await p.isVisible('#f-help'), 'el alta arranca corta: lo demás está en Más detalles');
+    await p.goto(U + '#/ajustes'); await wait(500);
+    ok(await p.locator('.srow').count() >= 6 && await p.locator('[data-go="ajustes/datos"]').count() === 1, 'Ajustes es un índice por grupos');
+    await p.click('[data-act=glos]'); await wait(200); ok(await p.locator('#sheet:has-text("Temperatura")').count() === 1, 'el glosario explica las palabras de la app'); await p.click('#sheet [data-act=close]');
+    await p.goto(U + '#/hoy'); await wait(400);
+
     console.log('Completar perfil con Claude');
     await p.click(`[data-act=profile][data-id="${sofi.id}"]`); await p.fill('#voice', 'Es contadora, busca clientes y juega al pádel');
     await p.click('[data-act=profai]'); await p.waitForFunction(() => document.getElementById('pf-help')?.value, null, { timeout: 5000 }).catch(() => {});
@@ -114,7 +129,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('#sheet [data-act=rcdone]'); await wait(700); d = await data(); ok(d.tasks.find((t) => t.id === rem.id).done === true, 'registrar el mensaje cierra el recordatorio');
 
     console.log('Contacto nuevo presentado por alguien');
-    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.fill('#f-name', 'Dani Nuevo'); await p.fill('#f-by-q', 'ana ab'); await wait(150); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]'); await wait(800);
+    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.fill('#f-name', 'Dani Nuevo'); await p.click('#f-more summary'); await p.fill('#f-by-q', 'ana ab'); await wait(150); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]'); await wait(800);
     d = await data(); const dani = d.contacts.find((c) => c.name === 'Dani Nuevo');
     ok(d.relations.some((r) => [r.a, r.b].sort().join() === [dani.id, ana.id].sort().join()), 'se crea el vínculo con quien lo presentó');
 
@@ -126,7 +141,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/conectar'); await wait(400);
     if (await p.locator('[data-act=dismiss]').count()) {
       await p.click('[data-act=dismiss] >> nth=0'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
-      await p.goto(U + '#/resumen'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
+      await p.goto(U + '#/ajustes/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
       await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
     } else ok(false, 'había sugerencias para descartar');
 
@@ -141,7 +156,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('[data-act=selmode]'); await wait(300); await p.click('[data-act=searchf][data-v="place:Montevideo"]'); await wait(200);
     ok((await p.textContent('#rcount')).startsWith('3 '), 'filtro por ciudad en Buscar');
     await p.goto(U + '#/dinamicas'); await wait(400); ok(await p.locator('.section:has-text("Dónde está tu red") + .card:has-text("Uruguay")').count() === 1, 'Dinámicas muestra dónde está tu red');
-    await p.goto(U + '#/red'); await wait(500); ok(await p.locator('#colorby option[value=pais]').count() === 1, 'el mapa se puede colorear por país');
+    await p.goto(U + '#/red'); await wait(500); if (await p.locator('[data-act=mapadv]').count()) { await p.click('[data-act=mapadv]'); await wait(200); } ok(await p.locator('#colorby option[value=pais]').count() === 1, 'el mapa se puede colorear por país');
 
     console.log('Zoom en mapas');
     await p.goto(U + '#/red'); await wait(600);
@@ -429,7 +444,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/dinamicas'); await wait(600); ok(await p.locator('.section:has-text("Lo que te dio tu red")').count() === 1, 'Dinámicas: lo que te dio tu red por trimestre');
 
     console.log('Red de un socio');
-    await p.goto(U + '#/resumen'); await wait(900);
+    await p.goto(U + '#/ajustes/conexiones'); await wait(900);
     const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 8000 }).catch(() => null), p.click('[data-act=sharenet]')]);
     const sh = dl ? JSON.parse(require('fs').readFileSync(await dl.path(), 'utf8')) : null;
     ok(sh && sh.kind === 'red-share' && sh.people.length && !JSON.stringify(sh).includes('5555') && !JSON.stringify(sh).includes('ana@abre.com'), 'descarga tu red sin teléfonos ni mails');
@@ -705,7 +720,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let md2 = (await mget('/api/all')).body; const hc = md2.contacts.find((c) => c.host);
       const ya = (await msend('POST', '/api/contact', { name: hc.name, closeness: 3, company: 'Su empresa' })).body;
       await msend('POST', '/api/interaction', { date: '2026-09-01', contactIds: [hc.id], summary: 'charla con quien me invitó' });
-      await mp.goto(U + '#/resumen'); await mp.reload(); await mp.waitForTimeout(1500);
+      await mp.goto(U + '#/ajustes/cuenta'); await mp.reload(); await mp.waitForTimeout(1500);
       ok(await mp.locator('[data-act=xhost]').count() === 1 && await mp.locator('text=Parece que ya tenías otra ficha suya').count() === 1, 'la invitada ve quién es en su red quien la invitó, y si parece tener otra ficha suya');
       await mp.click('[data-act=xhost]'); await mp.waitForTimeout(300);
       ok(await mp.locator(`.cpick[data-cp="xh-c"] .cp-chip:has-text("${hc.name}")`).count() === 1 && await mp.locator('#xh-merge').count() === 1, 'y puede elegir esa ficha');
@@ -777,6 +792,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(allReqs.some((u) => /since=/.test(u)), 'al volver a abrir pide solo los cambios');
     ok(await p.locator('#results:has-text("Caro Renombrada")').count() === 1, 'trae el cambio hecho en otro lado');
     await p.goto(U + '#/conectar'); await wait(400); ok(await p.locator('.section:has-text("Pedidos abiertos · 0")').count() === 1, 'lo borrado en otro lado desaparece');
+
+    console.log('Encuentro: crear a la persona ahí mismo');
+    await p.goto(U + '#/encuentro'); await wait(500); await p.fill('#e-who-q', 'Zoe Recién'); await wait(200); await p.click('[data-act=cpnew]'); await wait(700);
+    await p.click('[data-act=edate][data-v="1"]'); await p.fill('#e-sum', 'Café en el centro'); await p.click('#fe button[type=submit]'); await wait(900);
+    { const dd = await p.evaluate(() => fetch('/api/all').then((r) => r.json())); const z = dd.contacts.find((c) => c.name === 'Zoe Recién'); const it = z && dd.interactions.find((i) => (i.contactIds || []).includes(z.id));
+      ok(z && it && it.summary === 'Café en el centro' && it.date === days(-1), 'encuentro con alguien nuevo: se crea el contacto y queda el encuentro de ayer');
+      ok(z && (await p.evaluate(() => location.hash)) === '#/contacto/' + z.id && await p.locator('.add-row [data-act=addfavor]').count() === 1 && await p.locator('[data-act=xinvite]').count() === 0, 'la ficha nueva junta lo vacío en "Sumar a la ficha" y no ofrece invitar todavía'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

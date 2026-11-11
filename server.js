@@ -830,7 +830,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
       await setSetting('shareOthers', on);
       if (on && !was) { // cambia lo que aceptaron al crear la cuenta: se les avisa
         const host = await hostName();
-        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Resumen.`, url: '/#/resumen' })).catch(() => {});
+        for (const u of (await allUsers()).filter((x) => x.status === 'active')) runAs(u.id, () => pushAll({ title: 'Cambió quién ve tu red', body: `Desde ahora los otros invitados de ${host} también ven tu red (nombre, rubro, qué ofrece y ciudad). Mirá Ajustes › Tu cuenta.`, url: '/#/ajustes/cuenta' })).catch(() => {});
       }
     }
     res.json({ ok: true });
@@ -994,7 +994,7 @@ async function snapshot(reason) {
 async function mailBackup(data) {
   if (!isAdmin() || !process.env.SMTP_URL || !process.env.BACKUP_EMAIL) return false; // el mail de backups es del dueño: la red de un invitado no se le manda
   const t = nodemailer.createTransport(process.env.SMTP_URL);
-  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Resumen → Tus datos → Restaurar.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
+  await t.sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL, to: process.env.BACKUP_EMAIL, subject: `Red · backup ${localDate()}`, text: `Backup automático de Red: ${Object.entries(countsOf(data)).map(([k, v]) => `${v} ${k}`).join(', ')}.\nPara restaurarlo: Ajustes → Tus datos → Restaurar desde archivo.`, attachments: [{ filename: `red-backup-${localDate()}.json`, content: JSON.stringify(data) }] });
   return true;
 }
 app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
