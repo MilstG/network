@@ -12,15 +12,14 @@ const fails = []; let checks = 0;
 const ok = (cond, msg) => { checks++; if (!cond) { fails.push(msg); console.log('  ✗ ' + msg); } else console.log('  ✓ ' + msg); };
 
 // Claude simulado: responde según qué se le pide
-const mock = http.createServer((req, res) => {
-  let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
-    const j = JSON.parse(b || '{}'); const sys = typeof j.system === 'string' ? j.system : JSON.stringify(j.system || ''); const msg = JSON.stringify(j.messages || '') + (typeof j.system === 'string' ? '' : sys); // el contexto de la red llega como bloque de sistema
+function reply(j) {
+    const sys = typeof j.system === 'string' ? j.system : JSON.stringify(j.system || ''); const msg = JSON.stringify(j.messages || '') + (typeof j.system === 'string' ? '' : sys); // el contexto de la red llega como bloque de sistema
     if (j.tools) { // copiloto: pide herramientas una vez y después responde con lo que le devolvieron
       const last = j.messages[j.messages.length - 1]; const results = Array.isArray(last.content) && last.content.some((c) => c.type === 'tool_result');
-      const q = typeof last.content === 'string' ? last.content : ''; let out = { content: [{ type: 'text', text: 'Respuesta lenta de prueba.' }], stop_reason: 'end_turn' };
+      const q = typeof last.content === 'string' ? last.content : last.content.filter((c) => c.type === 'text').map((c) => c.text).join(' '); let out = { content: [{ type: 'text', text: 'Respuesta lenta de prueba.' }], stop_reason: 'end_turn' };
       if (results) out = { content: [{ type: 'text', text: 'Encontré a ' + (JSON.stringify(last.content).match(/Caro Chef/) || ['nadie'])[0] + '. Te dejé listo el contacto y el pendiente.' }], stop_reason: 'end_turn' };
       else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
-      return setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(out)); }, /lento/.test(q) ? 1500 : 0);
+      return { out, ms: /lento/.test(q) ? 1500 : 0 };
     }
     let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
     if (slow) text = 'Respuesta lenta de prueba.';
@@ -30,7 +29,25 @@ const mock = http.createServer((req, res) => {
     else if (/Armá su ficha de contacto/.test(sys)) { const ana = +(msg.match(/(\d+): Ana Abre/) || [])[1]; text = JSON.stringify(/crucé a Beto/.test(msg) ? { name: 'Beto Local', methods: [{ type: 'email', value: 'beto@local.com' }], canHelp: 'alquileres', closeness: 2 } : { name: 'Juan Pérez', rubros: [{ name: 'Legal', role: 'abogado societario' }], canHelp: 'armar sociedades para startups', city: 'Buenos Aires', country: 'Argentina', methods: [{ type: 'whatsapp', value: '+5491155551234' }, { type: 'email', value: 'juan@estudio.com' }, { type: 'fax', value: '123' }], birthday: '3/4', closeness: 2, introducedById: ana, notes: 'Lo conocí en el cumple de Ana' }); }
     else if (/qué contactos de su red hacen algo/.test(msg)) { const id = +(msg.match(/#(\d+) Caro/) || [])[1]; text = JSON.stringify({ understood: 'gente de cocina', related: ['gastronomía'], matches: [{ id, fit: 'hace', why: 'Es chef y busca socio gastronómico', via: null }, { id: 99999, fit: 'hace', why: 'no existe' }], seekers: [], missing: '' }); }
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
-    setTimeout(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ content: [{ type: 'text', text }], stop_reason: 'end_turn' })); }, slow ? 1500 : 0);
+    return { out: { content: [{ type: 'text', text }], stop_reason: 'end_turn' }, ms: slow ? 1500 : 0 };
+}
+// Lo que le llegó al Claude simulado (para ver qué modelo se usó, si hubo cache, si fue por lotes)
+const calls = []; const batches = new Map(); const USAGE = { input_tokens: 2000, output_tokens: 500 };
+const mock = http.createServer((req, res) => {
+  let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
+    const json = (o, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    const bm = req.url.match(/\/v1\/messages\/batches(?:\/([^/]+))?(\/results)?$/);
+    if (bm && req.method === 'POST') { const id = 'batch_' + (batches.size + 1); batches.set(id, JSON.parse(b).requests); calls.push({ kind: 'batch', n: batches.get(id).length }); return json({ id, processing_status: 'in_progress' }); }
+    if (bm && bm[2]) { // resultados: una línea por pedido. Las etiquetas por lote sí traen algo, para ver que se aplican
+      calls.push({ kind: 'results', id: bm[1] }); res.writeHead(200, { 'content-type': 'application/x-jsonl' });
+      return res.end((batches.get(bm[1]) || []).map((q) => { const sys = JSON.stringify(q.params.system); let { out } = reply(q.params);
+        if (/normalizar perfiles/.test(sys)) out = { content: [{ type: 'text', text: JSON.stringify(Object.fromEntries([...JSON.stringify(q.params.messages).matchAll(/#(\d+) /g)].map((m) => [m[1], { offers: ['por lote'], seeks: [], interests: [], sectors: [] }]))) }], stop_reason: 'end_turn' };
+        return JSON.stringify({ custom_id: q.custom_id, result: { type: 'succeeded', message: { ...out, model: q.params.model, usage: USAGE } } }); }).join('\n'));
+    }
+    if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
+    const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
+    calls.push({ kind: 'message', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1 });
+    const { out, ms } = reply(j); setTimeout(() => json({ ...out, model: j.model, usage: USAGE }), ms);
   });
 });
 
@@ -40,7 +57,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -248,6 +265,48 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       for (const t of await api('GET', '/api/tokens')) if ([mk.id, sk.id].includes(t.id)) await api('DELETE', '/api/tokens/' + t.id);
       ok((await rpc(mk.token, { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status === 401, 'al revocar el token, el conector deja de andar'); }
 
+    console.log('Gasto de IA');
+    { const post = (url, body) => fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+      const msgs = () => calls.filter((c) => c.kind === 'message');
+      // lo automático va por lotes
+      const nb = calls.filter((c) => c.kind === 'batch').length;
+      const lote = await api('POST', '/api/contact', { name: 'Lola Lote', closeness: 2, canHelp: 'etiquetas' }); await wait(6500);
+      const tagged = (await data()).contacts.find((c) => c.id === lote.id);
+      ok(calls.filter((c) => c.kind === 'batch').length > nb && calls.some((c) => c.kind === 'results') && (tagged.ai?.offers || [])[0] === 'por lote', 'el etiquetado automático va por lotes y las etiquetas llegan solas');
+      { const r = (await api('GET', '/api/admin')).usage.routes.find((x) => x.route === 'etiquetado'); ok(!!r && r.cost > 0, 'lo pedido por lotes queda en el registro de gasto'); }
+      await api('DELETE', `/api/contact/${lote.id}?hard=1`);
+      // copiloto: modelo según el pedido y cache de la conversación
+      let n = msgs().length; await post('/api/ai/agent', { message: '¿Qué pendientes tengo?' });
+      ok(msgs().length === n + 1 && /haiku/.test(msgs().at(-1).model) && msgs().at(-1).cached, 'una consulta simple al copiloto va al modelo rápido, con la conversación marcada para cache');
+      n = msgs().length; await post('/api/ai/agent', { message: 'anotá que conocí a Nico, sommelier' });
+      ok(msgs().length === n + 2 && msgs().slice(-2).every((c) => /sonnet/.test(c.model) && c.cached && c.marks === 1), 'lo que cambia algo va al modelo principal, y cada vuelta lleva una sola marca de cache');
+      await api('PUT', '/api/admin/settings', { agentFast: false }); await post('/api/ai/agent', { message: '¿Qué pendientes tengo?' });
+      ok(/sonnet/.test(msgs().at(-1).model), 'el modelo rápido del copiloto se puede apagar'); await api('PUT', '/api/admin/settings', { agentFast: true });
+      ok((await api('GET', '/api/admin')).agent.asks >= 3, 'queda la cuenta de pedidos al copiloto');
+      // lo que no cambió no se vuelve a pedir
+      n = msgs().length; const b1 = await (await post('/api/ai/brief', { contactId: beto.id })).json(); const b2 = await (await post('/api/ai/brief', { contactId: beto.id })).json();
+      ok(msgs().length === n + 1 && b1.text === b2.text && msgs().at(-1).effort === 'low', 'un brief repetido sale de lo guardado, sin volver a llamar a Claude');
+      await api('POST', '/api/interaction', { date: days(0), contactIds: [beto.id], summary: 'Café nuevo', pending: '' }); await post('/api/ai/brief', { contactId: beto.id });
+      ok(msgs().length === n + 2, 'si hubo un encuentro nuevo, el brief se vuelve a armar');
+      { const it = (await data()).interactions.find((i) => i.summary === 'Café nuevo'); if (it) await api('DELETE', '/api/interaction/' + it.id); }
+      // presupuesto
+      let adm = await api('GET', '/api/admin'); ok(adm.budget.spent > 0 && adm.settings.aiBudget === null && adm.settings.aiCapUsd === 5, 'la administración muestra el gasto del mes y los topes');
+      ok((await post('/api/admin/settings', {})).status === 404 && (await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ aiBudget: 'mucho' }) })).status === 400, 'el presupuesto tiene que ser un monto');
+      await api('PUT', '/api/admin/settings', { aiBudget: '0,01' }); n = msgs().length;
+      ok((await post('/api/ai/brief', { contactId: ana.id })).status === 200 && msgs().length === n + 1, 'pasado el presupuesto, lo que pedís vos sigue andando');
+      const nb2 = calls.filter((c) => c.kind === 'batch').length; const l2 = await api('POST', '/api/contact', { name: 'Tito Tarde', closeness: 2, canHelp: 'nada' }); await wait(5000);
+      ok(calls.filter((c) => c.kind === 'batch').length === nb2 && msgs().length === n + 1, 'pero las tareas automáticas quedan en pausa');
+      await api('DELETE', `/api/contact/${l2.id}?hard=1`);
+      await api('PUT', '/api/admin/settings', { aiBudgetHard: true });
+      const cut = await post('/api/ai/agent', { message: 'hola' }); ok(cut.status === 429 && /presupuesto/.test((await cut.json()).error), 'con el corte total, tampoco sale lo tuyo');
+      await api('PUT', '/api/admin/settings', { aiBudget: '', aiBudgetHard: false });
+      ok((await post('/api/ai/agent', { message: 'hola' })).status === 200, 'sin presupuesto no hay corte');
+      await p.goto(U + '#/admin'); await wait(1200); await p.click('[data-act=xtab][data-v=uso]'); await wait(300);
+      ok(await p.locator('#xbudget').count() === 1 && await p.locator('#xcapusd').inputValue() === '5' && await p.locator('[data-act=xagentfast]').isChecked() && await p.locator('.row.small:has-text("Copiloto")').count() >= 1, 'los controles de gasto están en Administración');
+      await p.fill('#xbudget', '20'); await p.click('[data-act=xbudget]'); await wait(900);
+      ok(await p.locator('[role=progressbar]').count() === 1 && (await api('GET', '/api/admin')).settings.aiBudget === 20, 'al poner un presupuesto se ve cuánto va');
+      await api('PUT', '/api/admin/settings', { aiBudget: '' }); }
+
     console.log('¿Quién hace…?');
     const gabi = await api('POST', '/api/contact', { name: 'Gabi Gastro', closeness: 3, seeks: 'un local comercial' });
     await p.goto(U + '#/buscar'); await p.reload(); await wait(1200); await p.fill('#q', 'local comercial'); await wait(200);
@@ -443,6 +502,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null }); await api('PUT', '/api/admin/settings', { aiCap: 0 });
     ok((await api('GET', '/api/admin')).settings.aiCap === 0 && (await msend('POST', '/api/ai/ask', { question: 'otra' })).status === 429, 'un tope general de 0 apaga la IA de los invitados');
     await api('PUT', '/api/admin/settings', { aiCap: 300 });
+    ok((await msend('POST', '/api/ai/ask', { question: 'con tope en dólares' })).status === 200, 'con el tope de consultas repuesto, vuelve a usar la IA');
+    await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await wait(200);
+    ok((await msend('POST', '/api/ai/ask', { question: 'otra más' })).status === 429, 'el tope en dólares por invitado también corta');
+    await api('PUT', '/api/admin/settings', { aiCapUsd: '5' });
     ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null, status: 'paused' });
     ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');
