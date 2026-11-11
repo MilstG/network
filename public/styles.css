@@ -300,7 +300,6 @@ svg.zoomed:active{cursor:grabbing}
 .ob-n.ok{width:24px;height:24px;background:var(--tg-bg);color:var(--tg)}
 .ob-n.ok svg{width:14px;height:14px}
 .ob-slot{width:28px;height:28px;border-radius:14px;border:1px dashed var(--dim);flex:none}
-.ob-demo{margin-top:10px;border-style:dashed;color:var(--tx2)}
 .ob-sample{margin-top:12px;border-color:var(--banner-bd);background:var(--banner-bg);color:var(--banner-tx)}
 .cerc-bar{position:sticky;bottom:0;display:flex;gap:12px;align-items:center;margin:16px -16px 0;padding:12px 16px calc(12px + var(--safe-b));background:var(--nav);border-top:1px solid var(--line)}
 .cerc .selbox{border-radius:11px}
@@ -321,3 +320,20 @@ details.more[open]>summary::after{transform:translateY(-30%) rotate(-135deg)}
 .add-row{margin-bottom:4px}
 .add-chip{border-style:dashed;background:transparent;color:var(--tx2);font:inherit;font-size:12px;padding:8px 12px;min-height:36px}
 details.more>summary::before,details.more[open]>summary::before{content:none}
+
+/* Recorrido guiado: la pantalla se oscurece, queda a la vista una sola cosa y una tarjeta la explica */
+.tour-invite{margin-top:12px;border-color:var(--teal);gap:12px}
+.tour{position:fixed;inset:0;z-index:40}
+.tour-hole{position:fixed;border-radius:14px;box-shadow:0 0 0 200vmax rgba(8,10,14,.72);outline:2px solid var(--teal);outline-offset:0;transition:left .25s,top .25s,width .25s,height .25s;pointer-events:none}
+.tour.center .tour-hole{outline:none}
+.tour-card{position:fixed;padding:16px;box-shadow:0 12px 40px var(--shadow);border-color:var(--line2);animation:up .2s ease-out}
+.tour.center .tour-card{left:50%;top:50%;transform:translate(-50%,-50%);width:min(360px,calc(100vw - 32px));animation:none}
+.tour-card h2{margin:0 0 6px;font-size:18px}
+.tour-card p{margin:0;line-height:1.5;color:var(--tx2)}
+.tour-n{margin-bottom:4px}
+.tour-dots{display:flex;gap:6px;margin-top:12px}
+.tour-dots span{width:6px;height:6px;border-radius:3px;background:var(--line2);transition:width .2s}
+.tour-dots span.on{width:18px;background:var(--teal)}
+.tour-actions{margin-top:14px;gap:8px}
+.tour-skip{border:none;color:var(--mut);padding:0 8px}
+body.touring{overflow:hidden}
