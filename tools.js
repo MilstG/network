@@ -34,6 +34,8 @@ function view(d, env) {
   const cad = (c) => core.cadenceOf(c, env.cadences);
   // 1 = justo en el ritmo; más = se enfría. null si nunca hablaron o si pidió no seguirla.
   const temp = (c) => (c.quiet || !last.has(c.id) ? null : daysBetween(last.get(c.id), env.today) / cad(c));
+  // vigencia: qué tan al día están el vínculo y los datos (core.vigencia)
+  const vig = (c) => core.vigencia(c, { today: env.today, last: last.get(c.id), cadence: cad(c) });
   const name = (id) => (byId.get(+id) || {}).name || '';
   const rubros = (c) => (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
   const line = (c) => {
@@ -43,11 +45,12 @@ function view(d, env) {
     p.push(CLOSE[(c.closeness || 2) - 1]);
     const off = c.canHelp || (ai.offers || []).join(', '); if (off) p.push('ofrece: ' + str(off, 90));
     const sk = c.seeks || (ai.seeks || []).join(', '); if (sk) p.push('busca: ' + str(sk, 90));
+    const vn = core.vigenciaNotes(vig(c)); if (vn.length) p.push(vn.join(', '));
     const t = temp(c);
     if (last.has(c.id)) p.push(`hablaron hace ${daysBetween(last.get(c.id), env.today)} días${t != null && t >= 1 ? ' (se enfría)' : ''}`);
     return p.join(' · ');
   };
-  return { byId, last, cad, temp, name, rubros, line };
+  return { byId, last, cad, temp, vig, name, rubros, line };
 }
 const taskTitle = (t, v) => (t.type === 'escribir' && v.name(t.contactId) ? `Escribirle a ${first(v.name(t.contactId))}${t.reason ? ': ' + t.reason : ''}` : t.title || '(sin título)');
 const visibleTask = (t, v) => !t.contactId || v.byId.has(+t.contactId);
@@ -160,9 +163,11 @@ const TOOLS = [
       const v = view(d, env); const c = person(a.id, d, env); if (c.stub) throw fail('Ese contacto todavía no existe.');
       const adj = new Map(); const rel = new Map();
       d.relation.forEach((r) => { if (!v.byId.has(+r.a) || !v.byId.has(+r.b)) return; [[+r.a, +r.b], [+r.b, +r.a]].forEach(([x, y]) => { if (!adj.has(x)) adj.set(x, new Set()); adj.get(x).add(y); }); rel.set(pairKey(r.a, r.b), r); });
-      const p = core.warmPath(d.contact, adj, c.id, (x, y) => core.linkCost(rel.get(pairKey(x, y)), env.today));
-      if (!p || p.path.length <= 2) return { text: `A ${c.name} llegás directo: es ${CLOSE[(c.closeness || 2) - 1]} tuyo.` };
-      return { text: `Camino más cálido hasta ${c.name}: vos → ${p.path.slice(1).map((x) => `${v.name(x)} (#${x}, ${CLOSE[(v.byId.get(x).closeness || 2) - 1]})`).join(' → ')}. Conviene pedirle la intro a ${v.name(p.path[1])}.` };
+      const p = core.warmPath(d.contact, adj, c.id, (x, y) => core.linkCost(rel.get(pairKey(x, y)), env.today), (x) => core.vigenciaCost(v.vig(x)));
+      const link = (x) => core.VIG_LINK_LABEL[v.vig(v.byId.get(+x)).link];
+      const notes = core.vigenciaNotes(v.vig(c)); const warn = notes.length ? ` Ojo: ${notes.join(' y ')}; conviene confirmarlo antes.` : '';
+      if (!p || p.path.length <= 2) return { text: `A ${c.name} llegás directo: es ${CLOSE[(c.closeness || 2) - 1]} tuyo (${link(c.id)}).${warn}` };
+      return { text: `Camino más cálido hasta ${c.name}: vos → ${p.path.slice(1).map((x) => `${v.name(x)} (#${x}, ${CLOSE[(v.byId.get(x).closeness || 2) - 1]})`).join(' → ')}. Conviene pedirle la intro a ${v.name(p.path[1])} (${link(p.path[1])}).${warn}` };
     },
   },
 

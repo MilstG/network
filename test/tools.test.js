@@ -59,6 +59,17 @@ test('camino: por quién llegar', async () => {
   assert.match((await runTool('camino_hasta', { id: 1 }, env)).text, /llegás directo/);
 });
 
+test('camino y fichas con vigencia: por quién viste hace poco, y avisa si lo que busca está viejo', async () => {
+  const env = envOf(); env.d.contact.push({ id: 4, name: 'Dani Lejos', closeness: 1, seeks: 'inversor', seeksAt: '2026-01-15', createdAt: '2025-01-01' });
+  env.d.relation.push({ id: 11, a: 1, b: 4 }, { id: 12, a: 3, b: 4 }); // Ana (cercana) o Caro (colega, vista hace 22 días)
+  env.d.interaction[0].date = '2025-06-01'; // a Ana no la ves hace más de un año: pesa más que un nivel de cercanía
+  const t = (await runTool('camino_hasta', { id: 4 }, env)).text;
+  assert.match(t, /pedirle la intro a Caro Chef \(hablaron hace poco\)/);
+  assert.match(t, /lo que busca puede ya no estar vigente/);
+  assert.match((await runTool('camino_hasta', { id: 1 }, env)).text, /llegás directo.*hace más de un año que no hablan/);
+  assert.match((await runTool('buscar_contactos', { consulta: 'dani' }, env)).text, /lo que busca puede ya no estar vigente/);
+});
+
 test('ritmo: fijarlo, volver al de la cercanía y dejar de seguir', async () => {
   const env = envOf();
   assert.match((await runTool('actualizar_contacto', { id: 1, ritmo_dias: 90 }, env)).text, /Actualizado Ana Abre/);

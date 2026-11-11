@@ -479,9 +479,29 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(!lmJson.includes('5550199') && !lmJson.includes('0300') && !lmJson.includes('nota secreta') && !lmJson.includes('Pedro') && lm.people.every((x) => !('h' in x)), 'sin teléfonos, notas, contactos privados ni huellas de las que sacar un teléfono');
     const lc = d.contacts.find((c) => c.id === lau.id);
     ok(lc && lc.closeness === 4 && lc.memberId === lm.member, 'tu invitada queda como Cercano en tu red');
+    // vigencia: con el aviso nuevo, ve en rangos si está en contacto; nunca fechas ni lo que hablaron
+    const ines = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Inés Arquitecta');
+    await msend('POST', '/api/interaction', { date: '2026-01-02', contactIds: [ines.id], summary: 'charla reservada sobre el local' });
+    await msend('POST', '/api/interaction', { date: new Date().toISOString().slice(0, 10), contactIds: [ines.id], summary: 'café' });
+    d = await data(); let vm = (d.members || [])[0]; let vmJson = JSON.stringify(vm || {});
+    ok(vm.people.find((x) => x.n === 'Inés Arquitecta').vg === 'vigente' && vm.people.every((x) => ['vigente', 'tibia', 'vieja', 'sin_registro'].includes(x.vg)), 've si tu invitada está en contacto con su gente, en rangos');
+    ok(!vmJson.includes('2026-01-02') && !vmJson.includes('reservada'), 'sin fechas ni lo que hablaron');
+    ok((await mget('/api/account')).body.vig === true && (await api('GET', '/api/admin')).users[0].vig === true, 'quien entra con el aviso nuevo lo comparte, y se ve en Tu cuenta y en Administración');
+    ok((await msend('POST', '/api/account/vig', { on: false })).status === 200, 'la invitada lo puede apagar');
+    d = await data(); vm = (d.members || [])[0];
+    ok(vm.people.every((x) => !('vg' in x)) && (await api('GET', '/api/admin')).users[0].vigAsked === true, 'apagado, ya no lo ves');
+    ok(!!(await api('POST', '/api/account/vig', { on: true })).error, 'quien administra no puede prenderlo por ella');
+    { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`UPDATE items SET data = data - 'vig' || '{"notice":{"v":1}}'::jsonb WHERE kind='user'`); await c.end(); }
+    await mp.reload(); await mp.waitForTimeout(1500);
+    ok(await mp.locator('.sheet:has-text("si estás en contacto")').count() === 1, 'a quien entró con el aviso viejo se le pregunta una vez');
+    await mp.click('[data-act=xvigask][data-v=on]'); await mp.waitForTimeout(500);
+    d = await data(); vm = (d.members || [])[0];
+    ok(vm.people.find((x) => x.n === 'Inés Arquitecta').vg === 'vigente' && (await mget('/api/me')).body.vigAsk === false, 'al aceptarlo lo ves, y no se le vuelve a preguntar');
+    ok(((await mget('/api/account')).body.vig) === true, 'su cuenta dice que lo comparte');
     await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500);
     await p.fill('#xq', 'arquitecta'); await wait(400);
     ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1, 'buscar en redes extendidas encuentra a su gente');
+    ok(await p.locator('#xres .card:has-text("Inés Arquitecta"):has-text("hablaron hace poco")').count() === 1, 'dice si tu invitada está en contacto con esa persona');
     await p.fill('#xq', ''); await p.click('[data-act=xchip][data-v=comun]'); await wait(500);
     ok(await p.locator('#xres .card:has-text("Carlos C.")').count() === 1 && await p.locator('#xres [data-go^="contacto/"]').count() === 1, 'marca a quién ya tenés en tu red');
     await p.click('[data-act=xchip][data-v=todos]'); await wait(200);

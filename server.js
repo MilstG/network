@@ -206,7 +206,7 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')) }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')), vigAsk: !!a?.user && a.user.vig == null }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
@@ -378,7 +378,11 @@ app.post('/api/public/request/:token', asTenant(byRequestLink, async (req, res, 
 
 // ---------- usuarios e invitaciones ----------
 // Cada invitado es una fila kind='user' en public (nombre, mail, contraseña con scrypt, estado) y tiene su red en el esquema u<id>.
-const NOTICE_VERSION = 1; // versión del aviso que aceptan al crear la cuenta (qué ve de su red quien los invitó)
+const NOTICE_VERSION = 2; // versión del aviso que aceptan al crear la cuenta (qué ve de su red quien los invitó)
+// Versión 2: además, en rangos, si el invitado está en contacto con cada persona (vigencia del vínculo). Quien entró con
+// la versión 1 lo elige (vig: true/false; sin elegir no se comparte); cualquiera lo puede apagar en Tu cuenta.
+const VIG_NOTICE = 2;
+const sharesVig = (u) => !!u && u.vig === true;
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
 async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
@@ -440,7 +444,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     let uid = null;
     try {
       const salt = crypto.randomBytes(16).toString('hex');
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now } }])).rows[0].id;
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: true }])).rows[0].id;
       await ensureSchema(uid);
       const host = await hostName();
       await runAs(uid, async () => { await insert('contact', { name: host, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
@@ -465,19 +469,29 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
 // de la que se pueda sacar el teléfono.
 const contactKeys = (c) => [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
 const netCache = new Map(); // uid → { key, people, keys (no salen del servidor), total, privates }
+// vg (solo si el invitado lo aceptó): qué tan vigente está su vínculo con esa persona, en rangos ('vigente', 'tibia',
+// 'vieja', 'sin_registro'). Sale de sus encuentros, pero nunca viajan fechas ni lo que hablaron.
 async function memberNetwork(uid) {
+  const vig = sharesVig(await userById(uid)); const today = localDate();
   return runAs(uid, async () => {
-    const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
-    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '');
+    const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact', 'interaction')`)).rows[0];
+    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : ''); // la vigencia cambia con los días
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
-    const { rows } = await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
-    const cs = rows.map((r) => r.data).filter((c) => !c.host); // quien lo invitó no cuenta como "su red"
+    const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
+    const cs = rows.filter((r) => !r.data.host).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red"
     const shown = cs.filter((c) => !c.private && c.name);
+    const last = new Map(); let cads = null;
+    if (vig) {
+      const { rows: ints } = await pool.query(`SELECT data FROM items WHERE kind='interaction'`); cads = await getSetting('cadences');
+      ints.forEach((r) => { const d = String(r.data.date || '').slice(0, 10); (r.data.contactIds || []).forEach((x) => { if (d && (!last.has(+x) || d > last.get(+x))) last.set(+x, d); }); });
+    }
     const people = shown.map((c) => {
       const rub = (c.rubros || []).filter((r) => r && r.name);
-      return { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
+      const p = { n: String(c.name).slice(0, 120), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
+      if (vig) p.vg = core.vigencia(c, { today, last: last.get(c.id), cadence: core.cadenceOf(c, cads) }).link;
+      return p;
     });
-    const out = { key, people, keys: shown.map(contactKeys), total: cs.length, privates: cs.filter((c) => c.private).length };
+    const out = { key, people, keys: shown.map(contactKeys), total: cs.length, privates: cs.filter((c) => c.private).length, vig };
     netCache.set(uid, out); return out;
   });
 }
@@ -494,7 +508,8 @@ async function membersFor() {
   const groups = new Map(); let gi = 0;
   for (const u of vis) {
     const net = await memberNetwork(u.id);
-    const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); return { ...p, g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
+    // la vigencia (vg) la aceptaron mostrársela a quien los invitó, no a los otros invitados
+    const people = net.people.map((p, i) => { const ks = net.keys[i]; let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g)); const { vg, ...rest } = p; return { ...(me === 0 ? p : rest), g, m: ks.map((k) => mine.get(k)).find(Boolean) || null }; });
     list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, people, key: net.key });
   }
   return { key: sha256(list.map((x) => [x.member, x.key, x.status, x.from].join(':')).join('|') + '|' + vk.n + '|' + (vk.t ? new Date(vk.t).toISOString() : '')).slice(0, 16), list, share };
@@ -662,7 +677,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
     const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
     res.json({
@@ -740,7 +755,17 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt });
+    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null });
+  } catch (e) { next(e); }
+});
+// Compartir o no con quien te invitó si estás en contacto con cada persona (en rangos). Aceptarlo es aceptar el aviso 2.
+app.post('/api/account/vig', async (req, res, next) => {
+  try {
+    if (isAdmin()) return res.status(400).json({ error: 'Esto lo elige cada invitado' });
+    const on = req.body.on === true; const u = als.getStore().user;
+    const patch = on ? { vig: true, notice: { v: Math.max(VIG_NOTICE, +u.notice?.v || 0), at: new Date().toISOString() } } : { vig: false };
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, patch]);
+    netCache.delete(u.id); res.json({ ok: true, vig: on });
   } catch (e) { next(e); }
 });
 app.post('/api/account/password', async (req, res, next) => {
