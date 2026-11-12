@@ -75,6 +75,29 @@ test('parseCsv: Google Contacts, Outlook y CSV con punto y coma', () => {
   assert.equal(s.length, 1); assert.equal(s[0].name, 'Paz; Diego');
 });
 
+test('importar: los favoritos de Google quedan marcados (vCard y CSV)', () => {
+  const v = K.parseVcf('BEGIN:VCARD\nFN:Ana\nCATEGORIES:myContacts,starred\nEND:VCARD\nBEGIN:VCARD\nFN:Beto\nCATEGORIES:myContacts\nEND:VCARD\nBEGIN:VCARD\nFN:Caro\nEND:VCARD');
+  assert.deepEqual(v.map((c) => !!c.starred), [true, false, false]);
+  const now = K.parseCsv('First Name,Last Name,Labels\nAna,Paz,* starred ::: * myContacts\nBeto,Gil,* myContacts\n');
+  const old = K.parseCsv('Name,Group Membership\nAna Paz,* My Contacts ::: * Starred\n');
+  assert.deepEqual([...now, ...old].map((c) => !!c.starred), [true, false, true]);
+  assert.ok(!('starred' in now[1]), 'a quien no es favorito no se le agrega el campo');
+  const lib = require('../lib.js'); assert.equal(lib.cleanImported(now[0]).starred, true, 'el servidor lo guarda al importar'); assert.ok(!('starred' in lib.cleanImported(now[1])));
+});
+
+test('agenda recién importada: quién parece cercano y quién es un servicio', () => {
+  for (const n of ['Plomero Carlos', 'Carlos (plomero)', 'Taxi aeropuerto', 'Pizza Los Hornos', 'Cerrajero 24hs', 'Veterinaria', 'Dentista', '+54 9 11 5555 1234', 'juan@gmail.com'])
+    assert.equal(K.serviceName(n), true, n);
+  for (const n of ['Martín García', 'Mamá', 'Juan Pizzi', 'Ana Vetere', 'Lucía Banco', 'Ana Guardia', 'María Peluffo'])
+    assert.equal(K.serviceName(n), false, n + ' es una persona');
+  const ph = (v) => ({ type: 'phone', value: v });
+  const fav = { name: 'Ana', starred: true, methods: [ph('1')] }, cumple = { name: 'Beto', birthday: '3/4', methods: [ph('2')] };
+  const dos = { name: 'Caro', methods: [ph('3'), { type: 'email', value: 'c@x.com' }] }, solo = { name: 'Dani', methods: [ph('4')] };
+  const plomero = { name: 'Plomero Carlos', birthday: '1/1', notes: 'el del baño', methods: [ph('5'), ph('6')] };
+  const order = [solo, plomero, dos, cumple, fav].sort((a, b) => K.agendaScore(b) - K.agendaScore(a)).map((c) => c.name);
+  assert.deepEqual(order, ['Ana', 'Beto', 'Caro', 'Dani', 'Plomero Carlos'], 'favorito, cumpleaños, varios medios, nada; el servicio al fondo aunque tenga datos');
+});
+
 test('parseVcf: el cargo sin empresa no se pierde (y TITLE antes de ORG queda junto)', () => {
   const v = 'BEGIN:VCARD\r\nFN:Lía Sola\r\nTEL:111\r\nTITLE:CFO\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Tomás Antes\r\nTITLE:Enólogo\r\nORG:Bodega Sur\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Nadie Nada\r\nTITLE:  \r\nEND:VCARD';
   const [l, t, n] = K.parseVcf(v);

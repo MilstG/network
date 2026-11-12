@@ -71,7 +71,7 @@ const mock = http.createServer((req, res) => {
     }
     if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
     const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
-    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1 });
+    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
     // API sobrecargada una vez: el servidor tiene que reintentar solo
     // se cae después de proponer: el copiloto tiene que devolver lo que alcanzó a armar
     if (j.tools && /\(cortar\)/.test(JSON.stringify(j.messages || '')) && /tool_result/.test(JSON.stringify(j.messages.at(-1) || ''))) return json({ type: 'error', error: { type: 'api_error', message: 'Internal' } }, 500);
@@ -134,6 +134,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
     { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
     await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    // o que lo cuente ella: desde la lista le manda el link de su ficha, queda "esperando" y cuando contesta, cuenta
+    await p.goto(U + '#/cercanos'); await wait(400); await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercclaim]'); await wait(700);
+    { const msg = await p.inputValue('#cl-msg'); const tok = (msg.match(/\/ficha\/([\w-]+)/) || [])[1];
+      ok(!!tok && await p.locator('[data-act=wa][data-src=cl-msg]').count() === 1, 'Tus más cercanos: "Que complete su ficha" arma el mensaje con su link');
+      await p.click('.sheet [data-act=close], [data-act=close]').catch(() => {}); await p.keyboard.press('Escape'); await wait(300);
+      ok(await p.locator('.cerc:has-text("Sofía Vacía"):has-text("Esperando que la complete")').count() === 1 && /1 esperando/.test(await p.textContent('.cerc-bar')), 'quien tiene el link figura esperando, y la barra cuenta cuántos');
+      await fetch(U + 'api/public/ficha/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ canHelp: 'eventos', seeks: 'sponsors' }) });
+      await p.reload(); await wait(1000); await p.goto(U + '#/cercanos'); await wait(400);
+      ok(/5 de 5/.test(await p.textContent('.cerc-bar')) && !/esperando/.test(await p.textContent('.cerc-bar')), 'cuando contesta, cuenta como completo'); }
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
     await p.goto(U + '#/cercanos'); await wait(400); await p.click('[data-act=obenough]'); await wait(500);
     ok((await p.evaluate(() => location.hash)) === '#/hoy' && await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 0 && await p.evaluate(() => localStorage.getItem('red.ob.enough')) === 'true', '"Con 4 alcanza" da el paso por hecho');
     await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await wait(1000);
@@ -185,18 +195,22 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/conectar'); await wait(400);
     if (await p.locator('[data-act=dismiss]').count()) {
       ok(/Chance de que sirva: (alta|media|baja)/.test(await p.locator('.card:has([data-act=dismiss])').first().innerText()), 'cada sugerencia dice qué chance tiene de servir');
-      await p.click('[data-act=dismiss] >> nth=0'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
+      await p.click('[data-act=dismiss] >> nth=0'); await p.fill('#dw-note', 'Compiten por los mismos clientes'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
       { const all = await api('GET', '/api/all'); const it = all.intros.find((i) => i.status === 'descartada' && i.why === 'sin-sentido');
+        ok(it?.note === 'Compiten por los mismos clientes', 'al descartar se guarda el motivo que escribió el usuario');
+        const n0 = calls.length; await api('POST', '/api/ai/ask', { question: '¿a quién presento?' });
+        ok(calls.slice(n0).some((c) => /motivo del usuario: \\"Compiten por los mismos clientes/.test(c.body || '')), 'el motivo escrito le llega a Claude');
         ok(!!it && it.sig && it.sig.v === 1 && typeof it.sig.biz === 'number' && typeof it.sig.cl === 'number' && Array.isArray(it.tokens) && it.tokens.length > 0, 'la intro descartada guarda las señales del momento y sus palabras');
         ok(Array.isArray(all.settings.sugLog) && all.settings.sugLog.length > 0 && all.settings.sugLog.every((x) => /^\d+-\d+$/.test(x.k) && x.n >= 1 && x.sig), 'queda anotado qué sugerencias se mostraron'); }
       await p.goto(U + '#/ajustes/sugerencias'); await wait(800);
       ok((await p.locator('.section:has-text("Chance de que una intro sirva") + .card').innerText()).includes('Aprendió de 1 intro tuya'), 'el predictor cuenta de cuántas intros aprendió');
+      ok((await p.locator('.section:has-text("Lo que aprendí") + .card').textContent()).includes('Compiten por los mismos clientes'), 'Ajustes muestra los motivos escritos al descartar');
       await p.click('[data-act=sharestats]'); await wait(900);
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === true && st.collective && Object.keys(st.collective).length === 0, 'al sumarse a lo colectivo no recibe cruces que aportó una sola persona'); }
       await p.click('[data-act=sharestats]'); await wait(900);
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === false && st.collective === null, 'apagado, no comparte ni recibe'); }
       await p.goto(U + '#/ajustes/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
-      await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
+      await p.click('[data-act=unlearnall]'); await wait(800); { const t = await p.locator('.section:has-text("Lo que aprendí") + .card').textContent(); ok(t.includes('Todavía nada') && !t.includes('Compiten por'), 'olvidar todo lo aprendido (también los motivos escritos)'); }
     } else ok(false, 'había sugerencias para descartar');
 
     console.log('Ciudad y país');
@@ -1143,6 +1157,14 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(r1.ok && r2.ok && r3.status === 404 && comUrl !== small && (await fetch(comUrl)).status === 404, 'con el cupo lleno, o con un link nuevo, el anterior deja de servir');
       await api('DELETE', '/api/admin/community'); ok(!(await api('GET', '/api/admin')).community, 'el link se puede anular');
       await cami.c.close(); await dino.c.close(); await anon.close(); }
+    console.log('Agenda importada: a quién completar primero');
+    { const vcf = ['Abel (plomero)|BDAY:1980-01-01', 'Adelina Agenda|', 'Yago Cumple|BDAY:1990-03-04', 'Zulema Favorita|CATEGORIES:myContacts,starred'].map((x, i) => { const [fn, extra] = x.split('|'); return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nTEL:+54 9 11 4000 00${i}0\n${extra ? extra + '\n' : ''}END:VCARD`; }).join('\n');
+      await p.goto(U + '#/importar'); await wait(500);
+      await p.setInputFiles('#imp-file', { name: 'agenda.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await wait(800); await p.click('[data-act=impsave]'); await wait(1200);
+      ok((await data()).contacts.find((c) => c.name === 'Zulema Favorita')?.starred === true, 'el favorito de Google queda marcado al importar');
+      await p.goto(U + '#/cercanos'); await wait(500);
+      const names = (await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))).filter((x) => /^(abel \(plomero|adelina agenda|yago cumple|zulema favorita)/.test(x)).map((x) => x.split(' ')[0]);
+      ok(JSON.stringify(names) === JSON.stringify(['zulema', 'yago', 'adelina', 'abel']), 'Tus más cercanos, recién importada la agenda: favoritos y con cumpleaños primero, los servicios al fondo (no por orden alfabético): ' + names.join(',')); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();
