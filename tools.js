@@ -40,7 +40,7 @@ function view(d, env) {
   // vigencia: qué tan al día están el vínculo y los datos (core.vigencia)
   const vig = (c) => core.vigencia(c, { today: env.today, last: last.get(c.id), cadence: cad(c) });
   const name = (id) => (byId.get(+id) || {}).name || '';
-  const rubros = (c) => (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
+  const rubros = (c) => core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', ');
   const line = (c) => {
     const ai = c.ai || {}; const p = [`#${c.id} ${c.name}`];
     if (rubros(c)) p.push(rubros(c)); if (c.company) p.push(c.company);
@@ -222,7 +222,7 @@ const TOOLS = [
         if (a.ofrece != null) n.canHelp = str(a.ofrece);
         if (a.busca != null) { const s = str(a.busca); if (s !== (o.seeks || '')) n.seeksAt = env.today; n.seeks = s; }
         if (a.intereses != null) n.interests = str(a.intereses);
-        if (a.rubro != null || a.rol != null) { const rs = (o.rubros || []).filter((r) => r && r.name).map((r) => ({ ...r })); if (!rs.length) rs.push({ name: str(a.rubro, 60) || 'Otros', role: '' }); if (a.rubro != null && str(a.rubro, 60)) rs[0].name = str(a.rubro, 60); if (a.rol != null) rs[0].role = str(a.rol, 80); n.rubros = rs; }
+        if (a.rubro != null || a.rol != null) { const rs = core.jobsOf(o).map((r) => ({ ...r })); if (!rs.length) rs.push({ name: str(a.rubro, 60) || 'Otros', role: '' }); if (a.rubro != null && str(a.rubro, 60)) rs[0].name = str(a.rubro, 60); else if (!rs[0].name) rs[0].name = 'Otros'; if (a.rol != null) rs[0].role = str(a.rol, 80); n.rubros = rs; }
         if (a.empresa != null) n.company = str(a.empresa, 80);
         if (a.ciudad != null) n.city = str(a.ciudad, 80);
         if (a.pais != null) n.country = str(a.pais, 80);

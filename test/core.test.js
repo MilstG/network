@@ -82,6 +82,7 @@ test('importar: los favoritos de Google quedan marcados (vCard y CSV)', () => {
   const old = K.parseCsv('Name,Group Membership\nAna Paz,* My Contacts ::: * Starred\n');
   assert.deepEqual([...now, ...old].map((c) => !!c.starred), [true, false, true]);
   assert.ok(!('starred' in now[1]), 'a quien no es favorito no se le agrega el campo');
+  const lib = require('../lib.js'); assert.equal(lib.cleanImported(now[0]).starred, true, 'el servidor lo guarda al importar'); assert.ok(!('starred' in lib.cleanImported(now[1])));
 });
 
 test('agenda recién importada: quién parece cercano y quién es un servicio', () => {
@@ -95,6 +96,49 @@ test('agenda recién importada: quién parece cercano y quién es un servicio', 
   const plomero = { name: 'Plomero Carlos', birthday: '1/1', notes: 'el del baño', methods: [ph('5'), ph('6')] };
   const order = [solo, plomero, dos, cumple, fav].sort((a, b) => K.agendaScore(b) - K.agendaScore(a)).map((c) => c.name);
   assert.deepEqual(order, ['Ana', 'Beto', 'Caro', 'Dani', 'Plomero Carlos'], 'favorito, cumpleaños, varios medios, nada; el servicio al fondo aunque tenga datos');
+});
+
+test('parseVcf: el cargo sin empresa no se pierde (y TITLE antes de ORG queda junto)', () => {
+  const v = 'BEGIN:VCARD\r\nFN:Lía Sola\r\nTEL:111\r\nTITLE:CFO\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Tomás Antes\r\nTITLE:Enólogo\r\nORG:Bodega Sur\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:Nadie Nada\r\nTITLE:  \r\nEND:VCARD';
+  const [l, t, n] = K.parseVcf(v);
+  assert.deepEqual(l.rubros, [{ name: '', role: 'CFO' }]);
+  assert.equal(l.company, undefined);
+  assert.deepEqual(t.rubros, [{ name: 'Bodega Sur', role: 'Enólogo' }]); assert.equal(t.company, 'Bodega Sur');
+  assert.deepEqual(n.rubros, []); // un TITLE vacío no deja un rubro vacío
+  // lo que hace el alta en lote: el rol solo sobrevive, y la persona se puede encontrar por su cargo
+  const lib = require('../lib.js');
+  const saved = lib.cleanImported(l, '2026-11-12');
+  assert.deepEqual(saved.rubros, [{ name: '', role: 'CFO' }]);
+  assert.equal(saved.metAt, '2026-11-12');
+  assert.deepEqual(lib.cleanImported({ name: 'X', rubros: [{ name: '', role: '' }, null, { name: ' Legal ', role: ' abogada ' }] }).rubros, [{ name: 'Legal', role: 'abogada' }]);
+  assert.deepEqual(lib.cleanImported({ name: 'X', rubros: 'no' }).rubros, []);
+  const r = K.whoDoes('un cfo', [{ id: 1, ...saved }, { id: 2, name: 'Otro', rubros: [] }]);
+  assert.deepEqual(r.hace.map((x) => x.id), [1]);
+  assert.deepEqual(r.hace[0].hits, [{ f: 'rubro', text: 'CFO' }]);
+  // al exportarlo vuelve a salir el cargo
+  assert.match(K.buildVcard({ name: 'Lía Sola', rubros: saved.rubros }), /\r?\nTITLE:CFO/);
+  assert.doesNotMatch(K.buildVcard({ name: 'Lía Sola', rubros: saved.rubros }), /ORG:/);
+});
+
+test('parseCsv: el cargo sin empresa no se pierde', () => {
+  const o = K.parseCsv('"First Name","Last Name","E-mail Address","Company","Job Title"\n"Lía","Sola","l@s.com","","CFO"\n"Tomás","Antes","t@a.com","Bodega Sur",""\n"Nadie","Nada","n@n.com","",""\n');
+  assert.deepEqual(o[0].rubros, [{ name: '', role: 'CFO' }]); assert.equal(o[0].company, '');
+  assert.deepEqual(o[1].rubros, [{ name: 'Bodega Sur', role: '' }]);
+  assert.deepEqual(o[2].rubros, []);
+  const g = K.parseCsv('First Name,Last Name,Organization Name,Organization Title\nAna,Torres,,Directora de compras\n');
+  assert.deepEqual(g[0].rubros, [{ name: '', role: 'Directora de compras' }]);
+  const saved = require('../lib.js').cleanImported(g[0]);
+  assert.deepEqual(saved.rubros, [{ name: '', role: 'Directora de compras' }]);
+  assert.deepEqual(K.whoDoes('alguien de compras', [{ id: 7, ...saved }]).hace.map((x) => x.id), [7]);
+});
+
+test('jobsOf / jobLabel: rubros con nombre o con rol solo', () => {
+  const c = { rubros: [{ name: 'Legal', role: 'abogada' }, { name: '', role: 'CFO' }, { name: ' ', role: '' }, null, { name: 'Vinos' }] };
+  assert.deepEqual(K.jobsOf(c).map((r) => K.jobLabel(r)), ['Legal · abogada', 'CFO', 'Vinos']);
+  assert.deepEqual(K.jobsOf({}), []); assert.deepEqual(K.jobsOf(null), []);
+  // dictar algo nuevo de alguien que tenía solo un rol no se lo borra
+  const m = K.mergeVoice({ name: 'Lía', rubros: [{ name: '', role: 'CFO' }] }, { rubros: [{ name: 'Finanzas', role: '' }], methods: [] });
+  assert.deepEqual(m.rubros, [{ name: '', role: 'CFO' }, { name: 'Finanzas', role: '' }]);
 });
 
 test('findDuplicates: por nombre, teléfono o email', () => {
