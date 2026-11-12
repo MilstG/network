@@ -1906,14 +1906,14 @@ function selfLine(c) {
 }
 function sheetClaim(c, r) {
   const url = location.origin + r.path; const fn = firstName(c.name);
+  if (!r.mail) return openSheet(`<h2>${__('Que {0} complete su ficha', esc(fn))}</h2><p class="sub">${__('Para guardar, la persona confirma su mail con un código, y este servidor todavía no puede mandar mails.')} ${S.me?.admin ? __('Cargá SMTP_URL (y, si hace falta, MAIL_FROM) en las variables del servidor; está explicado en el README.') : __('Pedile a quien administra Red que configure el envío de mails.')}</p>`);
   const msg = __('¡Hola {0}! Estoy ordenando mis contactos para poder presentarte gente que te sirva. ¿Me contás en un minuto qué hacés y qué estás buscando? {1}', fn, url);
-  openSheet(`<h2>${__('Que {0} complete su ficha', esc(fn))}</h2><p class="sub">${__('Le llega un link para contar qué hace, qué busca y qué le interesa. Lo que cargue reemplaza esos campos en su ficha (lo tuyo queda guardado para volver atrás) y te aviso cuando lo actualice. No ve tus notas ni nada más de tu red.')} ${r.spread ? __('Si lo permite, también les llega a otras personas de esta instalación que lo tienen agendado con el mismo teléfono o mail.') : __('Como no tiene teléfono ni mail cargado, lo que cuente queda solo en tu red.')}</p>
+  openSheet(`<h2>${__('Que {0} complete su ficha', esc(fn))}</h2><p class="sub">${__('Le llega un link para contar qué hace, qué busca y qué le interesa, y lo confirma con un código que le llega por mail. Lo que cargue reemplaza esos campos en su ficha (lo tuyo queda guardado para volver atrás) y te aviso cuando lo actualice. No ve tus notas ni nada más de tu red.')} ${__('Si lo permite, también les llega a otras personas de esta instalación que lo tienen agendado con ese mismo mail.')}</p>
   <textarea id="cl-msg" style="min-height:100px" aria-label="${__('Mensaje')}">${esc(msg)}</textarea>
   <div class="col" style="margin-top:10px"><button class="btn amber full" data-act="wa" data-c="${c.id}" data-src="cl-msg">${__('Enviar por WhatsApp')}</button>
   <button class="btn full" data-act="copy" data-v="${esc(url)}">${__('Copiar link')}</button>
   <button class="btn full" data-act="claimrenew" data-id="${c.id}">${__('Cambiar el link (el anterior deja de andar)')}</button></div>`);
 }
-
 const ext = (h) => /^https?:/.test(h) ? ' target="_blank" rel="noopener"' : '';
 function quickActions(c) {
   const ms = K.methodsOf(c); const bs = [];

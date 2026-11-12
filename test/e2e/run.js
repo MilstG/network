@@ -75,6 +75,11 @@ const mock = http.createServer((req, res) => {
   });
 });
 
+// SMTP falso (códigos de "Reclamá tu ficha"): guarda el texto de cada mail
+const net = require('net'); const SMTP = PORT + 9; const mails = [];
+const smtpSrv = net.createServer((sock) => { let data = false, buf = '', cur = []; sock.write('220 e2e\r\n'); sock.on('error', () => {}); sock.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\r\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 2); if (data) { if (l === '.') { data = false; mails.push(cur.join('\n')); sock.write('250 ok\r\n'); } else cur.push(l); continue; } const c = l.slice(0, 4).toUpperCase(); if (c === 'EHLO' || c === 'HELO') sock.write('250 e2e\r\n'); else if (c === 'DATA') { data = true; cur = []; sock.write('354 go\r\n'); } else if (c === 'QUIT') { sock.write('221 bye\r\n'); sock.end(); } else sock.write('250 ok\r\n'); } }); });
+const lastCode = () => ((mails.at(-1) || '').match(/es (\d{6})\./) || [])[1];
+
 const hoursOk = (iso) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > 47 && h <= 48; };
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
@@ -82,7 +87,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  await new Promise((r) => smtpSrv.listen(SMTP, r));
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc`, SMTP_URL: `smtp://localhost:${SMTP}`, MAIL_FROM: 'red@e2e.test' }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -968,9 +974,32 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
       ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
       await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
+
+    console.log('Reclamá tu ficha (con confirmación por mail)');
+    { const paula = await api('POST', '/api/contact', { name: 'Paula Propia', closeness: 3, canHelp: 'importación de quesos', seeks: 'socio', notes: 'nota que no tiene que ver', methods: [{ type: 'email', value: 'paula@e2e.test' }] });
+      await p.goto(U + '#/contacto/' + paula.id); await p.reload(); await p.waitForTimeout(1000);
+      await p.getByRole('button', { name: 'Que Paula complete su ficha' }).click(); await p.waitForTimeout(500);
+      const sheet = await p.textContent('#sheet'); const link = (await p.inputValue('#cl-msg')).match(/https?:\S+\/ficha\/\S+/)?.[0];
+      ok(/código que le llega por mail/.test(sheet) && link, 'desde la ficha sale el link, y se explica que confirma por mail');
+      await p.keyboard.press('Escape');
+      const f = await (await browser.newContext({ locale: 'es-AR' })).newPage(); f.on('pageerror', (e) => errs.push('ficha: ' + e.message)); await f.goto(link); await f.waitForTimeout(500);
+      ok(/Hola Paula/.test(await f.textContent('main')) && (await f.inputValue('#seeks')) === '' && !/quesos|nota que no/.test(await f.content()), 'la persona no ve lo que anotaste de ella');
+      await f.fill('#canHelp', 'diseño de producto'); await f.fill('#seeks', 'clientes en Chile'); await f.click('#save'); await f.waitForTimeout(300);
+      ok(/código/.test(await f.textContent('#msg')), 'sin mail no guarda');
+      await f.fill('#email', 'paula@e2e.test'); await f.click('#save'); await f.waitForTimeout(800);
+      ok(/Revisá tu mail/.test(await f.textContent('main')) && /paula@e2e\.test/.test(mails.at(-1) || '') && lastCode(), 'le llega un código por mail');
+      ok((await api('GET', '/api/all')).contacts.find((c) => c.id === paula.id).seeks === 'socio', 'hasta confirmar, no cambia nada');
+      await f.fill('#code', lastCode() === '000000' ? '111111' : '000000'); await f.click('#ok'); await f.waitForTimeout(400);
+      ok(/no es/.test(await f.textContent('#msg')), 'un código equivocado no sirve');
+      await f.fill('#code', lastCode()); await f.click('#ok'); await f.waitForTimeout(800);
+      ok(/Listo/.test(await f.textContent('main')), 'con el código bueno, se guarda');
+      const c = (await api('GET', '/api/all')).contacts.find((x) => x.id === paula.id);
+      ok(c.seeks === 'clientes en Chile' && c.canHelp === 'diseño de producto' && c.self && c.self.prev.seeks === 'socio' && /ahora busca/.test(c.events.at(-1).text), 'pisa lo anotado, guarda lo anterior y queda como novedad');
+      await p.reload(); await p.waitForTimeout(1000);
+      ok(/Lo contó Paula/.test(await p.textContent('#app')), 'en la ficha se ve que lo contó la persona'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
-  await browser.close(); srv.kill(); mock.close();
+  await browser.close(); srv.kill(); mock.close(); smtpSrv.close();
   console.log(`\n${checks - fails.length}/${checks} ok`);
   if (fails.length) { console.log('Fallaron:\n- ' + fails.join('\n- ')); console.log(log.split('\n').slice(-20).join('\n')); process.exit(1); }
 })();

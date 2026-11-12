@@ -229,17 +229,23 @@ Lo que busca cada persona envejece, y es el dato que más pesa en las sugerencia
 - Qué hace, qué busca ahora, qué le interesa, ciudad y país. Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes.
 - Puede tildar *No quiero que me propongan presentaciones* (lo mismo que `/no-ofrecer`) y **Borrar lo que cargué**.
 
+**Se confirma por mail**
+- Para guardar (o borrar) escribe su mail y le llega un código de 6 números. Hasta que lo pone, no cambia nada.
+- El código vence a los 15 minutos, admite 5 intentos y se mandan como mucho 5 por hora por ficha.
+- Hace falta `SMTP_URL` en el servidor (el mismo de los backups). El remitente sale de `MAIL_FROM`, o de `BACKUP_FROM` / `BACKUP_EMAIL`, o del usuario del SMTP. Sin eso, la app avisa que no se puede y no ofrece mandar el link.
+
 **Qué pasa en tu red**
 - Lo que carga reemplaza esos campos en su ficha; lo que tenías queda guardado. "Ahora busca" vacío quiere decir "no busco nada". Lo que busca y el perfil quedan al día (vigencia), entra en las sugerencias y Claude lo vuelve a etiquetar.
 - Te llega un aviso y queda como novedad ("Contó que ahora busca…"), una buena excusa para escribirle.
 - En la ficha se ve *✓ Lo contó {nombre} el…*, con **No usar lo que carga** para volver a lo tuyo (y **Volver a usarlo**).
 
 **En otras redes de la misma instalación**
-- Si la persona lo permite (viene tildado), lo que carga también les llega a las redes de esta instalación (tuya y de tus invitados) que la tienen con el mismo teléfono o mail, incluso a quien la agende después (una pasada por día). Solo por teléfono o mail, nunca por el nombre.
-- A la persona no se le dice quiénes ni cuántos la tienen; a esas redes no se les dice por quién llegó. Lo compartido se guarda con el teléfono y el mail como huellas (SHA-256), no en claro.
-- Si borra lo que cargó, se borra en todas las redes y vuelve lo que cada una tenía anotado.
+- Si la persona lo permite (viene tildado), lo que carga también les llega a las redes de esta instalación (tuya y de tus invitados) que la tienen agendada con **el mail que confirmó**, incluso a quien la agende después (una pasada por día). Por teléfono o por nombre, nunca: no se pueden confirmar.
+- Como el mail está confirmado, nadie puede escribir en la ficha de otro en otras redes: solo llega a contactos agendados con un mail que quien escribe demostró que es suyo.
+- A la persona no se le dice quiénes ni cuántos la tienen; a esas redes no se les dice por quién llegó. Lo compartido se guarda con el mail como huella (SHA-256), no en claro. El mail al que se mandó el código se borra al confirmarlo, o al día si no se usó.
+- Si borra lo que cargó, se borra en todas las redes que la tienen con ese mail y vuelve lo que cada una tenía anotado.
 
-**Lo que hay que saber:** quien tenga el link puede escribir en esa ficha, como con los links de intros. Si se reenvía a otra persona, **Cambiar el link** lo corta, y en cada red **No usar lo que carga** lo deja sin efecto.
+**Lo que hay que saber:** en tu propia red, quien tenga el link y confirme *cualquier* mail puede escribir en esa ficha (sos vos quien le mandó el link). Si se reenvía a otra persona, **Cambiar el link** lo corta y **No usar lo que carga** lo deja sin efecto.
 
 ## Tu red desde Claude (MCP)
 
@@ -306,7 +312,7 @@ Un bot para una comunidad. Lo usa quien administra Red: los miembros quedan como
    - Opcional: `CLAUDE_MODEL_FAST` (por defecto `claude-haiku-5-5`): el modelo para tareas simples (etiquetar contactos, armar una ficha dictada, ordenar un perfil). Para usar el principal en todo, poné el mismo que `CLAUDE_MODEL`.
    - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
-   - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos).
+   - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos). `SMTP_URL` también hace falta para *Reclamá tu ficha* (los códigos por mail); el remitente se puede fijar con `MAIL_FROM`.
    - Opcional, Face ID detrás de otro dominio o proxy: `RP_ID` (el dominio, ej. `red.midominio.com`) y `APP_ORIGIN` (`https://red.midominio.com`). Por defecto se toman del pedido.
    - Opcional: `APP_TZ`, tu zona horaria (por defecto `America/Argentina/Buenos_Aires`). Define cuándo llega el resumen y cómo se leen las horas del calendario.
 5. **Settings → Networking → Generate Domain**.
