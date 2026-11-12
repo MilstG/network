@@ -332,6 +332,20 @@ test('profileKey: cambia con lo que ofrece o busca, no con mayúsculas, tildes n
   assert.equal(typeof K.profileKey(null), 'string');
 });
 
+test('peerMatches: sinónimos, lo negado no cuenta y el lugar solo no alcanza', () => {
+  const ppl = [{ r: 'Legal', o: 'asesoría jurídica' }, { r: 'Abogacía' }, { r: 'Diseño', ci: 'Madrid' }, { o: 'ya no hace contabilidad, ahora diseño' }, { r: 'Contador', ci: 'Madrid' }];
+  assert.deepEqual(K.peerMatches(ppl, 'abogado').map((p) => p.r), ['Legal', 'Abogacía']);
+  assert.equal(K.peerMatches(ppl, 'contabilidad').length, 1, 'quien ya no hace contabilidad no aparece');
+  assert.deepEqual(K.peerMatches(ppl, 'busco un contador en Madrid').map((p) => p.r), ['Contador'], 'el diseñador de Madrid no encaja solo por la ciudad');
+  assert.equal(K.peerMatches(ppl, 'Madrid').length, 2, 'buscar solo un lugar sigue andando');
+  assert.deepEqual(K.peerMatches(ppl, ''), []);
+});
+
+test('sameRubro: iguales o del mismo grupo de sinónimos', () => {
+  assert.ok(K.sameRubro('Abogacía', 'Legal')); assert.ok(K.sameRubro('Finanzas', 'finanzas'));
+  assert.ok(!K.sameRubro('Finanzas', 'Legal')); assert.ok(!K.sameRubro('', 'Legal'));
+});
+
 // ---------- calidad: una red de ejemplo con intros buenas y trampas ----------
 // Cada cambio al motor tiene que mantener (o subir) cuántas de las primeras sugerencias son buenas.
 function suggest(people, level = 'normal') {

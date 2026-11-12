@@ -618,10 +618,41 @@
   }
   // Red de un socio (archivo compartido): quiénes de su red sirven para una búsqueda. people: [{n, co, r, ro, o, ci, cl}]
   // Pesa más la empresa, el rubro y el rol que lo que ofrece; a igual coincidencia, primero los que tu socio conoce mejor.
+  // Gente de otra red (de un invitado o un socio) que encaja con una búsqueda o un pedido. Entiende sinónimos (abogado ≈
+  // legal ≈ abogacía, valen un poco menos) e ignora lo negado ("ya no hace contabilidad"). Tiene que coincidir en lo que
+  // la persona hace (nombre, empresa, rubro, rol, qué ofrece): el lugar solo suma, salvo que la búsqueda sea solo un lugar
+  // ("Madrid"). people: [{n, co, r, ro, o, ci, cl}]
+  const _pt = new WeakMap();
+  const PEER_F = [['n', 3], ['co', 3], ['r', 2.5], ['ro', 2.5], ['o', 1.5]];
+  function peerTokens(p) {
+    let t = _pt.get(p); if (t) return t;
+    t = {}; [...PEER_F.map((f) => f[0]), 'ci'].forEach((f) => { const set = phraseTokens(p[f] || '').all; t[f] = { set, c: conceptsOf(set) }; });
+    _pt.set(p, t); return t;
+  }
   function peerMatches(people, q) {
-    const qt = q instanceof Set ? q : tokens(q); if (!qt.size) return [];
-    return (people || []).map((p) => { const f = (v, w) => overlap(qt, tokens(v || '')).length * w; const s = f(p.co, 3) + f(p.r, 2.5) + f(p.ro, 2.5) + f(p.o, 1.5) + f(p.ci, 1) + f(p.n, 3);
-      return { p, s: s ? s + (+p.cl || 2) / 10 : 0 }; }).filter((x) => x.s).sort((a, b) => b.s - a.s).map((x) => x.p);
+    const qt = q instanceof Set ? q : phraseTokens(q).all; if (!qt.size) return [];
+    const qc = conceptsOf(qt);
+    // coincidencias de la búsqueda con un campo: las palabras iguales valen 1, un sinónimo (mismo concepto) 0,85
+    const hits = (F) => {
+      let n = overlap(qt, F.set).length; if (!qc.size || !F.c.size) return n;
+      qc.forEach((ws, g) => { if (ws.some((w) => F.set.has(w))) return; if (F.c.has(g)) n += SYN_K; });
+      return n;
+    };
+    return (people || []).map((p) => {
+      const t = peerTokens(p); const what = PEER_F.reduce((a, [f, w]) => a + hits(t[f]) * w, 0); const place = hits(t.ci);
+      const placeOnly = !what && place && [...qt].every((w) => t.ci.set.has(w));
+      const s = what ? what + place : placeOnly ? place : 0;
+      return { p, s: s ? s + (+p.cl || 2) / 10 : 0 };
+    }).filter((x) => x.s).sort((a, b) => b.s - a.s).map((x) => x.p);
+  }
+  // ¿Dos nombres de rubro son lo mismo? Iguales, o del mismo grupo de sinónimos ("Abogacía" y "Legal").
+  const _rt = new Map(); // nombre de rubro → sus palabras y conceptos (hay pocos nombres distintos y se comparan mucho)
+  const rubroTok = (x) => { const k = String(x || ''); let t = _rt.get(k); if (!t) { const set = phraseTokens(k).all; t = { set, c: conceptsOf(set) }; if (_rt.size < 5000) _rt.set(k, t); } return t; };
+  function sameRubro(a, b) {
+    const A = rubroTok(a), B = rubroTok(b); if (!A.set.size || !B.set.size) return norm(a).trim() === norm(b).trim();
+    if (overlap(A.set, B.set).length) return true;
+    for (const g of A.c.keys()) if (B.c.has(g)) return true;
+    return false;
   }
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
@@ -1227,5 +1258,5 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { sameRubro, SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

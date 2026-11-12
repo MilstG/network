@@ -132,7 +132,7 @@ window.addEventListener('offline', () => { S.offline = true; offlineBar(); });
 // escritura. Invalidamos después de que el servidor responde, así un render que ocurra mientras la
 // request está en vuelo no deja datos viejos cacheados; el caller muta S.data justo después.
 // Asegura todas las listas (un caché o servidor de una versión anterior puede no tenerlas)
-function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings', 'exts', 'goals', 'peers', 'members'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); d.settings = d.settings || {}; return d; }
+function normData(d) { d = d || {}; ['contacts', 'relations', 'interactions', 'requests', 'ideas', 'intros', 'favors', 'inboxs', 'tasks', 'trash', 'trips', 'gatherings', 'exts', 'goals', 'peers', 'members'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; }); if (!d.extAsks || !Array.isArray(d.extAsks.inbox)) d.extAsks = { inbox: [], mine: [] }; d.settings = d.settings || {}; return d; }
 // Sincronización liviana: con lo guardado en el teléfono, se piden solo los cambios (y la lista de ids, para ver lo borrado).
 // Una vez por semana, o si algo no cierra, se baja todo.
 async function reload(full) {
@@ -226,7 +226,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
+function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -790,7 +790,7 @@ function peerSection(q) {
   return allPeers().map((peer) => {
     const mineIds = S.peerIdx?.common.get(peer.id) || new Set(); const known = new Set([...mineIds].map((id) => norm(cname(id))));
     const L = K.peerMatches(peer.people, q).filter((p) => !(peer.member && p.m) && !(p.n && known.has(norm(p.n)))).slice(0, 6); if (!L.length) return '';
-    return `<div class="section">${__('En la red de {0} · {1}', esc(peer.from), L.length)}</div>` + L.map((p) => `<div class="card row">${extDot}<div class="grow small"><b>${esc(peerTitle(p))}</b><div class="tiny muted">${esc([peerSub(p), __('{0} de {1}', CLOSE[(p.cl || 2) - 1].toLowerCase(), firstName(peer.from))].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="peerask" data-peer="${peer.id}" data-n="${esc(peerDesc(p))}"${p.n ? '' : ' data-anon="1"'}>${__('Pedile a {0}', esc(firstName(peer.from)))}</button></div>`).join('');
+    return `<div class="section">${__('En la red de {0} · {1}', esc(peer.from), L.length)}</div>` + L.map((p) => `<div class="card row">${extDot}<div class="grow small"><b>${esc(peerTitle(p))}</b><div class="tiny muted">${esc([peerSub(p), __('{0} de {1}', CLOSE[(p.cl || 2) - 1].toLowerCase(), firstName(peer.from))].filter(Boolean).join(' · '))}</div></div><button class="btn sm" data-act="peerask" data-peer="${peer.id}" data-n="${esc(peerDesc(p))}"${p.n ? '' : ' data-anon="1"'}${peer.member != null && p.k ? ` data-pk="${esc(p.k)}"` : ''}>${__('Pedile a {0}', esc(firstName(peer.from)))}</button></div>`).join('');
   }).join('');
 }
 function peerResumen() {
@@ -2431,6 +2431,15 @@ function sheetCadence(c) {
   <button class="btn full" style="margin-top:14px" data-act="cadquiet" data-id="${c.id}">${c.quiet ? __('Volver a avisarme por {0}', fn) : __('No avisarme por {0}', fn)}</button>
   <button class="btn full" style="margin-top:8px" data-act="close">${__('Cancelar')}</button>`);
 }
+// Pedirle a un invitado, desde la app, que te presente a alguien de su red. Le llega a quién es (es su contacto) aunque
+// no comparta nombres con vos; vos te enterás del nombre cuando la intro se hace.
+function sheetExtAsk(peer, d) {
+  const f = firstName(peer.from);
+  openSheet(`<h2>${__('Pedirle a {0} que te presente', esc(f))}</h2><p class="sub">${esc(d.n)}${d.anon ? `<br><span class="tiny">${__('{0} no comparte nombres: en la app le llega a quién te referís.', esc(f))}</span>` : ''}</p>
+  <label for="xa-why">${__('Para qué (lo ven {0} y la persona)', esc(f))}</label><textarea id="xa-why" style="min-height:70px" placeholder="${__('Ej: estoy armando un local y necesito alguien que sepa de habilitaciones')}"></textarea>
+  <div class="col" style="margin-top:10px"><button class="btn primary full" data-act="extaskgo" data-member="${peer.member}" data-pk="${esc(d.pk)}" data-n="${esc(d.n)}" data-to="${esc(peer.from)}">${__('Pedírselo en Red')}</button>
+  <button class="btn full" data-act="peerwa" data-peer="${peer.id}" data-n="${esc(d.n)}"${d.anon ? ' data-anon="1"' : ''}>${__('Mejor por WhatsApp')}</button><button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
+}
 function sheetReconnect(id, o = {}) {
   const c = C(id); if (!c) return; let [why, msg] = reconnectTemplate(c);
   if (o.reason) { why = __('Te anotaste: {0}.', o.reason); msg = __('Hola {0}! ¿Cómo andás?', firstName(c.name)); }
@@ -2628,6 +2637,7 @@ function hoyItems() {
   staleRequests().slice(0, 2).forEach((r) => out.push({ k: 'r' + r.id, kind: 'stale', r }));
   const inc = profileToAsk(); if (inc) out.push({ k: 'p' + inc.id, kind: 'profile', c: inc });
   if (reviewDue()) { const n = reviewList().length; if (n) out.push({ k: 'rev', kind: 'review', n }); }
+  (S.data.extAsks?.inbox || []).forEach((a) => out.push({ k: 'xa' + a.id, kind: 'extask', a })); // te piden una presentación desde la red extendida
   const sug = suggestions()[0]; if (sug) out.push({ k: 's' + pairKey(sug.a, sug.b), kind: 'sug', s: sug });
   return out.filter((x) => !hide.has(x.k));
 }
@@ -2679,6 +2689,7 @@ function hoyCard(x) {
     return card('var(--teal)', `<b>${x.n > 0 ? __('Viajás a {0} en {1} día{2}', where, x.n, x.n > 1 ? 's' : '') : __('Estás en {0}', where)}</b><br><span class="muted">${L ? __('{0} persona{1} de tu red {2}', L, L > 1 ? 's' : '', x.n > 0 ? __('para ver') : (L > 1 ? __('están ahí') : __('está ahí'))) : __('Nadie de tu red cargado ahí: mirá a quién pedirle contactos')}.</span>`, `<button class="btn sm primary" data-go="viaje/${x.t.id}">${__('Ver')}</button>`); }
   if (x.kind === 'gathering') return card('var(--violet)', `<b>${x.n ? __('Mañana') : __('Hoy')}: ${esc(x.e.title)}</b><br><span class="muted">${__('Van {0} de tu red. Mirá a quién buscar.', x.e.attendees.length)}</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">${__('Ver')}</button>`);
   if (x.kind === 'gathered') return card('var(--violet)', `<b>${__('¿Con quién hablaste en {0}?', esc(x.e.title))}</b><br><span class="muted">${__('Anotalo y armá los seguimientos.')}</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">${__('Anotar')}</button>`);
+  if (x.kind === 'extask') return card('var(--amber)', `<b>${__('{0} te pide que le presentes a {1}', esc(x.a.from), esc(x.a.who.name || __('alguien de tu red')))}</b>${x.a.why ? `<br><span class="muted">${__('Para: {0}', esc(x.a.why))}</span>` : ''}<br><span class="tiny muted">${__('Si decís que sí, la intro queda en Conectar con el link para que {0} decida.', esc(firstName(x.a.who.name || '')))}</span>`, `<button class="btn sm amber" data-act="extaskyes" data-id="${x.a.id}">${__('Presentar')}</button><button class="btn sm" data-act="extaskno" data-id="${x.a.id}">${__('Ahora no')}</button>`);
   if (x.kind === 'thank') return card('var(--green)', `<b>${__('Contale a {0}', esc(x.p.name))}</b><br><span class="muted">${__('Te presentó a {0}, y la intro de {1} con {2} dio fruto.', esc(x.c.name), esc(firstName(x.c.name)), esc(x.other.name))}</span>`, `<button class="btn sm amber" data-act="thank" data-i="${x.i.id}" data-p="${x.p.id}" data-c="${x.c.id}">${__('Agradecerle')}</button><button class="btn sm" data-act="thankdone" data-i="${x.i.id}" data-p="${x.p.id}">${__('Listo')}</button>`);
   if (x.kind === 'stale') { const r = x.r; const who = r.fromId && C(r.fromId) ? C(r.fromId) : null; const name = who ? who.name : r.fromName || '';
     return card('var(--teal)', `<b>${name ? __('¿{0} sigue necesitando', esc(firstName(name))) : __('¿Seguís necesitando')} ${esc(r.need)}?</b><br><span class="muted">${__('Pedido abierto hace {0} días.', daysSince(r.date))}</span>`, `${who ? `<button class="btn sm amber" data-act="staleask" data-id="${r.id}">${__('Preguntarle')}</button>` : ''}<button class="btn sm" data-act="stalekeep" data-id="${r.id}">${__('Sigue')}</button><button class="btn sm" data-act="reqdone" data-id="${r.id}">${__('Ya está')}</button>`); }
@@ -3364,8 +3375,21 @@ document.addEventListener('click', async (e) => {
     case 'edate': { const f = document.getElementById('e-date'); if (f) f.value = addDays(today(), -(+d.v || 0)); el.parentElement.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === el)); return; }
     // red extendida y minuto de la semana
     case 'sharenet': return shareFile(document.getElementById('share-scope')?.value || 'cercanos');
-    case 'peerask': { const peer = allPeers().find((x) => x.id === +d.peer); if (!peer) return; const msg = __('Hola {0}! ¿Me presentarías a {1}? Te cuento para qué cuando hablemos.', firstName(peer.from), d.n); const pm = (peer.contactId && C(peer.contactId)) || K.matchNames([peer.from], S.data.contacts)[0];
+    case 'peerask': case 'peerwa': {
+      const peer = allPeers().find((x) => x.id === +d.peer); if (!peer) return;
+      // a un invitado de esta instalación se le pide desde la app (le llega a quién, aunque no comparta nombres); a un
+      // socio que solo compartió un archivo, por WhatsApp
+      if (d.act === 'peerask' && peer.member != null && d.pk) return sheetExtAsk(peer, d);
+      closeSheet(); const msg = __('Hola {0}! ¿Me presentarías a {1}? Te cuento para qué cuando hablemos.', firstName(peer.from), d.n); const pm = (peer.contactId && C(peer.contactId)) || K.matchNames([peer.from], S.data.contacts)[0];
       if (pm?.id) return sheetReconnect(pm.id, { msg, why: d.anon ? __('Está en la red de {0}, que no comparte nombres: se la describís y te dice quién es.', peer.from) : __('{0} está en la red de {1}.', d.n, peer.from) }); navigator.clipboard?.writeText(msg).then(() => toast(__('Mensaje copiado: mandáselo a ') + peer.from)); return; }
+    case 'extaskgo': {
+      const why = (document.getElementById('xa-why')?.value || '').trim();
+      const r = await api('POST', '/api/ext/ask', { member: +d.member, k: d.pk, why, desc: d.n }); closeSheet();
+      toast(r.existing ? __('Ya se lo habías pedido: está en curso') : __('Listo: le llegó a {0}', firstName(d.to || ''))); await reload().catch(() => {}); render(); return; }
+    case 'extaskyes': case 'extaskno': {
+      const r = await api('POST', `/api/ext/ask/${+d.id}/answer`, { ok: d.act === 'extaskyes' }); await reload().catch(() => {});
+      if (r.intro) { const it = S.data.intros.find((i) => i.id === r.intro); toast(__('Quedó en Conectar: mandale el link a {0}', firstName(cname(it?.b) || ''))); if (it) return sheetIntro({ a: it.a, b: it.b, t: it.type, why: it.reason }); }
+      else toast(__('Listo, no se la pedimos a nadie')); render(); return; }
     case 'thankopener': { const c = C(+d.id); if (!c) return; return sheetReconnect(c.id, { why: __('Te abrió muchas puertas este año: vale la pena que lo sepa.'), msg: __('Hola {0}! Estaba repasando el año y me di cuenta de cuántas puertas me abriste. ¡Gracias de verdad! ¿Te puedo ayudar con algo?', firstName(c.name)) }); }
     case 'rondawrite': { const c = C(+d.id); if (!c) return; const rs = rondaReasons(c); return sheetReconnect(c.id, { why: rs.length ? __('Por qué ahora: ') + rs.map((r) => r.why).join(' · ') + '.' : '' }); }
     case 'rondanew': { const R0 = ronda(); const more = rondaPick(R0.ids); if (!more.length) { toast(__('No hay más para esta semana')); return; } R0.ids = [...R0.ids.filter((id) => R0.sent[id]), ...more]; rondaSave(R0); return render(); }
