@@ -54,11 +54,22 @@ function parseIcs(text) {
   return evs;
 }
 
+// Un contacto importado (vCard, CSV o la lista de un evento) listo para guardar: recorta largos y se queda con lo que sirve
+function cleanImported(c, today = localDate()) {
+  const methods = core.methodsOf({ methods: Array.isArray(c.methods) ? c.methods.map((m) => ({ type: String(m.type || ''), value: String(m.value || '').slice(0, 300), label: String(m.label || '').slice(0, 40) })) : undefined, phone: c.phone, email: c.email });
+  return {
+    name: String(c.name || '').trim().slice(0, 200), rubros: core.jobsOf(c).slice(0, 8).map((r) => ({ name: String(r.name || '').trim().slice(0, 80), role: String(r.role || '').trim().slice(0, 80) })), // un cargo sin empresa queda como rol solo
+    methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
+    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
+    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || today).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
+  };
+}
+
 // Une dos contactos: `keep` gana en lo simple, se suman listas y textos distintos.
 function mergeContactData(keep, drop) {
   const txt = (a, b) => { a = String(a || '').trim(); b = String(b || '').trim(); if (!b || core.norm(a).includes(core.norm(b))) return a; if (!a) return b; return a + ', ' + b; };
   const rubros = [...(keep.rubros || [])];
-  (drop.rubros || []).forEach((r) => { if (r && r.name && !rubros.some((x) => core.norm(x.name) === core.norm(r.name))) rubros.push(r); });
+  core.jobsOf(drop).forEach((r) => { if (r.name ? !rubros.some((x) => x && core.norm(x.name) === core.norm(r.name)) : !rubros.some((x) => x && core.norm(x.role) === core.norm(r.role))) rubros.push(r); }); // un rol solo (sin rubro) también se suma
   const methods = core.mergeMethods(core.methodsOf(keep), core.methodsOf(drop));
   const tags = [...new Set([...(keep.tags || []), ...(drop.tags || [])])];
   const metAt = [keep.metAt, drop.metAt].filter(Boolean).sort()[0] || '';
@@ -264,4 +275,4 @@ function forgetSelf(data) {
   delete out.self; return out;
 }
 
-module.exports = { SELF_FIELDS, cleanSelf, applySelf, forgetSelf, makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

@@ -492,6 +492,24 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
 
+    console.log('Importar: el cargo sin empresa no se pierde');
+    const imp = async (name, mimeType, text) => { await p.goto(U + '#/importar'); await p.reload(); await wait(600); await p.setInputFiles('#imp-file', { name, mimeType, buffer: Buffer.from(text) }); await wait(500); };
+    await imp('lia.vcf', 'text/vcard', 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lía Sola\r\nEMAIL:lia@sola-e2e.com\r\nTITLE:CFO\r\nEND:VCARD\r\n');
+    ok(await p.locator('.imp-on').count() === 1 && await p.locator('.list-check:has-text("CFO")').count() === 1, 'vCard: la vista previa muestra el cargo');
+    await p.click('[data-act=impsave]'); await wait(900);
+    await imp('tito.csv', 'text/csv', 'First Name,Last Name,E-mail Address,Company,Job Title\nTito,Compras,tito@compras-e2e.com,,Jefe de compras\n');
+    await p.click('[data-act=impsave]'); await wait(900);
+    d = await data(); const lia = d.contacts.find((c) => c.name === 'Lía Sola'), tito = d.contacts.find((c) => c.name === 'Tito Compras');
+    ok(lia && JSON.stringify(lia.rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'vCard: guarda el cargo como rol, sin rubro');
+    ok(tito && JSON.stringify(tito.rubros) === JSON.stringify([{ name: '', role: 'Jefe de compras' }]) && tito.company === '', 'CSV: guarda el cargo aunque no haya empresa');
+    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'un cfo'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(await p.locator('.card:has-text("Lía Sola")').count() >= 1, '¿Quién hace…? la encuentra por el cargo');
+    await p.goto(U + '#/contacto/' + lia.id); await wait(500);
+    ok(await p.locator('.tag:has-text("CFO")').count() === 1, 'la ficha muestra el cargo');
+    await p.goto(U + '#/editar/' + lia.id); await wait(500); await p.click('#fc button[type=submit]'); await wait(800);
+    d = await data(); ok(JSON.stringify(d.contacts.find((c) => c.id === lia.id).rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'editar y guardar no le borra el cargo');
+    await api('DELETE', `/api/contact/${lia.id}?hard=1`); await api('DELETE', `/api/contact/${tito.id}?hard=1`); // no cambian las cuentas del resto de la prueba
+
     console.log('Contacto automático y empresas');
     await api('PUT', '/api/contact/' + ana.id, { ...(await data()).contacts.find((c) => c.id === ana.id), methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }, { type: 'email', value: 'ana@abre.com' }] });
     await api('PUT', '/api/settings', { myEmails: ['yo@mio.com'] }); const tk = (await api('POST', '/api/tokens', { name: 'mail' })).token;
