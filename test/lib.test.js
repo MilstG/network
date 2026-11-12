@@ -145,3 +145,35 @@ test('cifrado: los campos sensibles van cifrados a la base y vuelven en claro', 
   // sin clave no hace nada
   const off = lib.makeSealer(''); assert.equal(off.on, false); assert.equal(off.sealData(c), c); assert.equal(off.openDeep(d), d);
 });
+
+test('reclamá tu ficha: lo que carga la persona pisa lo anotado y se puede deshacer', () => {
+  const c = { name: 'Paula', canHelp: 'contactos en bancos', seeks: 'socio', interests: 'pádel', city: 'Rosario', events: [] };
+  const p = lib.cleanSelf({ canHelp: '  diseño   de producto ', seeks: '', interests: '', city: '', country: 'Argentina', extra: 'x' });
+  assert.deepEqual(p, { canHelp: 'diseño de producto', seeks: '', interests: '', city: '', country: 'Argentina', noOffer: false });
+  const out = lib.applySelf(c, p, '2026-11-12T10:00:00Z', (ch) => ch.join(','));
+  assert.equal(out.canHelp, 'diseño de producto');
+  assert.equal(out.seeks, '', '"ahora busca" vacío es "no busco nada"');
+  assert.equal(out.interests, 'pádel', 'lo demás vacío no pisa');
+  assert.equal(out.city, 'Rosario'); assert.equal(out.country, 'Argentina');
+  assert.equal(out.seeksAt, '2026-11-12'); assert.equal(out.reviewedAt, '2026-11-12');
+  assert.equal(out.events.at(-1).text, 'canHelp,seeks,country');
+  assert.equal(out.self.prev.canHelp, 'contactos en bancos');
+  // la segunda vez conserva lo que tenía anotado al principio, no lo que cargó la persona
+  const again = lib.applySelf(out, { ...p, seeks: 'inversión' }, '2026-11-13T10:00:00Z', () => '');
+  assert.equal(again.self.prev.seeks, 'socio'); assert.equal(again.seeks, 'inversión'); assert.equal(again.events.length, 1);
+  assert.equal(lib.applySelf(again, p, '2026-11-13T09:00:00Z'), null, 'lo viejo no pisa lo nuevo');
+  assert.equal(lib.applySelf({ ...again, selfOff: true }, p, '2026-12-01T00:00:00Z'), null, 'si quien lo agendó lo apagó, no cambia');
+  const back = lib.forgetSelf(again);
+  assert.equal(back.canHelp, 'contactos en bancos'); assert.equal(back.seeks, 'socio'); assert.equal(back.self, undefined);
+  assert.equal(lib.forgetSelf(c), null);
+});
+
+test('reclamá tu ficha: "no me propongan" se prende y se apaga solo si lo pidió la persona', () => {
+  const on = lib.applySelf({ name: 'A' }, lib.cleanSelf({ noOffer: true }), '2026-11-12T00:00:00Z');
+  assert.equal(on.noOffer, true); assert.equal(on.noOfferBy, 'pedido propio');
+  const off = lib.applySelf(on, lib.cleanSelf({}), '2026-11-13T00:00:00Z');
+  assert.equal(off.noOffer, undefined);
+  const owner = lib.applySelf({ name: 'B', noOffer: true, noOfferBy: 'a mano' }, lib.cleanSelf({}), '2026-11-12T00:00:00Z');
+  assert.equal(owner.noOffer, true, 'lo que marcó quien lo agendó no se toca');
+  assert.equal(lib.forgetSelf(on).noOffer, true, 'borrar el perfil no es pedir que lo ofrezcan');
+});

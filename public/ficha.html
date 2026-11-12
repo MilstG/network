@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Tu ficha</title>
+<!-- vista previa en WhatsApp: genérica a propósito (sin nombres ni datos de nadie) -->
+<meta name="description" content="Contá en un minuto qué hacés y qué buscás.">
+<meta property="og:title" content="Tu ficha">
+<meta property="og:description" content="Contá en un minuto qué hacés y qué buscás.">
+<meta property="og:type" content="website">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--ok:#7DD87D;--err:#F47C7C;--acc:#F2A541}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--ok:#2E9A44;--err:#D64545;--acc:#C77A12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(32px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 10px;line-height:1.2}
+p{color:var(--mut);line-height:1.5;margin:0 0 16px;font-size:15px}
+label{display:block;font-size:14px;color:var(--tx);font-weight:600;margin:16px 0 4px}
+.hint{display:block;font-size:13px;color:var(--mut);font-weight:400;margin:0 0 6px}
+textarea,input[type=text]{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px}
+textarea{min-height:64px;resize:vertical}
+textarea:focus-visible,input:focus-visible,button:focus-visible{outline:2px solid #4FB3BF;outline-offset:2px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.check{display:flex;gap:10px;align-items:flex-start;margin:16px 0 0;font-size:14px;font-weight:400;color:var(--tx);line-height:1.45}
+.check input{width:20px;height:20px;flex:none;margin-top:1px}
+.check small{display:block;color:var(--mut);font-size:13px;margin-top:2px}
+.btns{display:flex;flex-direction:column;gap:10px;margin-top:20px}
+button{width:100%;height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer}
+.yes{background:var(--acc);color:#0F1115}
+.no{background:transparent;color:var(--tx);border:1px solid var(--line)}
+.link{background:none;border:none;height:auto;padding:8px 0;color:var(--mut);text-decoration:underline;font-weight:400;font-size:14px}
+button:disabled{opacity:.6}
+#msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
+.done{text-align:center;padding-top:30px}
+.fine{font-size:13px;margin-top:18px}
+</style>
+</head>
+<body>
+<main id="m"><p>Cargando…</p></main>
+<script src="/i18n.js"></script>
+<script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
+<script>RedI18n.page()</script>
+<script>
+(function () {
+  var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  var api = '/api/public/ficha/' + encodeURIComponent(token);
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var post = function (body) { return fetch(api, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); return j; }); }); };
+  var lock = function (on) { m.querySelectorAll('button,input,textarea').forEach(function (x) { x.disabled = on; }); };
+  function done(title, text) { m.innerHTML = '<div class="done"><h1>' + title + '</h1><p>' + text + '</p></div>'; }
+  fetch(api).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no existe')); return j; }); }).then(function (d) {
+    var p = d.profile || {}; var from = d.from ? esc(d.from) : '';
+    var html = '<h1>' + __('Hola') + (d.you ? ' ' + esc(d.you) : '') + '!</h1>';
+    html += '<p>' + (from ? __('{0} quiere tener al día qué hacés y qué buscás, para presentarte gente que te sirva.', from) : __('Quiero tener al día qué hacés y qué buscás, para presentarte gente que te sirva.')) + ' ' + __('Te lleva un minuto, y cuando cambie algo volvés a este mismo link.') + '</p>';
+    if (d.at) html += '<p>' + __('Lo actualizaste por última vez el {0}.', esc(new Date(d.at).toLocaleDateString())) + '</p>';
+    html += '<label for="canHelp">' + __('¿Qué hacés? ¿En qué podés ayudar?') + '</label><span class="hint">' + __('Ej: diseño de producto, contactos en bancos, armo sociedades') + '</span><textarea id="canHelp" maxlength="300">' + esc(p.canHelp) + '</textarea>';
+    html += '<label for="seeks">' + __('¿Qué estás buscando ahora?') + '</label><span class="hint">' + __('Ej: clientes en Chile, un socio técnico, local en Palermo. Si no buscás nada, dejalo vacío.') + '</span><textarea id="seeks" maxlength="300">' + esc(p.seeks) + '</textarea>';
+    html += '<label for="interests">' + __('¿Qué te interesa? (opcional)') + '</label><span class="hint">' + __('Ej: vinos, pádel, inteligencia artificial') + '</span><input type="text" id="interests" maxlength="300" value="' + esc(p.interests) + '">';
+    html += '<div class="grid"><div><label for="city">' + __('Ciudad') + '</label><input type="text" id="city" maxlength="80" value="' + esc(p.city) + '"></div><div><label for="country">' + __('País') + '</label><input type="text" id="country" maxlength="80" value="' + esc(p.country) + '"></div></div>';
+    if (d.spread) html += '<label class="check"><input type="checkbox" id="share"' + (d.profile && !d.shared ? '' : ' checked') + '><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo teléfono o mail. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
+    html += '<label class="check"><input type="checkbox" id="noOffer"' + (p.noOffer ? ' checked' : '') + '><span>' + __('No quiero que me propongan presentaciones') + '</span></label>';
+    html += '<div class="btns"><button class="yes" id="save">' + __('Guardar') + '</button></div><div id="msg" role="status" aria-live="polite"></div>';
+    html += '<p class="fine">' + __('Lo que escribas acá reemplaza lo que tenían anotado de vos en estos campos. No ves ni cambiás sus notas.') + '</p>';
+    if (d.profile) html += '<button class="link" id="forget">' + __('Borrar lo que cargué') + '</button>';
+    m.innerHTML = html;
+    var val = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
+    document.getElementById('save').addEventListener('click', function () {
+      var body = { canHelp: val('canHelp'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked };
+      if (document.getElementById('share')) body.share = document.getElementById('share').checked;
+      lock(true);
+      post(body).then(function () { done(__('¡Listo!'), __('Gracias. Cuando cambie algo, volvé a este mismo link.')); })
+        .catch(function (err) { document.getElementById('msg').textContent = err.message; lock(false); });
+    });
+    var f = document.getElementById('forget');
+    if (f) f.addEventListener('click', function () {
+      if (!confirm(__('¿Borrar lo que cargaste? Vuelve a quedar lo que tenían anotado de vos.'))) return;
+      lock(true);
+      post({ forget: true }).then(function () { done(__('Borrado'), __('Ya no queda nada de lo que cargaste.')); })
+        .catch(function (err) { document.getElementById('msg').textContent = err.message; lock(false); });
+    });
+  }).catch(function (err) { done(__('Ups'), esc(err.message)); });
+})();
+</script>
+</body>
+</html>
