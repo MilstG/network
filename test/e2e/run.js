@@ -129,6 +129,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
     { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
     await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    // o que lo cuente ella: desde la lista le manda el link de su ficha, queda "esperando" y cuando contesta, cuenta
+    await p.goto(U + '#/cercanos'); await wait(400); await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercclaim]'); await wait(700);
+    { const msg = await p.inputValue('#cl-msg'); const tok = (msg.match(/\/ficha\/([\w-]+)/) || [])[1];
+      ok(!!tok && await p.locator('[data-act=wa][data-src=cl-msg]').count() === 1, 'Tus más cercanos: "Que complete su ficha" arma el mensaje con su link');
+      await p.click('.sheet [data-act=close], [data-act=close]').catch(() => {}); await p.keyboard.press('Escape'); await wait(300);
+      ok(await p.locator('.cerc:has-text("Sofía Vacía"):has-text("Esperando que la complete")').count() === 1 && /1 esperando/.test(await p.textContent('.cerc-bar')), 'quien tiene el link figura esperando, y la barra cuenta cuántos');
+      await fetch(U + 'api/public/ficha/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ canHelp: 'eventos', seeks: 'sponsors' }) });
+      await p.reload(); await wait(1000); await p.goto(U + '#/cercanos'); await wait(400);
+      ok(/5 de 5/.test(await p.textContent('.cerc-bar')) && !/esperando/.test(await p.textContent('.cerc-bar')), 'cuando contesta, cuenta como completo'); }
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
     await p.goto(U + '#/cercanos'); await wait(400); await p.click('[data-act=obenough]'); await wait(500);
     ok((await p.evaluate(() => location.hash)) === '#/hoy' && await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 0 && await p.evaluate(() => localStorage.getItem('red.ob.enough')) === 'true', '"Con 4 alcanza" da el paso por hecho');
     await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await wait(1000);
