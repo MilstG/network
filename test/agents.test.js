@@ -100,3 +100,10 @@ test('aviso para el dueño (solo lo ve él): vínculo frío o datos viejos', () 
   assert.equal(A.staleNote({ link: 'sin_registro' }), '');
   assert.doesNotMatch(A.staleNote({ link: 'vieja', linkDays: 500, profile: 'vieja', profileDays: 900 }), /\d/, 'nunca días ni fechas');
 });
+
+test('los contactos de ejemplo nunca se ofrecen en la red de agentes', () => {
+  const real = { name: 'Ana Real', closeness: 4 };
+  assert.equal(A.eligible(real, 0), true);
+  assert.equal(A.eligible({ ...real, tags: ['ejemplo'] }, 3), false);
+  assert.equal(A.eligible({ ...real, tags: ['cena'] }, 0), true, 'otras listas no cambian nada');
+});

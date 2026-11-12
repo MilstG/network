@@ -717,7 +717,7 @@ async function shaHex(s) { const b = await crypto.subtle.digest('SHA-256', new T
 function fingerprints(c) { return [...new Set([...K.phonesOf(c).map((p) => K.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...K.emailsOf(c).map((e) => 'e:' + e.toLowerCase())])]; }
 async function shareFile(scope) {
   if (!window.crypto?.subtle) { toast(__('Este navegador no puede armar el archivo (hace falta https)')); return; }
-  const cs = S.data.contacts.filter((c) => !c.private && (scope === 'todos' || (c.closeness || 2) >= 3));
+  const cs = S.data.contacts.filter((c) => !c.private && !K.isSample(c) && (scope === 'todos' || (c.closeness || 2) >= 3)); // los de ejemplo no son gente de verdad: no se comparten
   const people = await Promise.all(cs.map(async (c) => ({ n: c.name, co: c.company || '', r: rubrosOf(c).map((r) => r.name).join(', '), ro: rubrosOf(c).map((r) => r.role).filter(Boolean).join(', '), o: String(c.canHelp || '').slice(0, 200), ci: c.city || '', cl: c.closeness || 2, h: await Promise.all(fingerprints(c).map(shaHex)) })));
   const from = S.data.settings?.myName || __('Mi red');
   const blob = new Blob([JSON.stringify({ v: 1, kind: 'red-share', from, at: today(), people })], { type: 'application/json' });
@@ -2450,8 +2450,8 @@ function sheetTask(t = {}) {
 
 // ---------------- PRIMEROS PASOS ----------------
 // La guía vive en Hoy hasta que la red tiene con qué trabajar (o la ocultás). Los contactos de ejemplo no cuentan.
-const SAMPLE_TAG = 'ejemplo';
-const isSample = (c) => (c.tags || []).includes(SAMPLE_TAG);
+const SAMPLE_TAG = K.SAMPLE_TAG;
+const isSample = K.isSample;
 const realContacts = () => S.data.contacts.filter((c) => !isSample(c));
 const sampleContacts = () => S.data.contacts.filter(isSample);
 const hasProfile = (c) => !!(c.canHelp || c.seeks || c.interests);

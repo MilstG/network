@@ -573,3 +573,11 @@ test('ritmo sugerido: sale de cada cuánto se hablaron de verdad', () => {
   assert.deepEqual(K.suggestCadence(['2026-01-01', '2026-02-10', '2026-03-25', '2026-05-01', '2026-05-01']), { median: 40, days: 30, count: 4 });
   assert.equal(K.suggestCadence(['2026-01-01', '2026-01-08', '2026-01-16', 'mal']).days, 7);
 });
+
+test('isSample: reconoce los contactos de ejemplo por su lista', () => {
+  assert.equal(K.isSample({ tags: ['ejemplo'] }), true); assert.equal(K.isSample({ tags: ['cena', 'ejemplo'] }), true);
+  assert.equal(K.isSample({ tags: ['cena'] }), false); assert.equal(K.isSample({}), false); assert.equal(K.isSample(null), false);
+  const contacts = [{ id: 1, rubros: [{ name: 'A' }] }, { id: 2, rubros: [{ name: 'B' }], tags: ['ejemplo'] }];
+  const real = contacts.filter((c) => !K.isSample(c));
+  assert.deepEqual(K.collectiveCounts([{ a: 1, b: 2, type: 'negocio', status: 'dio_fruto' }], real), {}, 'una intro con un contacto de ejemplo no suma a las cuentas colectivas');
+});

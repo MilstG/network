@@ -543,7 +543,7 @@ async function memberNetwork(uid) {
     const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : '') + (names ? '|n' : '|sin'); // la vigencia cambia con los días
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
-    const cs = rows.filter((r) => !r.data.host).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red"
+    const cs = rows.filter((r) => !r.data.host && !core.isSample(r.data)).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red", y los contactos de ejemplo tampoco
     const shown = cs.filter((c) => !c.private && c.name);
     const last = new Map(); let cads = null;
     if (vig) {
@@ -1420,7 +1420,7 @@ async function collectiveStats() {
   if (Date.now() - collCache.at < 3600e3) return collCache;
   const uids = [0, ...(await allUsers()).filter((u) => u.status === 'active').map((u) => u.id)]; const list = [];
   for (const uid of uids) {
-    try { await runAs(uid, async () => { if ((await getSetting('shareStats')) !== true) return; const d = await loadAll(); list.push(core.collectiveCounts(d.intro, d.contact.filter((c) => !c.private))); }); }
+    try { await runAs(uid, async () => { if ((await getSetting('shareStats')) !== true) return; const d = await loadAll(); list.push(core.collectiveCounts(d.intro, d.contact.filter((c) => !c.private && !core.isSample(c)))); }); }
     catch (e) { console.error('colectivo', uid, e.message); }
   }
   return (collCache = { at: Date.now(), stats: core.collectiveMerge(list, 2), users: list.length });
