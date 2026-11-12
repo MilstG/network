@@ -1620,7 +1620,7 @@ function chat() { if (!S.chat) { const c = LS.get('red.chat', null); S.chat = c 
 function saveChat() { const c = chat(); if (c.msgs.length > 40) c.msgs = c.msgs.slice(-40); LS.set('red.chat', c); }
 const chatBusy = () => JOBS.some((j) => j.key === 'agent');
 const scrollChat = () => setTimeout(() => { const el = document.getElementById('fchat'); if (el) el.scrollIntoView({ block: 'end' }); }, 30);
-const ACT_STATE = { done: 'confirmada', skip: __('descartada por el usuario'), todo: __('sin confirmar todavía') };
+const ACT_STATE = { done: __('confirmada'), skip: __('descartada por el usuario'), todo: __('sin confirmar todavía') };
 // lo que Claude recuerda de cada mensaje: el texto y qué pasó con las acciones que propuso
 const chatHist = (m) => ({ role: m.role, text: m.text + ((m.actions || []).length ? '\n[Acciones que propusiste: ' + m.actions.map((x) => `${x.ref} "${x.label}" → ${x.state === 'error' ? __('falló: ') + x.error : ACT_STATE[x.state] + (x.state === 'done' && x.id ? ` (id ${x.id})` : '')}`).join('; ') + ']' : '') });
 function chatActions(m, i) {
@@ -1646,7 +1646,10 @@ async function chatSend(q) {
   ch.msgs.push({ role: 'user', text: q }); saveChat();
   if (route()[0] !== 'copiloto') go('copiloto'); else render();
   scrollChat();
-  try { await aiJob('agent', '/api/ai/agent', { message: q, history, refs: ch.refs, seq: ch.seq }, { from: '#/copiloto' }, { btn: '#fchat button[type=submit]' }); }
+  // las primeras sugerencias de intros de la app (con lo que aprendió de tus intros), para que el copiloto las use. Sin
+  // privados: a Claude nunca le llegan.
+  let sugs = []; try { sugs = suggestions().filter((x) => !C(x.a)?.private && !C(x.b)?.private).slice(0, 10).map((x) => ({ a: x.a, b: x.b, type: x.type, reason: String(x.reason || '').slice(0, 240), pf: x.pf, pa: x.pa })); } catch (_) { /* sin sugerencias: el copiloto se arregla con la red */ }
+  try { await aiJob('agent', '/api/ai/agent', { message: q, history, refs: ch.refs, seq: ch.seq, sugs }, { from: '#/copiloto' }, { btn: '#fchat button[type=submit]' }); }
   catch (e) { if (ch.msgs[ch.msgs.length - 1]?.text === q) ch.msgs.pop(); saveChat(); S.chatDraft = q; if (route()[0] === 'copiloto') render(); throw e; }
 }
 // Confirmar una acción propuesta (o todas las de un mensaje, en orden: una puede depender del contacto que crea otra)
