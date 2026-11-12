@@ -37,6 +37,7 @@ button:disabled{opacity:.6}
 #msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
 .done{text-align:center;padding-top:30px}
 .fine{font-size:13px;margin-top:18px}
+#code{font-size:26px;letter-spacing:8px;text-align:center}
 </style>
 </head>
 <body>
@@ -61,26 +62,44 @@ button:disabled{opacity:.6}
     html += '<label for="seeks">' + __('¿Qué estás buscando ahora?') + '</label><span class="hint">' + __('Ej: clientes en Chile, un socio técnico, local en Palermo. Si no buscás nada, dejalo vacío.') + '</span><textarea id="seeks" maxlength="300">' + esc(p.seeks) + '</textarea>';
     html += '<label for="interests">' + __('¿Qué te interesa? (opcional)') + '</label><span class="hint">' + __('Ej: vinos, pádel, inteligencia artificial') + '</span><input type="text" id="interests" maxlength="300" value="' + esc(p.interests) + '">';
     html += '<div class="grid"><div><label for="city">' + __('Ciudad') + '</label><input type="text" id="city" maxlength="80" value="' + esc(p.city) + '"></div><div><label for="country">' + __('País') + '</label><input type="text" id="country" maxlength="80" value="' + esc(p.country) + '"></div></div>';
-    if (d.spread) html += '<label class="check"><input type="checkbox" id="share"' + (d.profile && !d.shared ? '' : ' checked') + '><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo teléfono o mail. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
+    if (!d.mail) { m.innerHTML = html + '<p>' + __('Todavía no se puede guardar: falta configurar el envío de mails en el servidor. Avisale a quien te mandó el link.') + '</p>'; return; }
+    html += '<label for="email">' + __('Tu mail') + '</label><span class="hint">' + __('Te mandamos un código para confirmar que sos vos. Usá el mail con el que te tienen agendado, así les llega a todos.') + '</span><input type="email" id="email" maxlength="160" autocomplete="email" inputmode="email">';
+    html += '<label class="check"><input type="checkbox" id="share" checked><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo mail. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
     html += '<label class="check"><input type="checkbox" id="noOffer"' + (p.noOffer ? ' checked' : '') + '><span>' + __('No quiero que me propongan presentaciones') + '</span></label>';
     html += '<div class="btns"><button class="yes" id="save">' + __('Guardar') + '</button></div><div id="msg" role="status" aria-live="polite"></div>';
     html += '<p class="fine">' + __('Lo que escribas acá reemplaza lo que tenían anotado de vos en estos campos. No ves ni cambiás sus notas.') + '</p>';
     if (d.profile) html += '<button class="link" id="forget">' + __('Borrar lo que cargué') + '</button>';
     m.innerHTML = html;
     var val = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
+    // Paso 2: el código que llegó al mail
+    function askCode(body) {
+      var email = body.email;
+      m.innerHTML = '<h1>' + __('Revisá tu mail') + '</h1><p>' + __('Te mandamos un código de 6 números a <b>{0}</b>. Vence en 15 minutos.', esc(email)) + '</p>'
+        + '<label for="code">' + __('Código') + '</label><input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6">'
+        + '<div class="btns"><button class="yes" id="ok">' + (body.forget ? __('Confirmar y borrar') : __('Confirmar')) + '</button><button class="no" id="again">' + __('Mandar otro código') + '</button></div><div id="msg" role="status" aria-live="polite"></div>'
+        + '<button class="link" id="back">' + __('Cambiar el mail') + '</button>';
+      var msg = document.getElementById('msg'); document.getElementById('code').focus();
+      document.getElementById('ok').addEventListener('click', function () {
+        lock(true);
+        fetch(api + '/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: val('code') }) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); return j; }); })
+          .then(function (j) { if (j.forgot) done(__('Borrado'), __('Ya no queda nada de lo que cargaste.')); else done(__('¡Listo!'), __('Gracias. Cuando cambie algo, volvé a este mismo link.')); })
+          .catch(function (err) { msg.textContent = err.message; lock(false); });
+      });
+      document.getElementById('again').addEventListener('click', function () { lock(true); post(body).then(function () { msg.style.color = 'var(--ok)'; msg.textContent = __('Te mandamos otro código.'); lock(false); }).catch(function (err) { msg.style.color = ''; msg.textContent = err.message; lock(false); }); });
+      document.getElementById('back').addEventListener('click', function () { location.reload(); });
+    }
+    function send(body, btn) {
+      var msg = document.getElementById('msg');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.email)) { msg.textContent = __('Poné tu mail: te mandamos un código para confirmar'); document.getElementById('email').focus(); return; }
+      lock(true); post(body).then(function () { askCode(body); }).catch(function (err) { msg.textContent = err.message; lock(false); });
+    }
     document.getElementById('save').addEventListener('click', function () {
-      var body = { canHelp: val('canHelp'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked };
-      if (document.getElementById('share')) body.share = document.getElementById('share').checked;
-      lock(true);
-      post(body).then(function () { done(__('¡Listo!'), __('Gracias. Cuando cambie algo, volvé a este mismo link.')); })
-        .catch(function (err) { document.getElementById('msg').textContent = err.message; lock(false); });
+      send({ email: val('email'), canHelp: val('canHelp'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked, share: document.getElementById('share').checked });
     });
     var f = document.getElementById('forget');
     if (f) f.addEventListener('click', function () {
       if (!confirm(__('¿Borrar lo que cargaste? Vuelve a quedar lo que tenían anotado de vos.'))) return;
-      lock(true);
-      post({ forget: true }).then(function () { done(__('Borrado'), __('Ya no queda nada de lo que cargaste.')); })
-        .catch(function (err) { document.getElementById('msg').textContent = err.message; lock(false); });
+      send({ email: val('email'), forget: true });
     });
   }).catch(function (err) { done(__('Ups'), esc(err.message)); });
 })();
