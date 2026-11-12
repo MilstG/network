@@ -42,6 +42,10 @@ test('ver_contacto: la ficha, sin teléfonos', async () => {
   assert.match(t, /Ana Abre/); assert.match(t, /Te presentó a: Beto Local/); assert.match(t, /Medios de contacto cargados: WhatsApp/); assert.match(t, /Café/);
   assert.doesNotMatch(t, /5555/);
   assert.match((await runTool('ver_contacto', { id: 99 }, envOf())).error, /No hay ningún contacto/);
+  { const env = envOf(); env.d.intro.push({ id: 61, a: 2, b: 3, status: 'descartada', why: 'sin-sentido', note: 'compiten por los mismos clientes', date: '2026-10-01' }, { id: 62, a: 1, b: 3, status: 'descartada', why: 'miedo', date: '2026-10-02' });
+    const t2 = (await runTool('ver_contacto', { id: 3 }, env)).text;
+    assert.match(t2, /descartaste, con tu motivo:\n  - con Beto Local: compiten por los mismos clientes/, 'la ficha muestra el motivo escrito');
+    assert.doesNotMatch(t2, /con Ana Abre:/, 'las descartadas sin motivo escrito no aparecen'); }
 });
 
 test('agenda y listados', async () => {
@@ -78,6 +82,8 @@ test('intro: no vuelve a proponer lo que descartaste, pospusiste o no funcionó,
   env.d.intro.push({ id: 60, a: 2, b: 3, status: 'descartada', why: 'sin-sentido', date: '2026-10-01' });
   assert.match((await runTool('registrar_intro', { a: 3, b: 2, motivo: 'local y cocina' }, env)).error, /descartó.*no tenía sentido/);
   assert.ok(!(await runTool('registrar_intro', { a: 3, b: 2, motivo: 'local y cocina', reintentar: true }, env)).error, 'si el usuario lo pide, se puede');
+  env.d.intro[0] = { id: 60, a: 2, b: 3, status: 'descartada', why: 'conocidos', note: 'se pelearon', date: '2026-10-01' };
+  assert.match((await runTool('registrar_intro', { a: 3, b: 2, motivo: 'x' }, env)).error, /descartó.*su motivo: "se pelearon"/, 'el motivo escrito llega al copiloto');
   env.d.intro[0] = { id: 60, a: 1, b: 3, status: 'pospuesta', until: '2026-12-01', date: '2026-11-01' };
   assert.match((await runTool('registrar_intro', { a: 1, b: 3, motivo: 'x' }, env)).error, /pospuso.*2026-12-01/);
   env.d.intro[0].until = '2026-11-01'; assert.ok(!(await runTool('registrar_intro', { a: 1, b: 3, motivo: 'x' }, env)).error, 'pasada la fecha, vuelve');

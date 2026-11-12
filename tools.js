@@ -40,7 +40,7 @@ function view(d, env) {
   // vigencia: qué tan al día están el vínculo y los datos (core.vigencia)
   const vig = (c) => core.vigencia(c, { today: env.today, last: last.get(c.id), cadence: cad(c) });
   const name = (id) => (byId.get(+id) || {}).name || '';
-  const rubros = (c) => (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
+  const rubros = (c) => core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', ');
   const line = (c) => {
     const ai = c.ai || {}; const p = [`#${c.id} ${c.name}`];
     if (rubros(c)) p.push(rubros(c)); if (c.company) p.push(c.company);
@@ -113,6 +113,7 @@ const TOOLS = [
       const reqs = d.request.filter((r) => +r.fromId === c.id && r.status !== 'resuelto'); if (reqs.length) out.push('Pedidos abiertos suyos:\n' + reqs.map((r) => `  - [pedido ${r.id}] ${r.need}`).join('\n'));
       const fav = d.favor.filter((f) => +f.contactId === c.id); if (fav.length) out.push(`Favores: le hiciste ${fav.filter((f) => f.dir === 'di').length}, te hizo ${fav.filter((f) => f.dir === 'recibi').length}. ` + fav.slice(-4).map((f) => `${f.dir === 'di' ? 'le hiciste' : 'te hizo'}: ${str(f.desc, 80)}`).join('; '));
       const intros = d.intro.filter((i) => (+i.a === c.id || +i.b === c.id) && !['descartada', 'pospuesta'].includes(i.status)); if (intros.length) out.push('Intros:\n' + intros.slice(-8).map((i) => `  - [intro ${i.id}] con ${v.name(+i.a === c.id ? i.b : i.a)} · ${i.status}${i.reason ? ' · ' + str(i.reason, 100) : ''}`).join('\n'));
+      const noted = d.intro.filter((i) => (+i.a === c.id || +i.b === c.id) && ['descartada', 'pospuesta'].includes(i.status) && i.note); if (noted.length) out.push('Intros que descartaste, con tu motivo:\n' + noted.slice(-5).map((i) => `  - con ${v.name(+i.a === c.id ? i.b : i.a)}: ${str(i.note, 200)}`).join('\n'));
       return { text: out.join('\n') };
     },
   },
@@ -222,7 +223,7 @@ const TOOLS = [
         if (a.ofrece != null) n.canHelp = str(a.ofrece);
         if (a.busca != null) { const s = str(a.busca); if (s !== (o.seeks || '')) n.seeksAt = env.today; n.seeks = s; }
         if (a.intereses != null) n.interests = str(a.intereses);
-        if (a.rubro != null || a.rol != null) { const rs = (o.rubros || []).filter((r) => r && r.name).map((r) => ({ ...r })); if (!rs.length) rs.push({ name: str(a.rubro, 60) || 'Otros', role: '' }); if (a.rubro != null && str(a.rubro, 60)) rs[0].name = str(a.rubro, 60); if (a.rol != null) rs[0].role = str(a.rol, 80); n.rubros = rs; }
+        if (a.rubro != null || a.rol != null) { const rs = core.jobsOf(o).map((r) => ({ ...r })); if (!rs.length) rs.push({ name: str(a.rubro, 60) || 'Otros', role: '' }); if (a.rubro != null && str(a.rubro, 60)) rs[0].name = str(a.rubro, 60); else if (!rs[0].name) rs[0].name = 'Otros'; if (a.rol != null) rs[0].role = str(a.rol, 80); n.rubros = rs; }
         if (a.empresa != null) n.company = str(a.empresa, 80);
         if (a.ciudad != null) n.city = str(a.ciudad, 80);
         if (a.pais != null) n.country = str(a.pais, 80);
@@ -319,7 +320,7 @@ const TOOLS = [
       if (prev && !x.stub && !y.stub) throw fail(`Ya hay una intro entre ${x.name} y ${y.name} (${prev.status}, intro ${prev.id}).`);
       // lo que el usuario ya descartó, pospuso o probó sin suerte no se vuelve a proponer, salvo que lo pida (reintentar)
       const past = same.find((i) => (i.status === 'pospuesta' && (i.until || '') > env.today) || i.status === 'descartada' || i.status === 'no_funciono');
-      if (past && !a.reintentar) throw fail(past.status === 'pospuesta' ? `El usuario pospuso la intro entre ${x.name} y ${y.name} hasta ${past.until}: no la propongas antes, salvo que la pida.` : past.status === 'no_funciono' ? `La intro entre ${x.name} y ${y.name} ya se hizo y no funcionó: no la propongas otra vez, salvo que el usuario lo pida (reintentar).` : `El usuario descartó la intro entre ${x.name} y ${y.name}${past.why === 'sin-sentido' ? ' porque no tenía sentido' : ''}: no la propongas otra vez, salvo que lo pida (reintentar).`);
+      if (past && !a.reintentar) throw fail(past.status === 'pospuesta' ? `El usuario pospuso la intro entre ${x.name} y ${y.name} hasta ${past.until}: no la propongas antes, salvo que la pida.` : past.status === 'no_funciono' ? `La intro entre ${x.name} y ${y.name} ya se hizo y no funcionó: no la propongas otra vez, salvo que el usuario lo pida (reintentar).` : `El usuario descartó la intro entre ${x.name} y ${y.name}${past.why === 'sin-sentido' ? ' porque no tenía sentido' : ''}${past.note ? ` (su motivo: "${str(past.note, 200)}")` : ''}: no la propongas otra vez, salvo que lo pida (reintentar).`);
       const status = a.estado === 'hecha' ? 'hecha' : 'consultando';
       if (env.dry) return { text: `Lista para anotar la intro entre ${x.name} y ${y.name}.` };
       const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'puntual', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });

@@ -139,6 +139,10 @@
     const bytes = []; for (let i = 0; i < v.length; i++) { if (v[i] === '=' && /^[0-9A-F]{2}$/i.test(v.substr(i + 1, 2))) { bytes.push(parseInt(v.substr(i + 1, 2), 16)); i += 2; } else bytes.push(v.charCodeAt(i) & 255); }
     try { return new TextDecoder(charset || 'utf-8').decode(new Uint8Array(bytes)); } catch (_) { return new TextDecoder('utf-8').decode(new Uint8Array(bytes)); }
   }
+  // Rubros con algo adentro: un rubro (sector) o, aunque sea, un rol. Un cargo sin empresa ("CFO" en un vCard o CSV
+  // importado) queda como { name: '', role: 'CFO' }: no arma un sector en el mapa, pero se busca, se muestra y se edita.
+  const jobsOf = (c) => (Array.isArray(c && c.rubros) ? c.rubros : []).filter((r) => r && (String(r.name || '').trim() || String(r.role || '').trim()));
+  const jobLabel = (r, sep = ' · ') => [String(r.name || '').trim(), String(r.role || '').trim()].filter(Boolean).join(sep);
   const vUnesc = (s) => String(s || '').replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim();
   function parseVcf(text) {
     const out = []; let cur = null;
@@ -159,13 +163,14 @@
         const v = vUnesc(val); const t = /linkedin/i.test(v + params) ? 'linkedin' : /instagram/i.test(v + params) ? 'instagram' : /t\.me|telegram/i.test(v + params) ? 'telegram' : /twitter|x\.com/i.test(v + params) ? 'x' : 'web';
         cur.methods.push({ type: t, value: v });
       }
-      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { cur.rubros.push({ name: o, role: '' }); cur.company = o; } }
+      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { if (cur.rubros[0] && !cur.rubros[0].name) cur.rubros[0].name = o; else cur.rubros.push({ name: o, role: '' }); cur.company = o; } } // TITLE puede venir antes que ORG
       else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
       else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
       else if (key === 'ADR' && !cur.city && !cur.country) { const a = val.split(';').map(vUnesc); cur.city = (a[3] || '').trim(); cur.country = (a[6] || '').trim(); }
       else if (key === 'NOTE') cur.notes = vUnesc(val);
+      else if (key === 'CATEGORIES') { if (STARRED.test(val)) cur.starred = true; }
     });
-    return out.map((c) => ({ ...c, rubros: c.rubros.filter((r) => r.name) }));
+    return out.map((c) => ({ ...c, rubros: jobsOf(c) }));
   }
   function csvRows(text) {
     const rows = []; let row = [], f = '', q = false; const s = String(text || '').replace(/^\uFEFF/, '');
@@ -193,6 +198,7 @@
       bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/),
       city: find(/^((address \d+|home|business|other) ?-? ?)?(city|ciudad|localidad)$/), country: find(/^((address \d+|home|business|other) ?-? ?)?(country|country\/region|pais)$/) };
     const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
+    const labels = H.findIndex((h) => /^(labels|group membership|etiquetas|grupos|categories|categorias)$/.test(h)); // find() descarta las que dicen "label"
     return rows.slice(1).map((r) => {
       const name = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
       const methods = [];
@@ -200,8 +206,33 @@
       get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
       get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
+      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org || title ? [{ name: org || '', role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' , ...(labels >= 0 && STARRED.test(r[labels] || '') ? { starred: true } : {}) };
     }).filter((c) => c.name);
+  }
+
+  // ---------- quién parece cercano en una agenda recién importada ----------
+  // Sin encuentros todavía, la agenda igual dice algo: a quién marcaste como favorito (Google), de quién guardaste el
+  // cumpleaños o una nota, a quién tenés con más de un medio de contacto. Lo que es un servicio (plomero, taxi,
+  // pizzería…) o solo un número va al fondo. Es un puntaje para ordenar a quién completar primero, no una cercanía.
+  // Palabras enteras (así "Pizzi" o "Vetere" no cuentan) y comienzos de palabra para las que tienen variantes.
+  const SERVICE_EQ = new Set(('taxi taxis remis remiseria uber cabify cab pizza pizzeria resto delivery dentista gimnasio gym vet hs 24hs info ventas sales '
+    + 'soporte support reservas turnos emergencias flete fletes hotel hospital clinica clinic sanatorio oficina office kiosco farmacia pharmacy '
+    + 'plumber electrician locksmith salon barber reception insurance garage garaje cochera estacionamiento portero consorcio').split(' '));
+  const SERVICE_STEM = ['plomer', 'electricist', 'gasist', 'cerrajer', 'rotiser', 'restaurant', 'odontolog', 'veterinari', 'peluquer', 'barberi', 'lavader',
+    'lavanderi', 'ferreteri', 'verduler', 'carnicer', 'panaderi', 'heladeri', 'mecanic', 'mudanz', 'seguros', 'inmobiliari', 'administracion'];
+  const STARRED = /(^|[\s,:*])(starred|favorit[oa]s?|destacad[oa]s?)([\s,:]|$)/i;
+  function serviceName(name) {
+    const raw = String(name || ''); if (/@/.test(raw) || digits(raw).length >= 7) return true; // quedó guardado solo el teléfono o el mail
+    return norm(raw).split(/[^a-z0-9ñ]+/).some((w) => w && (SERVICE_EQ.has(w) || SERVICE_STEM.some((st) => w.startsWith(st))));
+  }
+  function agendaScore(c) {
+    let s = 0;
+    if (c.starred) s += 3;
+    if (c.birthday) s += 2;
+    if (String(c.notes || '').trim()) s += 1;
+    if (methodsOf(c).length >= 2) s += 1;
+    if (serviceName(c.name)) s -= 4;
+    return s;
   }
 
   // ---------- ¿es la misma persona? ----------
@@ -821,12 +852,23 @@
   }
   // Coincidencias entre dos listas de palabras: las iguales y, además, las que nombran el mismo concepto con otra
   // palabra (un sinónimo vale 0,85). → [{a, b, k}] con la palabra de cada lado.
+  // HA / HB (opcional): las palabras principales de cada frase. Si en un concepto ya coincidió una palabra igual pero
+  // acompañante ("gráfico" en "diseño gráfico" ↔ "diseñadora gráfica"), eso no tapa al sinónimo entre las principales
+  // (diseño ↔ diseñadora): se suma si vale más. Si las principales ya coincidieron iguales, no se cuenta dos veces.
   const SYN_K = 0.85;
-  function hits(A, B) {
+  const headK = (HA, HB, a, b) => { const x = !HA || HA.has(a), y = !HB || HB.has(b); return x && y ? 1 : x || y ? 0.6 : 0.35; };
+  function hits(A, B, HA, HB) {
     const out = overlap(A, B).map((t) => ({ a: t, b: t, k: 1 }));
     const ca = conceptsOf(A); if (!ca.size) return out; const cb = conceptsOf(B); if (!cb.size) return out;
     const used = new Set(out.map((h) => h.a));
-    ca.forEach((as, g) => { const bs = cb.get(g); if (!bs || as.some((t) => used.has(t)) || bs.some((t) => used.has(t))) return; out.push({ a: as[0], b: bs[0], k: SYN_K }); as.forEach((t) => used.add(t)); });
+    ca.forEach((as, g) => {
+      const bs = cb.get(g); if (!bs) return;
+      const fa = as.filter((t) => !used.has(t)), fb = bs.filter((t) => !used.has(t)); if (!fa.length || !fb.length) return;
+      const exact = out.filter((h) => as.includes(h.a)).reduce((m, h) => Math.max(m, h.k * headK(HA, HB, h.a, h.b)), 0);
+      let best = null; fa.forEach((a) => fb.forEach((b) => { const v = SYN_K * headK(HA, HB, a, b); if (!best || v > best.v) best = { a, b, v }; }));
+      if (best.v <= exact) return;
+      out.push({ a: best.a, b: best.b, k: SYN_K }); as.forEach((t) => used.add(t)); bs.forEach((t) => used.add(t));
+    });
     return out;
   }
   // Cuánto vale hoy lo que alguien busca, según hace cuánto se confirmó (ver vigencia): viejo pesa menos de la mitad.
@@ -843,11 +885,11 @@
     const sum = (arr, H1, H2) => arr.reduce((acc, h) => acc + h.k * ((w(h.a) + w(h.b)) / 2) * (isHead(H1, h.a) && isHead(H2, h.b) ? 1 : isHead(H1, h.a) || isHead(H2, h.b) ? 0.6 : 0.35), 0);
     // cada palabra cuenta una vez por par: si B busca "contador" y además le interesa, lo que ofrece A no suma dos veces;
     // y un interés de B que ya cruzó con lo que ofrece A no vuelve a contar como interés en común
-    const hab = hits(ta.o, tb.s), hba = hits(tb.o, ta.s);
+    const hab = hits(ta.o, tb.s, ta.oh, tb.sh), hba = hits(tb.o, ta.s, tb.oh, ta.sh);
     const oA = new Set(hab.map((h) => h.a)), oB = new Set(hba.map((h) => h.a));
-    const hai = hits(ta.o, tb.i).filter((h) => !oA.has(h.a)), hbi = hits(tb.o, ta.i).filter((h) => !oB.has(h.a));
+    const hai = hits(ta.o, tb.i, ta.oh, tb.ih).filter((h) => !oA.has(h.a)), hbi = hits(tb.o, ta.i, tb.oh, ta.ih).filter((h) => !oB.has(h.a));
     const iB = new Set(hai.map((h) => h.b)), iA = new Set(hbi.map((h) => h.b));
-    const hsh = hits(ta.i, tb.i).filter((h) => !iA.has(h.a) && !iB.has(h.b));
+    const hsh = hits(ta.i, tb.i, ta.ih, tb.ih).filter((h) => !iA.has(h.a) && !iB.has(h.b));
     const side = (hs) => hs.map((h) => h.a);
     const ab = side(hab), ba = side(hba), ai = side(hai), bi = side(hbi), shared = side(hsh);
     const biz = 3 * (sum(hab, ta.oh, tb.sh) * (tb.sf ?? 1) + sum(hba, tb.oh, ta.sh) * (ta.sf ?? 1)), help = sum(hai, ta.oh, tb.ih) + sum(hbi, tb.oh, ta.ih), aff = 0.8 * sum(hsh, ta.ih, tb.ih);
@@ -1054,8 +1096,9 @@
     const name = String(c.name || '').trim(); const parts = name.split(/\s+/);
     const last = parts.length > 1 ? parts.slice(-1)[0] : ''; const first = parts.length > 1 ? parts.slice(0, -1).join(' ') : name;
     const L = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + e(name), `N:${e(last)};${e(first)};;;`];
-    const r = (c.rubros || []).find((x) => x && x.name);
-    if (c.company || r) { L.push('ORG:' + e(c.company || r.name)); if (r && r.role) L.push('TITLE:' + e(r.role)); }
+    const r = (c.rubros || []).find((x) => x && x.name) || jobsOf(c)[0];
+    if (c.company || (r && r.name)) L.push('ORG:' + e(c.company || r.name));
+    if (r && r.role) L.push('TITLE:' + e(r.role));
     methodsOf(c).forEach((m) => {
       if (m.type === 'phone' || m.type === 'whatsapp') L.push(`TEL;TYPE=${m.type === 'whatsapp' ? 'CELL' : 'VOICE'}:${e(m.value)}`);
       else if (m.type === 'email') L.push('EMAIL;TYPE=INTERNET:' + e(m.value));
@@ -1151,7 +1194,7 @@
   function whoText(c) {
     const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', ');
     return {
-      rubro: (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '),
+      rubro: jobsOf(c).map((r) => jobLabel(r)).join(', '),
       ofrece: j(c.canHelp, ai.offers || []), sector: j(ai.sectors || []), interes: j(c.interests, ai.interests || []),
       notas: j(c.notes, (c.events || []).map((e) => e && e.text)), busca: j(c.seeks, ai.seeks || []),
       empresa: j(c.company, c.pastCompanies), // dónde trabaja y dónde trabajó: "¿quién me mete en X?"
@@ -1245,7 +1288,7 @@
     const rk = (r) => norm(r.name).trim();
     const methods = mergeMethods(methodsOf(old), n.methods || []);
     return {
-      ...old, rubros: [...(old.rubros || []).filter((r) => r && r.name), ...(n.rubros || []).filter((r) => !(old.rubros || []).some((o) => o && o.name && rk(o) === rk(r)))],
+      ...old, rubros: [...jobsOf(old), ...(n.rubros || []).filter((r) => !(old.rubros || []).some((o) => o && o.name && rk(o) === rk(r)))],
       canHelp: add(old.canHelp, n.canHelp), seeks: add(old.seeks, n.seeks), interests: add(old.interests, n.interests),
       notes: [old.notes, n.notes].filter(Boolean).join(old.notes && n.notes ? '\n' : ''),
       city: old.city || n.city || '', country: old.country || n.country || '', birthday: old.birthday || n.birthday || '',
@@ -1258,5 +1301,5 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { sameRubro, SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { sameRubro, SAMPLE_TAG, isSample, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
