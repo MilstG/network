@@ -134,6 +134,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
     { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
     await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    // o que lo cuente ella: desde la lista le manda el link de su ficha, queda "esperando" y cuando contesta, cuenta
+    await p.goto(U + '#/cercanos'); await wait(400); await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercclaim]'); await wait(700);
+    { const msg = await p.inputValue('#cl-msg'); const tok = (msg.match(/\/ficha\/([\w-]+)/) || [])[1];
+      ok(!!tok && await p.locator('[data-act=wa][data-src=cl-msg]').count() === 1, 'Tus más cercanos: "Que complete su ficha" arma el mensaje con su link');
+      await p.click('.sheet [data-act=close], [data-act=close]').catch(() => {}); await p.keyboard.press('Escape'); await wait(300);
+      ok(await p.locator('.cerc:has-text("Sofía Vacía"):has-text("Esperando que la complete")').count() === 1 && /1 esperando/.test(await p.textContent('.cerc-bar')), 'quien tiene el link figura esperando, y la barra cuenta cuántos');
+      await fetch(U + 'api/public/ficha/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ canHelp: 'eventos', seeks: 'sponsors' }) });
+      await p.reload(); await wait(1000); await p.goto(U + '#/cercanos'); await wait(400);
+      ok(/5 de 5/.test(await p.textContent('.cerc-bar')) && !/esperando/.test(await p.textContent('.cerc-bar')), 'cuando contesta, cuenta como completo'); }
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
     await p.goto(U + '#/cercanos'); await wait(400); await p.click('[data-act=obenough]'); await wait(500);
     ok((await p.evaluate(() => location.hash)) === '#/hoy' && await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 0 && await p.evaluate(() => localStorage.getItem('red.ob.enough')) === 'true', '"Con 4 alcanza" da el paso por hecho');
     await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await wait(1000);
@@ -1054,6 +1064,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
       ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
       await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
+
+    console.log('Agenda importada: a quién completar primero');
+    { const vcf = ['Abel (plomero)|BDAY:1980-01-01', 'Adelina Agenda|', 'Yago Cumple|BDAY:1990-03-04', 'Zulema Favorita|CATEGORIES:myContacts,starred'].map((x, i) => { const [fn, extra] = x.split('|'); return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nTEL:+54 9 11 4000 00${i}0\n${extra ? extra + '\n' : ''}END:VCARD`; }).join('\n');
+      await p.goto(U + '#/importar'); await wait(500);
+      await p.setInputFiles('#imp-file', { name: 'agenda.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await wait(800); await p.click('[data-act=impsave]'); await wait(1200);
+      ok((await data()).contacts.find((c) => c.name === 'Zulema Favorita')?.starred === true, 'el favorito de Google queda marcado al importar');
+      await p.goto(U + '#/cercanos'); await wait(500);
+      const names = (await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))).filter((x) => /^(abel \(plomero|adelina agenda|yago cumple|zulema favorita)/.test(x)).map((x) => x.split(' ')[0]);
+      ok(JSON.stringify(names) === JSON.stringify(['zulema', 'yago', 'adelina', 'abel']), 'Tus más cercanos, recién importada la agenda: favoritos y con cumpleaños primero, los servicios al fondo (no por orden alfabético): ' + names.join(',')); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();
