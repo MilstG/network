@@ -595,6 +595,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
       d = await data(); const sm = (d.members || [])[0]; const sj = JSON.stringify(sm);
       ok(s1.status < 300 && sm.people.length === before && !sj.includes('Zulma') && !sj.includes('Empresa De Muestra') && !sj.includes('capital de muestra'), 'los contactos de ejemplo de tu invitada no aparecen en tu red extendida');
+      // la app guarda la red extendida y solo la vuelve a pedir si cambió la clave: una clave de antes de esta regla tiene que traerla de nuevo
+      const stale = await api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent('clave-vieja'));
+      const fresh = await api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent(d.membersKey));
+      ok(Array.isArray(stale.members) && stale.members.length === 1 && !('members' in fresh), 'quien tenía guardada la red extendida de antes la recibe de nuevo; si no cambió, no viaja');
       await msend('DELETE', `/api/contact/${s1.body.id}?hard=1`); }
     await p.reload(); await wait(1500); await p.fill('#xq', 'arquitecta'); await wait(400);
     ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').getAttribute('data-n') === 'Inés Arquitecta', 'y la intro se pide por nombre');

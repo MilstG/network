@@ -533,6 +533,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
 // nombres, solo se dice lo que es casi seguro. Y a quien el invitado sumó porque el dueño marcó que lo conoce (seedK),
 // el dueño lo ve como en común y sumado por su sugerencia (s).
 const contactKeys = (c) => [...new Set([...core.phonesOf(c).map((p) => core.digits(p).slice(-8)).filter((d) => d.length === 8).map((d) => 'p:' + d), ...core.emailsOf(c).map((e) => 'e:' + e)])];
+const NET_V = 2; // 2: los contactos de ejemplo ya no se comparten
 const netCache = new Map(); // uid → { key, people, keys y priv (no salen del servidor), total, privates }
 // vg (solo si el invitado lo aceptó): qué tan vigente está su vínculo con esa persona, en rangos ('vigente', 'tibia',
 // 'vieja', 'sin_registro'). Sale de sus encuentros, pero nunca viajan fechas ni lo que hablaron.
@@ -540,7 +541,9 @@ async function memberNetwork(uid) {
   const usr = await userById(uid); const vig = sharesVig(usr); const names = sharesNames(usr); const today = localDate();
   return runAs(uid, async () => {
     const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact', 'interaction')`)).rows[0];
-    const key = k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : '') + (names ? '|n' : '|sin'); // la vigencia cambia con los días
+    // NET_V: subirlo cada vez que cambia QUÉ se comparte de una red (no solo los datos). La app guarda la red extendida y
+    // solo la vuelve a pedir si esta clave cambia: sin esto, un cambio de reglas no llega a quien ya la tenía cargada.
+    const key = NET_V + '|' + k.n + '|' + (k.t ? new Date(k.t).toISOString() : '') + (vig ? '|vig|' + today : '') + (names ? '|n' : '|sin'); // la vigencia cambia con los días
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
     const cs = rows.filter((r) => !r.data.host && !core.isSample(r.data)).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red", y los contactos de ejemplo tampoco
