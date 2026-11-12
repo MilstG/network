@@ -2064,7 +2064,7 @@
   "Si figurabas en alguna red de acá, ya no te van a proponer.": "If you were in any network here, you won't be suggested anymore.",
   "Si había varios: se conocen entre sí": "If there were several: they know each other",
   "Si lo acepta": "If they agree",
-  "Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas.": "If you turn this off, Claude sees each person's field, what they offer and what they're looking for, but not your notes.",
+  "Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas ni los motivos que escribís al descartar una intro.": "If you turn this off, Claude sees each person's field, what they offer and what they're looking for, but not your notes or the reasons you write when dismissing an intro.",
   "Si lo cambiás, se completa en las fichas que ya tienen, sin pisar lo que cada uno haya cambiado. Lo que ya compartiste no se borra de sus redes.": "If you change it, it's filled in on the profiles they already have, without overwriting anything each of them changed. What you've already shared isn't removed from their networks.",
   "Si lo prende": "If they turn it on",
   "Si pasa ese tiempo sin un encuentro registrado, aparece entre los que se enfrían y en Hoy.": "If that much time passes without a logged meeting, they show up among those going cold and in Today.",
@@ -2579,5 +2579,11 @@
   "Actualizó su ficha": "Updated their profile",
   "{0} actualizó su ficha": "{0} updated their profile",
   "Contá al menos qué hacés o qué buscás": "Say at least what you do or what you're looking for",
+  "Contame por qué (opcional)": "Tell me why (optional)",
+  "Ej: compiten por los mismos clientes · {0} ya no hace eso · se pelearon": "E.g. they compete for the same clients · {0} doesn't do that anymore · they had a falling out",
+  "Escribí el motivo si querés y elegí abajo qué hago con la sugerencia. Lo que cuentes se lo paso a Claude para que no proponga cruces parecidos.": "Write the reason if you like, then pick below what to do with the suggestion. I'll pass what you say to Claude so it doesn't suggest similar matches.",
+  "Escribí el motivo si querés y elegí abajo qué hago con la sugerencia. Queda guardado en tu red; no se lo paso a Claude porque apagaste las notas.": "Write the reason if you like, then pick below what to do with the suggestion. It stays in your network; I won't pass it to Claude because you turned notes off.",
+  "Tus motivos al descartar ({0})": "Your reasons for dismissing ({0})",
+  "Motivo borrado": "Reason deleted",
   };
 });

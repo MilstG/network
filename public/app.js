@@ -2144,7 +2144,7 @@ function vAjustes(g) {
   if (g === 'ia') {
   if (S.ai) b += `<div class="section">${__('Inteligencia')}</div><div class="card col"><label for="s-about" style="margin-top:0">${__('Sobre vos (Claude lo usa para pensar conexiones e ideas)')}</label><textarea id="s-about" placeholder="${__('A qué te dedicás, qué proyectos tenés, qué tipo de gente querés conocer…')}">${esc(st.about || '')}</textarea><button class="btn" data-act="saveabout">${__('Guardar')}</button><button class="btn primary" data-act="aianalyze">${__('{0} Analizar toda la red', I.spark)}</button><div class="tiny muted">${__('Normaliza qué ofrece, qué busca y qué le interesa a cada uno, y propone intros, ideas y huecos. Se actualiza solo cada semana.')}</div></div>`;
   if (S.ai) { const np = S.data.contacts.filter((c) => c.private).length;
-    b += `<div class="section">${__('Privacidad con Claude')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="ainotes" ${st.aiNotes !== false ? 'checked' : ''}><span>${__('Compartir las notas de cada contacto')}<br><span class="tiny muted">${__('Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas.')}</span></span></label><div class="tiny muted" style="line-height:1.45">${I.lock} ${np ? __('{0} contacto{1} privado{2}: nunca se comparte{3} con Claude.', np, np === 1 ? '' : 's', np === 1 ? '' : 's', np === 1 ? '' : 'n') : __('Para que alguien no se comparta nunca con Claude, marcalo como privado al editarlo (o elegí varios en Buscar).')}</div></div>`; }
+    b += `<div class="section">${__('Privacidad con Claude')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="ainotes" ${st.aiNotes !== false ? 'checked' : ''}><span>${__('Compartir las notas de cada contacto')}<br><span class="tiny muted">${__('Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas ni los motivos que escribís al descartar una intro.')}</span></span></label><div class="tiny muted" style="line-height:1.45">${I.lock} ${np ? __('{0} contacto{1} privado{2}: nunca se comparte{3} con Claude.', np, np === 1 ? '' : 's', np === 1 ? '' : 's', np === 1 ? '' : 'n') : __('Para que alguien no se comparta nunca con Claude, marcalo como privado al editarlo (o elegí varios en Buscar).')}</div></div>`; }
     if (owner) b += `<div class="card row"><span class="grow small">${__('Presupuesto del mes y topes por invitado')}</span><button class="btn sm" data-go="admin">${__('Administración')}</button></div>`;
   }
   if (g === 'conexiones') {
@@ -2920,7 +2920,9 @@ async function bulkUpdate(patch, msg) {
 function sheetDismiss(d) {
   const a = C(d.a), b = C(d.b); if (!a || !b) return;
   const opt = (v, t, sub) => `<button class="btn full opt" data-act="dismisswhy" data-v="${v}" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || '')}" data-why="${esc(d.why || '')}"><b>${t}</b><span class="tiny muted">${sub}</span></button>`;
-  openSheet(`<h2>${__('¿Por qué no?')}</h2><p class="sub">${__('{0} × {1}. Así la app aprende qué te sirve.', esc(a.name), esc(b.name))}</p><div class="col">
+  openSheet(`<h2>${__('¿Por qué no?')}</h2><p class="sub">${__('{0} × {1}. Así la app aprende qué te sirve.', esc(a.name), esc(b.name))}</p>
+  <label for="dw-note">${__('Contame por qué (opcional)')}</label><textarea id="dw-note" maxlength="300" style="min-height:56px" placeholder="${__('Ej: compiten por los mismos clientes · {0} ya no hace eso · se pelearon', esc(firstName(a.name)))}"></textarea>
+  <div class="tiny muted" style="margin:4px 0 10px;line-height:1.4">${S.data.settings?.aiNotes === false ? __('Escribí el motivo si querés y elegí abajo qué hago con la sugerencia. Queda guardado en tu red; no se lo paso a Claude porque apagaste las notas.') : __('Escribí el motivo si querés y elegí abajo qué hago con la sugerencia. Lo que cuentes se lo paso a Claude para que no proponga cruces parecidos.')}</div><div class="col">
   ${opt('conocidos', __('Ya se conocen'), __('Lo anoto como vínculo y no la sugiero más'))}
   ${opt('sin-sentido', __('No tiene sentido'), __('Voy a sugerir menos cruces como este'))}
   ${opt('momento', __('No es el momento'), __('Te la vuelvo a sugerir en un mes'))}
@@ -3038,11 +3040,15 @@ function learnedCard() {
   const L = K.learnedWeights(S.data.intros, today()).entries; const less = L.filter((x) => x[1] < 1).sort((a, b) => a[1] - b[1]), more = L.filter((x) => x[1] > 1).sort((a, b) => b[1] - a[1]);
   const taught = S.data.intros.filter((i) => (i.tokens || []).length && ((i.status === 'descartada' && i.why === 'sin-sentido') || i.status === 'dio_fruto') && C(i.a) && C(i.b)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const chips = (xs) => xs.slice(0, 12).map(([t, f]) => `<span class="tag">${esc(stemWord(t))} <span class="muted">×${f.toFixed(1)}</span></span>`).join('');
+  // los motivos que escribiste al descartar: van a Claude tal cual, así que se pueden ver y borrar
+  const WHY = { conocidos: __('Ya se conocen'), 'sin-sentido': __('No tiene sentido'), momento: __('No es el momento'), miedo: __('No me animo / no quiero') };
+  const noted = S.data.intros.filter((i) => i.note && ['descartada', 'pospuesta'].includes(i.status) && C(i.a) && C(i.b)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const notes = noted.length ? `<details><summary class="small b" style="cursor:pointer">${__('Tus motivos al descartar ({0})', noted.length)}</summary>${noted.slice(0, 30).map((i) => `<div class="row small" style="margin-top:6px;align-items:flex-start"><span class="grow" style="line-height:1.4">${esc(cname(i.a))} × ${esc(cname(i.b))} <span class="tiny muted">· ${esc(WHY[i.status === 'pospuesta' ? 'momento' : i.why] || __('Descartada'))}</span><br><span style="color:var(--tx2)">«${esc(i.note)}»</span></span><button class="btn sm" data-act="unnote" data-id="${i.id}">${__('Borrar')}</button></div>`).join('')}</details>` : '';
   let b = predictorCard() + `<div class="section">${__('Lo que aprendí de vos')}</div><div class="card col">`;
-  if (!L.length) return b + `<div class="small muted" style="line-height:1.45">${__('Todavía nada. Cuando descartes una sugerencia por "no tiene sentido" o una intro dé fruto, acá vas a ver qué palabras pesan menos o más al sugerir.')}</div></div>`;
+  if (!L.length) return b + `<div class="small muted" style="line-height:1.45">${__('Todavía nada. Cuando descartes una sugerencia por "no tiene sentido" o una intro dé fruto, acá vas a ver qué palabras pesan menos o más al sugerir.')}</div>${notes}</div>`;
   if (less.length) b += `<div class="small">${__('Sugiero <b>menos</b> cruces por:')}</div><div class="tags">${chips(less)}</div>`;
   if (more.length) b += `<div class="small">${__('Y <b>más</b> por:')}</div><div class="tags">${chips(more)}</div>`;
-  b += `<details><summary class="small b" style="cursor:pointer">${__('De dónde salió ({0})', taught.length)}</summary>${taught.slice(0, 30).map((i) => `<div class="row small" style="margin-top:6px"><span class="grow">${i.status === 'dio_fruto' ? `<span style="color:var(--green)">${__('Dio fruto')}</span>` : `<span class="muted">${__('No tenía sentido')}</span>`} · ${esc(cname(i.a))} × ${esc(cname(i.b))}</span><button class="btn sm" data-act="unlearn" data-id="${i.id}">${__('Olvidar')}</button></div>`).join('')}</details>
+  b += `<details><summary class="small b" style="cursor:pointer">${__('De dónde salió ({0})', taught.length)}</summary>${taught.slice(0, 30).map((i) => `<div class="row small" style="margin-top:6px"><span class="grow">${i.status === 'dio_fruto' ? `<span style="color:var(--green)">${__('Dio fruto')}</span>` : `<span class="muted">${__('No tenía sentido')}</span>`} · ${esc(cname(i.a))} × ${esc(cname(i.b))}</span><button class="btn sm" data-act="unlearn" data-id="${i.id}">${__('Olvidar')}</button></div>`).join('')}</details>${notes}
   <button class="btn sm" data-act="unlearnall">${__('Olvidar todo lo aprendido')}</button></div>`;
   return b;
 }
@@ -3499,12 +3505,14 @@ document.addEventListener('click', async (e) => {
       case 'cadreset': { await api('PUT', '/api/settings', { cadences: {} }); S.data.settings.cadences = K.cadenceDefaults(); toast(__('Ritmos de fábrica')); render(); break; }
       case 'bulkclose': closeSheet(); await bulkUpdate({ closeness: +d.v }, (n) => __('{0} contacto{1}: {2}', n, n === 1 ? '' : 's', CLOSE[+d.v - 1].toLowerCase())); break;
       case 'dismisswhy': {
-        const A = +d.a, B = +d.b; closeSheet();
+        const A = +d.a, B = +d.b; const note = (document.getElementById('dw-note')?.value || '').trim().slice(0, 300); closeSheet();
+        const base = { a: A, b: B, type: d.t || 'negocio', reason: d.why || '', date: today(), ...(note ? { note } : {}) };
         if (d.v === 'conocidos') {
-          await ensureRelation(A, B, 'manual'); const rel = S.data.relations.find((r) => pairKey(r.a, r.b) === pairKey(A, B)); render();
-          toast(__('Anotado: ya se conocen'), rel ? { fn: async () => { await del('relation', rel.id); S.data.relations = S.data.relations.filter((x) => x.id !== rel.id); render(); } } : undefined); break;
+          await ensureRelation(A, B, 'manual'); const rel = S.data.relations.find((r) => pairKey(r.a, r.b) === pairKey(A, B));
+          // con comentario queda también la intro descartada, para que Claude lo lea ("se conocen pero se pelearon"); sin motivo de cruce no le enseña nada al predictor
+          const it = note ? await save('intro', { ...base, status: 'descartada', why: 'conocidos' }) : null; if (it) { S.data.intros.push(it); invalidate(); } render();
+          toast(__('Anotado: ya se conocen'), rel || it ? { fn: async () => { if (rel) { await del('relation', rel.id); S.data.relations = S.data.relations.filter((x) => x.id !== rel.id); } if (it) { await del('intro', it.id); S.data.intros = S.data.intros.filter((x) => x.id !== it.id); invalidate(); } render(); } } : undefined); break;
         }
-        const base = { a: A, b: B, type: d.t || 'negocio', reason: d.why || '', date: today() };
         const it = await save('intro', d.v === 'momento' ? { ...base, status: 'pospuesta', until: addDays(today(), 30) } : { ...base, status: 'descartada', why: d.v, ...(d.v === 'sin-sentido' ? { tokens: pairTokens(A, B) } : {}) });
         S.data.intros.push(it); invalidate(); render();
         toast(d.v === 'momento' ? __('Te la vuelvo a sugerir en un mes') : d.v === 'sin-sentido' ? __('Listo: voy a sugerir menos cruces así') : __('Sugerencia descartada'), { fn: async () => { await del('intro', it.id); S.data.intros = S.data.intros.filter((x) => x.id !== it.id); invalidate(); render(); } });
@@ -3551,7 +3559,8 @@ document.addEventListener('click', async (e) => {
         await aiJob('profile', '/api/ai/profile', { contactId: +d.id, text }, { id: +d.id }, { key: 'pf:' + d.id, btn: `[data-act="profai"][data-id="${+d.id}"]` }); break;
       }
       case 'unlearn': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, tokens: [] })); toast(__('Olvidado')); render(); break; }
-      case 'unlearnall': { if (!confirm(__('¿Olvidar todo lo que aprendió de tus descartes y de las intros que dieron fruto?'))) return; await Promise.all(S.data.intros.filter((x) => (x.tokens || []).length).map(async (i) => Object.assign(i, await save('intro', { ...i, tokens: [] })))); toast(__('Empezamos de cero')); render(); break; }
+      case 'unnote': { const i = S.data.intros.find((x) => x.id === +d.id); if (!i) return; const prev = i.note; Object.assign(i, await save('intro', { ...i, note: '' })); render(); toast(__('Motivo borrado'), { fn: async () => { Object.assign(i, await save('intro', { ...i, note: prev })); render(); } }); break; }
+      case 'unlearnall': { if (!confirm(__('¿Olvidar todo lo que aprendió de tus descartes y de las intros que dieron fruto?'))) return; await Promise.all(S.data.intros.filter((x) => (x.tokens || []).length || x.note).map(async (i) => Object.assign(i, await save('intro', { ...i, tokens: [], note: '' })))); toast(__('Empezamos de cero')); render(); break; }
       case 'revyes': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, reviewedAt: today() })); revNext(false); break; }
       case 'revgot': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, seeks: '', reviewedAt: today(), events: [...(c.events || []), { text: __('Consiguió {0}', c.seeks), date: today(), at: today(), ack: true }] })); revNext(true); toast(__('Anotado: {0} ya lo consiguió', firstName(c.name))); break; }
       case 'reqdone': { const r = S.data.requests.find((x) => x.id === +d.id); const prev = r.status; Object.assign(r, await save('request', { ...r, status: 'resuelto' })); render(); toast(__('Pedido resuelto'), { fn: async () => { Object.assign(r, await save('request', { ...r, status: prev || 'abierto' })); render(); } }); break; }

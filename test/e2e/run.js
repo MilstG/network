@@ -70,7 +70,7 @@ const mock = http.createServer((req, res) => {
     }
     if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
     const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
-    calls.push({ kind: 'message', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1 });
+    calls.push({ kind: 'message', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
     const { out, ms } = reply(j); setTimeout(() => json({ ...out, model: j.model, usage: USAGE }), ms);
   });
 });
@@ -180,18 +180,22 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.goto(U + '#/conectar'); await wait(400);
     if (await p.locator('[data-act=dismiss]').count()) {
       ok(/Chance de que sirva: (alta|media|baja)/.test(await p.locator('.card:has([data-act=dismiss])').first().innerText()), 'cada sugerencia dice qué chance tiene de servir');
-      await p.click('[data-act=dismiss] >> nth=0'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
+      await p.click('[data-act=dismiss] >> nth=0'); await p.fill('#dw-note', 'Compiten por los mismos clientes'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
       { const all = await api('GET', '/api/all'); const it = all.intros.find((i) => i.status === 'descartada' && i.why === 'sin-sentido');
+        ok(it?.note === 'Compiten por los mismos clientes', 'al descartar se guarda el motivo que escribió el usuario');
+        const n0 = calls.length; await api('POST', '/api/ai/ask', { question: '¿a quién presento?' });
+        ok(calls.slice(n0).some((c) => /motivo del usuario: \\"Compiten por los mismos clientes/.test(c.body || '')), 'el motivo escrito le llega a Claude');
         ok(!!it && it.sig && it.sig.v === 1 && typeof it.sig.biz === 'number' && typeof it.sig.cl === 'number' && Array.isArray(it.tokens) && it.tokens.length > 0, 'la intro descartada guarda las señales del momento y sus palabras');
         ok(Array.isArray(all.settings.sugLog) && all.settings.sugLog.length > 0 && all.settings.sugLog.every((x) => /^\d+-\d+$/.test(x.k) && x.n >= 1 && x.sig), 'queda anotado qué sugerencias se mostraron'); }
       await p.goto(U + '#/ajustes/sugerencias'); await wait(800);
       ok((await p.locator('.section:has-text("Chance de que una intro sirva") + .card').innerText()).includes('Aprendió de 1 intro tuya'), 'el predictor cuenta de cuántas intros aprendió');
+      ok((await p.locator('.section:has-text("Lo que aprendí") + .card').textContent()).includes('Compiten por los mismos clientes'), 'Ajustes muestra los motivos escritos al descartar');
       await p.click('[data-act=sharestats]'); await wait(900);
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === true && st.collective && Object.keys(st.collective).length === 0, 'al sumarse a lo colectivo no recibe cruces que aportó una sola persona'); }
       await p.click('[data-act=sharestats]'); await wait(900);
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === false && st.collective === null, 'apagado, no comparte ni recibe'); }
       await p.goto(U + '#/ajustes/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
-      await p.click('[data-act=unlearnall]'); await wait(800); ok((await p.locator('.section:has-text("Lo que aprendí") + .card').innerText()).includes('Todavía nada'), 'olvidar todo lo aprendido');
+      await p.click('[data-act=unlearnall]'); await wait(800); { const t = await p.locator('.section:has-text("Lo que aprendí") + .card').textContent(); ok(t.includes('Todavía nada') && !t.includes('Compiten por'), 'olvidar todo lo aprendido (también los motivos escritos)'); }
     } else ok(false, 'había sugerencias para descartar');
 
     console.log('Ciudad y país');

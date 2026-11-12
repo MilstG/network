@@ -113,6 +113,7 @@ const TOOLS = [
       const reqs = d.request.filter((r) => +r.fromId === c.id && r.status !== 'resuelto'); if (reqs.length) out.push('Pedidos abiertos suyos:\n' + reqs.map((r) => `  - [pedido ${r.id}] ${r.need}`).join('\n'));
       const fav = d.favor.filter((f) => +f.contactId === c.id); if (fav.length) out.push(`Favores: le hiciste ${fav.filter((f) => f.dir === 'di').length}, te hizo ${fav.filter((f) => f.dir === 'recibi').length}. ` + fav.slice(-4).map((f) => `${f.dir === 'di' ? 'le hiciste' : 'te hizo'}: ${str(f.desc, 80)}`).join('; '));
       const intros = d.intro.filter((i) => (+i.a === c.id || +i.b === c.id) && !['descartada', 'pospuesta'].includes(i.status)); if (intros.length) out.push('Intros:\n' + intros.slice(-8).map((i) => `  - [intro ${i.id}] con ${v.name(+i.a === c.id ? i.b : i.a)} · ${i.status}${i.reason ? ' · ' + str(i.reason, 100) : ''}`).join('\n'));
+      const noted = d.intro.filter((i) => (+i.a === c.id || +i.b === c.id) && ['descartada', 'pospuesta'].includes(i.status) && i.note); if (noted.length) out.push('Intros que descartaste, con tu motivo:\n' + noted.slice(-5).map((i) => `  - con ${v.name(+i.a === c.id ? i.b : i.a)}: ${str(i.note, 200)}`).join('\n'));
       return { text: out.join('\n') };
     },
   },
