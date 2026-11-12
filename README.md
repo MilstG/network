@@ -181,8 +181,8 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").
 2. Tu agente les pregunta a los agentes de tu gente: quien administra habla con sus invitados (y al revés), y cada uno con las otras redes que conectó. Si alguien no tiene a nadie y lo permite, pasa el pedido un salto más, respondiendo por vos. Dos saltos como máximo.
 3. Te vuelven caminos del tipo "por Ana" o "por Luis y un contacto suyo", ordenados por cuánto confía tu agente en quien te conecta, con el motivo. Cada salto de más descuenta (y cuenta cuánto confía el del medio en quien presenta), así un camino directo le gana a uno de dos saltos parecido. Nunca quién es la persona.
-4. Elegís un camino. Quien presenta tiene 48 horas: ve quiénes de su red encajan, elige a quién y la intro queda armada en su Conectar, con el mensaje y el link de siempre.
-5. El tercero decide por sí mismo desde ese link. Recién cuando dice que sí se revela su nombre.
+4. Elegís un camino (los caminos duran 14 días; después dejan de estar disponibles). Quien presenta tiene 48 horas, contadas desde que le llega (en un camino de dos saltos, desde que quien responde por vos da su OK): ve quiénes de su red encajan, elige a quién y la intro queda armada en su Conectar, con el mensaje y el link de siempre.
+5. El tercero decide por sí mismo desde ese link. Recién cuando dice que sí se revela su nombre. Si en 21 días no contesta, el pedido se da por vencido sin que nadie quede mal (y si contesta que sí más tarde y la intro se hace, cuenta igual).
 6. Después, quien buscó y la persona presentada dicen si sirvió. Eso es lo que hace que el mapa aprenda.
 
 **Decidir con un toque**
@@ -217,10 +217,12 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Es por tema: alguien puede ser muy bueno para presentarte gente de finanzas y flojo en otra cosa.
 - Los encuentros que ya tenés registrados con alguien suben el punto de partida.
 - Olvida: lo que pasó hace un año pesa la mitad. Los motivos siguen mostrando las cuentas enteras.
-- Rechazar por "no encaja" le cuesta a quien dijo que había camino. Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar en 48 horas cuenta como promesa incumplida.
+- Rechazar por "no encaja" le cuesta a quien dijo que había camino (quien presenta, no quien respondió por vos). Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar en 48 horas cuenta como promesa incumplida de quien no contestó.
+- En *Me pregunta antes*, tenés 72 horas para dar tu OK; si no, el pedido se cierra callado, igual que un "no". Si quien tenía que presentar se queda sin nadie a quien ofrecer (porque se volvió privado, pidió no ser ofrecido o se borró), el camino se cierra sin que nadie quede mal.
+- No te ofrece a alguien que ya tenés en tu red (mismo teléfono o mail, si los dos están en esta instalación). No se le dice a nadie.
 
 **Lo que frena el abuso**
-- Cupo: 3 búsquedas por mes, hasta 10 ayudando a otros. Quien recién empieza llega a un salto; después de su primera intro, a dos.
+- Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras, o con sinónimos ("abogado" por "legal"), no cambia la respuesta.
 - Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal.
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.

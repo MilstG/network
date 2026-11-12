@@ -16,7 +16,7 @@
     if (S.proBusy || (!force && S.pro && Date.now() - S.proAt < 20e3)) return;
     S.proBusy = true;
     try { S.pro = await api('GET', '/api/pro'); S.proAt = Date.now(); S.proErr = ''; if (S.data.pro) S.data.pro.inbox = (S.pro.inbox || []).length; }
-    catch (e) { S.proErr = e.message; } finally { S.proBusy = false; }
+    catch (e) { S.proErr = e.message; S.proAt = Date.now(); } finally { S.proBusy = false; } // con error, reintenta en 20 s, no en cada dibujo
     if (route()[0] === 'agentes' || route()[0] === 'hoy') render();
   }
   const refresh = async () => { await loadPro(true); };
@@ -160,7 +160,7 @@
     if (e.target.id !== 'fquest' && e.target.id !== 'fprolink') return;
     e.preventDefault(); const btn = e.target.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
     try {
-      if (e.target.id === 'fquest') { const need = document.getElementById('q-need').value.trim(); if (!need) return; await api('POST', '/api/pro/quest', { need }); await refresh(); const q = S.pro.quests[0]; toast(q && q.offers.length ? __('Tu agente encontró {0}', plural(q.offers.length, __('camino'), __('caminos'))) : __('Tu agente ya preguntó. Te aviso si aparece un camino.')); }
+      if (e.target.id === 'fquest') { const need = document.getElementById('q-need').value.trim(); if (!need) return; const r = await api('POST', '/api/pro/quest', { need }); await refresh(); if (r && r.existing) { toast(__('Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.')); return; } const q = S.pro.quests[0]; toast(q && q.offers.length ? __('Tu agente encontró {0}', plural(q.offers.length, __('camino'), __('caminos'))) : __('Tu agente ya preguntó. Te aviso si aparece un camino.')); }
       else { const r = await api('POST', '/api/pro/links/join', { code: document.getElementById('pl-code').value.trim() }); closeSheet(); await refresh(); toast(__('Conectado con {0}', r.name || __('la otra red'))); }
     } catch (err) { toast(err.message); } finally { if (btn) btn.disabled = false; }
   });

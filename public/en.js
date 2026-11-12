@@ -2681,6 +2681,7 @@
   "{0} se sumó a {1}": "{0} joined {1}",
   "{0} · Encaja: {1} · tenés 48 horas": "{0} · Fits: {1} · you have 48 hours",
   "confirmada": "confirmed",
+  "Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.": "You already had a similar search open: it's that one, and it didn't use another search.",
   "Claude tardó demasiado en responder. Probá de nuevo.": "Claude took too long to answer. Try again.",
   "No pude hablar con Claude. Probá de nuevo en un rato.": "I couldn't reach Claude. Try again in a while.",
   "Te dejo esto listo para confirmar.": "Here's what I've set up for you to confirm.",

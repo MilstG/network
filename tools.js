@@ -378,7 +378,8 @@ const TOOLS = [
       let q; try { q = await env.pro.quest(need); } catch (e) { if (e.status) throw fail(e.message); throw e; }
       const mine = (await env.pro.state()).quests.find((x) => x.id === q.id);
       const n = mine ? mine.offers.length : 0;
-      return { text: n ? `Búsqueda lanzada: ${n} camino(s). ${mine.offers.map((o) => `Por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} (${o.reason})`).join(' ')} Se eligen en la app, en Red de agentes.` : 'Búsqueda lanzada. Todavía no hay caminos: algunos agentes le preguntan a su dueño antes de contestar. Aparecen en Red de agentes.', id: q.id, kind: 'quest' };
+      const pre = q.existing ? 'Ya había una búsqueda parecida abierta: es esa (no se gastó otra del cupo ni se volvió a preguntar). ' : '';
+      return { text: pre + (n ? `Búsqueda lanzada: ${n} camino(s). ${mine.offers.map((o) => `Por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} (${o.reason})`).join(' ')} Se eligen en la app, en Red de agentes.` : 'Búsqueda lanzada. Todavía no hay caminos: algunos agentes le preguntan a su dueño antes de contestar. Aparecen en Red de agentes.'), id: q.id, kind: 'quest' };
     },
   },
 ];
