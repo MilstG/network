@@ -33,6 +33,18 @@ test('sinónimos: "abogado" ofrece lo que busca quien pide "asesoría legal"', (
   assert.ok(K.matchTokens(m).includes('legal') && K.matchTokens(m).includes('abogad'), 'aprende de las palabras de los dos lados');
 });
 
+test('sinónimos: una palabra acompañante igual no tapa al sinónimo entre las principales', () => {
+  // "gráfico" coincide igual pero es acompañante; "diseño" ↔ "diseñadora" son las principales y van por sinónimo
+  const m = K.matchPair(tk('diseñadora gráfica'), tk('', 'diseño gráfico'), flat);
+  assert.equal(m.ok, true, 'lo más preciso no puede quedar afuera');
+  assert.deepEqual(m.ab.slice().sort(), ['disena', 'grafic']);
+  assert.ok(m.biz >= K.matchPair(tk('diseñadora gráfica'), tk('', 'un diseñador'), flat).biz, 'vale al menos lo que la frase más vaga');
+  // si las principales ya coincidieron iguales, el resto del concepto no se cuenta dos veces
+  const twice = K.matchPair(tk('abogado, asesoría legal'), tk('', 'abogado jurídico'), flat);
+  assert.deepEqual(twice.ab, ['abogad']);
+  assert.equal(twice.biz, K.matchPair(tk('abogado'), tk('', 'abogado'), flat).biz);
+});
+
 test('una búsqueda vieja pesa menos que una recién confirmada', () => {
   const fresh = K.matchPair(tk('contador'), tk('', 'contador', '', 1), flat);
   const old = K.matchPair(tk('contador'), tk('', 'contador', '', K.seeksFactor({ seeks: 'vieja' })), flat);

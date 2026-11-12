@@ -745,12 +745,23 @@
   }
   // Coincidencias entre dos listas de palabras: las iguales y, además, las que nombran el mismo concepto con otra
   // palabra (un sinónimo vale 0,85). → [{a, b, k}] con la palabra de cada lado.
+  // HA / HB (opcional): las palabras principales de cada frase. Si en un concepto ya coincidió una palabra igual pero
+  // acompañante ("gráfico" en "diseño gráfico" ↔ "diseñadora gráfica"), eso no tapa al sinónimo entre las principales
+  // (diseño ↔ diseñadora): se suma si vale más. Si las principales ya coincidieron iguales, no se cuenta dos veces.
   const SYN_K = 0.85;
-  function hits(A, B) {
+  const headK = (HA, HB, a, b) => { const x = !HA || HA.has(a), y = !HB || HB.has(b); return x && y ? 1 : x || y ? 0.6 : 0.35; };
+  function hits(A, B, HA, HB) {
     const out = overlap(A, B).map((t) => ({ a: t, b: t, k: 1 }));
     const ca = conceptsOf(A); if (!ca.size) return out; const cb = conceptsOf(B); if (!cb.size) return out;
     const used = new Set(out.map((h) => h.a));
-    ca.forEach((as, g) => { const bs = cb.get(g); if (!bs || as.some((t) => used.has(t)) || bs.some((t) => used.has(t))) return; out.push({ a: as[0], b: bs[0], k: SYN_K }); as.forEach((t) => used.add(t)); });
+    ca.forEach((as, g) => {
+      const bs = cb.get(g); if (!bs) return;
+      const fa = as.filter((t) => !used.has(t)), fb = bs.filter((t) => !used.has(t)); if (!fa.length || !fb.length) return;
+      const exact = out.filter((h) => as.includes(h.a)).reduce((m, h) => Math.max(m, h.k * headK(HA, HB, h.a, h.b)), 0);
+      let best = null; fa.forEach((a) => fb.forEach((b) => { const v = SYN_K * headK(HA, HB, a, b); if (!best || v > best.v) best = { a, b, v }; }));
+      if (best.v <= exact) return;
+      out.push({ a: best.a, b: best.b, k: SYN_K }); as.forEach((t) => used.add(t)); bs.forEach((t) => used.add(t));
+    });
     return out;
   }
   // Cuánto vale hoy lo que alguien busca, según hace cuánto se confirmó (ver vigencia): viejo pesa menos de la mitad.
@@ -764,7 +775,7 @@
     // palabra principal en las dos frases: vale entero; en una sola: 0,6; solo como acompañante en ambas: 0,35
     const isHead = (H, t) => (H ? H.has(t) : true);
     const sum = (arr, H1, H2) => arr.reduce((acc, h) => acc + h.k * ((w(h.a) + w(h.b)) / 2) * (isHead(H1, h.a) && isHead(H2, h.b) ? 1 : isHead(H1, h.a) || isHead(H2, h.b) ? 0.6 : 0.35), 0);
-    const hab = hits(ta.o, tb.s), hba = hits(tb.o, ta.s), hai = hits(ta.o, tb.i), hbi = hits(tb.o, ta.i), hsh = hits(ta.i, tb.i);
+    const hab = hits(ta.o, tb.s, ta.oh, tb.sh), hba = hits(tb.o, ta.s, tb.oh, ta.sh), hai = hits(ta.o, tb.i, ta.oh, tb.ih), hbi = hits(tb.o, ta.i, tb.oh, ta.ih), hsh = hits(ta.i, tb.i, ta.ih, tb.ih);
     const side = (hs) => hs.map((h) => h.a);
     const ab = side(hab), ba = side(hba), ai = side(hai), bi = side(hbi), shared = side(hsh);
     const biz = 3 * (sum(hab, ta.oh, tb.sh) * (tb.sf ?? 1) + sum(hba, tb.oh, ta.sh) * (ta.sf ?? 1)), help = sum(hai, ta.oh, tb.ih) + sum(hbi, tb.oh, ta.ih), aff = 0.8 * sum(hsh, ta.ih, tb.ih);
