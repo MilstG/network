@@ -1,0 +1,482 @@
+# Warm Path Protocol (WPP)
+
+**Draft 0.1 · November 2026 · Status: working draft, not stable**
+
+This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
+consented introduction, without any party uploading its relationship graph anywhere.
+
+It is written in two layers:
+
+- **v0 (as built):** what the Red PRO agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
+  normative statement marked *v0* is implemented and covered by `test/agents.test.js`.
+- **v1 (proposed):** what is missing to make this an open protocol that other implementations and AI agents can
+  join. Marked *v1 proposal* throughout and collected in [§13](#13-from-v0-to-v1-proposals).
+
+The key words MUST, SHOULD and MAY are used as in RFC 2119.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+
+1. Let a person reach someone outside their own network through people they trust, in at most two hops.
+2. Keep each relationship graph on the node that owns it. Only coarse answers ever leave a node.
+3. Never reveal a third party's identity until that third party has said yes to that specific introduction.
+4. Let trust between nodes be learned from outcomes, kept privately by each node, and shown only as reasons.
+5. Make probing the network (to learn who is in it) expensive and unreliable.
+6. Work without AI. Matching is deterministic text matching; an AI agent MAY sit on top as a client.
+
+**Non-goals**
+
+- A global directory, search index or reputation score.
+- Automatic introductions. A human approves every reveal.
+- Sales prospecting at scale. Sales asks are opt-in per node and quota-limited.
+- Anonymity of the seeker towards the person who introduces them. The introducer always knows who is asking (see [§11](#11-what-each-party-learns)).
+
+---
+
+## 2. Invariants
+
+Any conforming implementation MUST preserve these. They are the protocol; the rest is mechanics.
+
+| # | Invariant |
+|---|---|
+| I1 | **The graph stays home.** No message carries a contact list, a contact's name, a contact's attributes, or any date or recency figure about a relationship. |
+| I2 | **Coarse answers only.** A node answers an ask with at most: "there is a path", its strength (`close` / `acquaintance`), its hop count, and a state. |
+| I3 | **Consent before identity.** A target's name crosses a node boundary only after the target accepted that introduction and it was marked done. |
+| I4 | **Humans decide.** An agent MAY say "there is a path" on its own (auto mode), but choosing whom to introduce, and introducing, are always human actions. |
+| I5 | **Trust is local.** Trust is one node's private opinion of another, per topic. It is never transmitted, aggregated or published. |
+| I6 | **Deniability.** "No answer" never proves "nobody". Nodes stay silent at random, deterministically per ask. |
+| I7 | **Bounded reach.** At most two hops from the seeker. Newcomers get one. |
+
+---
+
+## 3. Roles and terms
+
+| Term | Meaning |
+|---|---|
+| **Node** | One person's agent. In v0, `u<id>` is a person on this installation (`u0` is its admin); `r<id>` is a person on another installation, reached over a *link*. |
+| **Installation** | A server hosting one or more nodes. Nodes on the same installation talk in-process; across installations they use the HTTP binding ([§5](#5-http-binding-v0)). |
+| **Link** | A pairwise, authenticated connection between two nodes on different installations, created by a one-time pairing code. |
+| **Peers** | The nodes a node will ask. In v0: the admin asks all active members, a member asks the admin, and every node also asks its linked remote nodes. Peer selection is local policy. |
+| **Seeker** | The node that wants to reach someone. |
+| **Need** | Free text describing who the seeker wants to reach ("someone who has opened operations in Mexico"). 8–300 characters. |
+| **Quest** | One search by a seeker: the need plus the offers it collected. |
+| **Holder** | A node that has candidates for the need in its own network. |
+| **Voucher** | At two hops, the node between seeker and holder that forwarded the ask and answers for the seeker. |
+| **Candidate** | A contact in the holder's network who matches the need. Never leaves the holder. |
+| **Target** | The candidate the holder chooses to introduce. |
+| **Offer** | One path returned to the seeker: "via X there is someone". |
+
+---
+
+## 4. Lifecycle
+
+```
+Seeker            Voucher (hop 2 only)        Holder                    Target
+  │  ask(need) ──────────┬─────────────────────▶ match locally
+  │                      │  forward(need) ─────▶ match locally
+  │                      │                       │ (ask mode: owner OKs "say there is a path")
+  │◀───────────── offers: {strength, hops, state} (no names)
+  │  pick(offer) ───────▶│ vouch? (48 h) ───────▶│ choose candidate (48 h)
+  │                      │                       │  create intro + one-time link ──▶ yes / no
+  │                      │                       │◀──────────────────────────────── yes
+  │◀───────────── state = done, revealed {holder, target}
+  │  outcome(fruit | no fruit)                   │◀── target: outcome via its link
+```
+
+### 4.1 Offer states
+
+The seeker only ever sees the states marked *visible*. Wire values in v0 are Spanish; v1 SHOULD accept both.
+
+| State | v0 wire value | Visible | Meaning |
+|---|---|---|---|
+| asking | `preguntando` | no | Holder has candidates and owes its owner a decision whether to say so. |
+| hidden | `oculta` | no | Owner declined to say there is a path. The seeker never learns this offer existed. |
+| available | `disponible` | yes | There is a path. The seeker may pick it. |
+| picked | `elegida` | yes | Seeker picked it. Voucher (if any) then holder have 48 h. |
+| accepted | `aceptada` | yes | Holder chose a target and created the intro. Waiting on the target. |
+| done | `hecha` | yes | Intro made. Names are revealed to the seeker. |
+| fruit | `fruto` | yes | Seeker reported it was useful. Terminal. |
+| no fruit | `sin_fruto` | yes | Seeker reported it was not useful. Terminal. |
+| declined | `rechazada` | yes | Voucher or holder declined, the target said no, or the intro was cancelled. Terminal. Carries a neutral `why`. |
+| expired | `vencida` | yes | Nobody answered within 48 h. Terminal. |
+
+```
+asking ──▶ available ──▶ picked ──▶ accepted ──▶ done ──▶ fruit | no fruit
+   └──▶ hidden            ├──▶ declined   └──▶ declined
+                          └──▶ expired
+```
+
+In **auto mode** a holder skips `asking` and goes straight to `available` (see [§6.3](#63-answer-modes)).
+
+---
+
+## 5. HTTP binding (v0)
+
+All calls are HTTPS with JSON bodies. Installations MUST refuse to call non-public addresses and MUST NOT follow
+redirects. Calls time out after 8 s; a slow installation never delays a quest, because remote peers are asked in
+parallel with local ones.
+
+### 5.1 Pairing
+
+Person A creates a code on installation **X**; person B pastes it on installation **Y**.
+
+1. X generates a random `token` (18 bytes, base64url) and stores only `sha256(token)`.
+   The **pairing code** is `base64url(JSON {"u": "<X origin>", "t": "<token>"})`. It is single use.
+2. Y generates `secretY` (24 random bytes, hex) and calls:
+
+   ```http
+   POST <X>/api/fed/join
+   { "token": "<t>", "url": "<Y origin>", "secret": "<secretY>", "name": "<B's display name>" }
+   ```
+3. X checks the token hash, generates `secretX`, stores `sha256(secretX)` and `secretY`, and replies
+   `{ "secret": "<secretX>", "name": "<A's display name>" }`.
+4. Y stores `secretX` and `sha256(secretY)`.
+
+From then on each side calls the other with `Authorization: Bearer <the secret the other side gave it>` and checks
+incoming calls against the hash it holds. Join is rate-limited (20/h per client); federated calls are limited to 600/h.
+
+### 5.2 Endpoints
+
+All endpoints below require the link's bearer secret. `qid` and `o` are the remote installation's ids.
+
+**Ask**
+
+```http
+POST /api/fed/ask
+{ "need": "someone who opened operations in Mexico", "hop": 1, "behalf": "" }
+→ { "qid": 412, "offers": [ { "id": 1, "state": "disponible", "strength": "cercano", "hops": 1,
+                               "deadline": null, "revealed": null, "why": "" } ] }
+```
+
+- `hop` is 1 when the caller is the seeker's own node, 2 when the caller is forwarding for someone else.
+  A remote installation receiving `hop: 1` MAY forward one more hop; receiving `hop: 2` it MUST NOT.
+- `behalf` is the seeker's display name (≤ 80 chars) when the caller is not the seeker. Empty means "the person on
+  the other end of this link is asking".
+- The receiving installation asks only the node that owns the link, under the same rules as a local ask ([§6](#6-answering-rules)).
+
+**Status (polling)**
+
+```http
+GET /api/fed/quest/:qid
+→ { "offers": [ <offer>, … ] }
+```
+
+Callers SHOULD poll at most once per minute per quest.
+
+**Pick**
+
+```http
+POST /api/fed/quest/:qid/pick
+{ "o": 1 }
+→ { "id": 1, "state": "elegida", "deadline": "2026-11-14T10:00:00.000Z", … }
+```
+
+Only valid when the offer is `available`; otherwise `409`.
+
+**Outcome**
+
+```http
+POST /api/fed/quest/:qid/outcome
+{ "o": 1, "ok": true }
+→ { "ok": true, "state": "fruto" }
+```
+
+Only valid when the offer is `done`.
+
+### 5.3 Offer object (on the wire)
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | int | Offer id within the quest. |
+| `state` | string | One of the visible states in [§4.1](#41-offer-states). |
+| `strength` | `"cercano"` \| `"conocido"` | close / acquaintance. See [§6.4](#64-strength). |
+| `hops` | int | 1 or 2. |
+| `deadline` | ISO 8601 \| null | Only while `picked`. |
+| `revealed` | `{holder, target}` \| null | Display names. Only once `done`. |
+| `why` | string | Neutral reason for `declined` / `expired`. Never says who declined. |
+
+Nothing else is sent. In particular: no trust value, no candidate count, no topic, no dates of contact.
+
+### 5.4 Errors
+
+`401` invalid link · `403` the other installation has the agent network off · `404` unknown quest or code ·
+`409` wrong state · `429` rate or quota limit. Bodies are `{ "error": "<message>" }`.
+
+---
+
+## 6. Answering rules
+
+What a holder does when asked. In v0 these are MUST; they are what keeps I1, I2 and I6 true in practice.
+
+### 6.1 Refusals (silent: the holder returns nothing)
+
+A holder MUST return no offer when any of these hold:
+
+1. Its owner set the agent to **off**.
+2. The need looks like a sales ask and the owner did not opt in to sales asks.
+3. The same asker already sent this holder **20 asks in the last 30 days**.
+4. The need is **essentially the same** as one this asker already sent and got no answer for. "Same" is compared by
+   concept, not wording: Jaccard ≥ 0.6 over canonical concept tokens, so "lawyer" and "legal advice" count as the same.
+   Rephrasing does not change the answer.
+5. The need **names someone** in the holder's network (every word of a ≥2-word contact name appears in the need).
+6. The need **pinpoints someone** without naming them: exactly one contact matches both a company and a role
+   mentioned in the need ("the CFO of Acme"). "Someone at Acme" is still a normal ask.
+7. **Random silence:** with probability 0.08 the holder stays silent even with candidates. The draw is
+   `HMAC-SHA256(installation_secret, holder | asker | sorted canonical tokens)`, so repeating the ask gives the same
+   result and the silence cannot be averaged away. Not applied when rule 4 matched.
+
+Every ask, answered or not, is logged (asker, holder, canonical tokens, answer) for 60 days to enforce rules 3 and 4.
+
+### 6.2 Eligible candidates
+
+A contact MAY be offered only if it has a name, is not deleted, not private, not marked "do not offer", is not
+sample data, is not itself another node (a member, the admin or a linked peer), and the owner has real history
+with them: at least one recorded meeting, or closeness ≥ 3 (colleague or closer). The asker, and the voucher at two
+hops, are excluded from their own results.
+
+Candidates are matched to the need locally (in v0, `core.whoDoes`: synonyms, negation, stemming) and ranked by
+closeness minus a penalty for a cold relationship and for stale profile or stale "looking for". At most six are kept.
+**None of this leaves the holder**; it only decides whether there is a path and its strength.
+
+### 6.3 Answer modes
+
+Each owner picks one:
+
+| Mode | Behaviour |
+|---|---|
+| **off** | Never answers. |
+| **ask first** (default) | The offer starts `asking`. The owner sees the need, who asks, why to trust them, and their own candidates, and decides whether to say there is a path. Until then the seeker sees nothing. |
+| **auto** | The offer starts `available` if the holder's trust in the asker (or voucher) is ≥ 0.35 **and** at least one candidate is not a relationship colder than a year. Otherwise it falls back to `asking`. |
+
+Two further owner settings: whether to forward asks one hop further, and whether to accept sales asks.
+
+### 6.4 Strength
+
+`close` if any candidate has closeness ≥ 4 and the owner has not gone more than a year without talking to them (when
+no meetings are recorded, closeness alone decides). Otherwise `acquaintance`. A member who did not opt in to sharing
+whether they are in touch with people gets closeness-only strength. Strength is the only relationship quality that
+leaves a node, and it has two values on purpose.
+
+### 6.5 Forwarding
+
+A hop-1 node MAY forward the ask to its own peers when:
+
+- the seeker is not a newcomer ([§9](#9-quotas-and-newcomers)),
+- the node's owner allows forwarding and is not off,
+- the node's trust in the seeker is ≥ 0.4 (it only forwards for people it would answer for),
+- the next peer is not the seeker.
+
+The forwarding node becomes the **voucher**. If the seeker later picks that path, the voucher must approve first
+("answer for the seeker"), then the holder.
+
+---
+
+## 7. Consent and reveal
+
+1. After a pick, the voucher (if any) and then the holder each have **48 hours**. Silence makes the offer `expired`.
+2. The holder chooses one of its own candidates. The introduction is created **inside the holder's network**, as an
+   ordinary intro, with the seeker added as a contact if needed. The seeker's side is pre-approved.
+3. The target receives a **one-time link** (16 random bytes, valid 45 days) that says who is asking and why, with
+   *Yes, introduce me* / *Not now* and an optional note. The target needs no account.
+4. If the target says no, the offer becomes `declined` with a neutral reason ("The other person preferred not to.
+   Nobody looks bad."). Nothing about the target is revealed.
+5. Only when the holder marks the intro done does the offer become `done` and carry `revealed: {holder, target}`.
+6. From the same link the target MAY tick *don't propose me again*, which marks them "do not offer" in that network.
+   Anyone, with or without an account, can ask the same at a public page with their email or phone; the page never
+   says whether they are listed.
+7. After the intro, the target can say whether it was useful, from the same link. That outcome teaches the holder.
+
+---
+
+## 8. Trust (local, recommended algorithm)
+
+Trust never travels (I5), so implementations MAY use any model. This is v0's, recommended because it is simple,
+explainable and shown to users as reasons, not numbers.
+
+**Per ordered pair (A's opinion of B), and per topic**, A keeps counters:
+
+| Counter | Recorded when |
+|---|---|
+| `kept` | A path through B led to a done intro; or B's asks turned out worth passing. |
+| `fruit` / `nofruit` | The seeker or the target said the intro was / was not useful. |
+| `broken` | B said there was a path and then declined as "doesn't fit", or let 48 h pass. |
+| `spam` | The holder marked the seeker's ask as not worth passing. |
+| `vouchBad` | The holder marked an ask as spam and B had vouched for it (or forwarded it on someone's behalf). |
+| `asked` | Bookkeeping: B brought an ask that ended in a done intro. |
+
+**Score** (0–1), with exponential forgetting (half-life one year):
+
+```
+good  = kept + 2·fruit
+bad   = broken + 3·spam + 2·vouchBad + 0.5·nofruit
+trust = (prior·4 + good) / (4 + good + bad)
+prior = 0.6 + min(0.2, 0.05 · meetings A recorded with B)      (0.6 for remote nodes)
+```
+
+With two or more events on the need's topic, trust is the mean of general and topic trust.
+
+**Ranking offers at the seeker:** `rank = trust(seeker → first hop) · Π (0.8 · trust(link_i → link_i+1))`, with 0.6
+for links the seeker cannot see (e.g. inside another installation). A direct path beats a similar two-hop one.
+
+**At the holder, two hops out:** the effective trust in an ask is
+`trust(holder → voucher) · 0.8 · trust(voucher → seeker)`.
+
+Reasons are always shown as facts ("With Ana: 4 intros arrived; 2 bore fruit"), never as a score to anyone but the
+owner.
+
+---
+
+## 9. Quotas and newcomers
+
+- A seeker gets **3 quests per month**, plus one per intro they helped complete as holder or voucher, up to 10.
+  Helping is how you earn reach.
+- A **newcomer** (no completed intro as seeker or helper, and no peer with ≥ 3 recorded meetings with them) reaches
+  only one hop. Remote nodes are newcomers until they complete an intro.
+- Per pair: 20 asks per 30 days ([§6.1](#61-refusals-silent-the-holder-returns-nothing) rule 3).
+
+---
+
+## 10. Outcomes
+
+- The seeker reports fruit / no fruit once the offer is `done`. Across installations this is `POST …/outcome`.
+- The target reports usefulness through its own link.
+- Both feed trust at the nodes that made the path ([§8](#8-trust-local-recommended-algorithm)).
+- In v0, outcomes are self-reported and unsigned. See [§13.3](#133-intro-receipts).
+
+---
+
+## 11. What each party learns
+
+| Party | Learns | Never learns |
+|---|---|---|
+| **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; why a holder declined. |
+| **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
+| **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. | The seeker's network; other offers in the quest. |
+| **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
+| **Other installation** | The need text, the seeker's display name, and coarse answers. | Any contact list, trust value, or relationship date. |
+
+---
+
+## 12. Threat model
+
+| Attack | Mitigation in v0 | Residual risk |
+|---|---|---|
+| **Membership probing** ("is X in your network?") | Name and pinpoint refusals; random deterministic silence; ask-first default. | An attacker with many links and distinctive descriptions can still narrow down. Quotas bound the rate. |
+| **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. |
+| **Averaging out noise** | Noise is deterministic per (holder, asker, concepts). | Many Sybil askers each get an independent draw. |
+| **Sybil nodes** | Pairing requires a human to paste a code; newcomers get one hop; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
+| **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
+| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
+| **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
+| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. | Bearer secrets are long-lived and unrotated. |
+
+---
+
+## 13. From v0 to v1: proposals
+
+### 13.1 Signed requests and key rotation
+
+Replace long-lived bearer secrets with per-installation key pairs and HTTP Message Signatures (RFC 9421) on every
+federated call. Pairing exchanges public keys instead of secrets. Add `POST /api/fed/rotate` and
+`POST /api/fed/unlink`; in v0, removing a link is local only and the other side just starts getting `401`.
+
+### 13.2 Push instead of polling
+
+Add an optional callback URL at ask time so the holder's installation can push state changes, with polling kept as a
+fallback. v0 polls each remote quest at most once a minute.
+
+### 13.3 Intro receipts
+
+The piece that does not exist anywhere today. When an intro is done, the holder's installation issues a receipt:
+
+```json
+{ "v": 1, "intro": "<opaque id>", "topic": "<concept id>", "hops": 2, "doneAt": "2026-11",
+  "holder": "<holder key>", "seeker": "<seeker key>", "target": "<target pseudonymous key>" }
+```
+
+Seeker and target each countersign their outcome (`fruit` / `no fruit`, optional value class). A receipt signed by
+holder, seeker and target is evidence that this holder created value on this topic, verifiable by anyone the
+holder chooses to show it to, without revealing who the target was (the target key is per-intro). Receipts make
+outcome reports harder to fake ([§12](#12-threat-model)), and can later back finder's fees or a portable connector
+reputation that each person controls.
+
+### 13.4 Language-independent concepts
+
+v0 matches and dedupes on Spanish/English stems and a built-in synonym table (`core.tokens`, `core.canon`). Two
+installations in different languages would not dedupe each other's asks. v1 SHOULD send, next to the need text, a
+list of concept ids from a shared, versioned vocabulary, and SHOULD dedupe on those.
+
+### 13.5 Seeker pseudonymity at hop 2
+
+At two hops the holder learns the seeker's name before anyone has agreed to anything. v1 MAY send only
+"a contact of <voucher>" until the holder accepts, revealing the seeker's name together with the candidate choice.
+
+### 13.6 Agent card and versioning
+
+Each installation publishes `/.well-known/wpp.json` with protocol versions, supported features (`receipts`, `push`,
+`concepts`), limits and public keys. Every request carries `WPP-Version`. This also makes the protocol describable as
+an A2A agent card.
+
+### 13.7 MCP binding
+
+Expose `find_path(need)`, `list_paths()`, `pick_path(id)`, `report_outcome(id, ok)` and `pending_decisions()` as MCP
+tools, so any AI assistant can act as a node's client. v0 already exposes `ver_caminos` and `buscar_camino` through
+Red's MCP connector. The agent MUST NOT be able to answer `asking` / `picked` decisions on the owner's behalf (I4).
+
+### 13.8 Opt-out across installations
+
+"Don't propose me" is per network in v0. v1 SHOULD let a person's opt-out (keyed by hashed email or phone, as Red
+already does for self-updated profiles) propagate to linked installations, without revealing which networks hold
+them.
+
+---
+
+## 14. Constants (v0)
+
+| Constant | Value | Where |
+|---|---|---|
+| Max hops | 2 (1 for newcomers) | `createQuest` |
+| Decision window after pick | 48 h | `HOLD_MS` |
+| Target link lifetime | 45 days | `optinByToken` |
+| Quests per month | 3 + 1 per intro helped, max 10 | `QUEST_BASE`, `QUEST_MAX` |
+| Asks per pair per 30 days | 20 | `PAIR_CAP` |
+| Duplicate-ask threshold | Jaccard ≥ 0.6 on concepts | `DUP` |
+| Random silence | 8 % | `PRO_NOISE` |
+| Forwarding trust floor | 0.4 | `FORWARD_MIN` |
+| Auto-answer trust floor | 0.35 | `AUTO_MIN` |
+| Hop discount | 0.8 | `HOP` |
+| Trust prior / unknown link | 0.6 | `score`, `LINK_PRIOR` |
+| Trust half-life | 365 days | `TRUST_HALF_MS` |
+| Candidates kept per holder | 6 | `candidates` |
+| Need length | 8–300 chars | `createQuest` |
+| Ask log retention | 60 days | `tick` |
+| Remote poll interval | ≥ 60 s | `PRO_SYNC_MS` |
+| Federated call timeout | 8 s | `fed` |
+
+## 15. Reference implementation map
+
+| Spec section | Code |
+|---|---|
+| Pairing (§5.1) | `newLink`, `joinLink`, `fedJoin`, `linkByBearer` in `agents.js`; `POST /api/fed/join` in `server.js` |
+| Endpoints (§5.2) | `fedAsk`, `fedQuest`, `fedPick`, `fedOutcome`; routes `/api/fed/*` |
+| Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `sameAsk`, `noisy`, `SALES` |
+| Candidates (§6.2) | `eligible`, `candidates`, `rankCands`, `priority` |
+| Modes, strength (§6.3–6.4) | `prefs`, `autoOk`, `strengthOf` |
+| Forwarding (§6.5) | `createQuest` |
+| Consent (§7) | `answer`, `makeIntro`; `/si/:token` and `/api/public/optin/:token` |
+| Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
+| Quotas (§9) | `quotaOf`, `quotaMax`, `newcomer` |
+| Outcomes (§10) | `outcome`, `sync` |
+
+## 16. Open questions
+
+1. **Installation-level trust.** Should a node's trust in one person on an installation inform its trust in others
+   there, or is per-link trust the right isolation?
+2. **More than two hops.** Two is a privacy choice, not a technical limit. Is there a safe way to go to three for
+   rare needs, e.g. only through vouchers with high topic trust?
+3. **Value classes in receipts.** Is "client / job / partner / investment" enough, or do receipts need amounts?
+4. **Legal basis.** Storing and offering third parties' data has requirements that vary by country. The protocol
+   minimizes what moves, but each installation is still a data controller for its own contacts.

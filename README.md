@@ -215,6 +215,8 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino`.
 
+**El protocolo:** cómo hablan los agentes entre sí (mensajes, estados, reglas y lo que falta para abrirlo a otras implementaciones) está en [`docs/agent-intro-protocol.md`](docs/agent-intro-protocol.md) (en inglés).
+
 Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
 
 ## Reclamá tu ficha
