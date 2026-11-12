@@ -653,6 +653,24 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok((await msend('POST', '/api/account/names', { on: true })).status === 200 && (await mget('/api/account')).body.names === true, 'la invitada puede mostrar los nombres');
     d = await data(); vm = (d.members || [])[0];
     ok(vm.names === true && vm.people.some((x) => x.n === 'Inés Arquitecta') && !JSON.stringify(vm).includes('Pedro') && (await api('GET', '/api/admin')).users[0].names === true, 'prendido, ves los nombres (nunca los privados)');
+    { // pedir la intro desde la app: a la invitada le llega a quién, decide, y quien pidió se entera del nombre cuando se hace
+      const ines = vm.people.find((x) => x.n === 'Inés Arquitecta');
+      const ask = await api('POST', '/api/ext/ask', { member: vm.member, k: ines.k, why: 'Estoy armando un local', desc: 'Arquitecta de locales' });
+      const again = await api('POST', '/api/ext/ask', { member: vm.member, k: ines.k, why: 'otra vez' });
+      let inbox = (await mget('/api/all')).body.extAsks.inbox;
+      ok(!!ask.id && again.existing === true && again.id === ask.id && inbox.length === 1 && inbox[0].who.name === 'Inés Arquitecta' && inbox[0].why === 'Estoy armando un local', 'pedir la intro desde la app: a la invitada le llega a quién, aunque no se la hayas nombrado (y no se duplica)');
+      await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1200);
+      ok(await mp.locator('.card:has-text("te pide que le presentes a Inés Arquitecta") [data-act=extaskyes]').count() === 1, 'lo ve en Hoy, con el botón para presentar');
+      const ans = await msend('POST', `/api/ext/ask/${ask.id}/answer`, { ok: true });
+      const gi = (await mget('/api/all')).body.intros.find((i) => i.id === ans.body.intro);
+      let mineA = (await data()).extAsks.mine.find((x) => x.id === ask.id);
+      ok(ans.status === 200 && gi && gi.source === 'extendida' && gi.status === 'consultando' && !!gi.optin?.b?.token && mineA.state === 'aceptada' && !JSON.stringify((await data()).extAsks).includes('Inés'), 'al aceptar, la intro queda en su Conectar con el link; quien pidió ve que aceptó, sin el nombre');
+      if (gi) await msend('PUT', '/api/intro/' + gi.id, { ...gi, status: 'hecha' });
+      mineA = (await data()).extAsks.mine.find((x) => x.id === ask.id);
+      ok(mineA.state === 'hecha' && mineA.revealed === 'Inés Arquitecta' && (await mget('/api/all')).body.extAsks.inbox.length === 0, 'cuando la intro se hace, quien pidió se entera de quién es');
+      if (gi) await msend('DELETE', '/api/intro/' + gi.id);
+      const anon = (u) => fetch(U + u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ks: ['0123456789abcdef'], k: '0123456789abcdef', member: vm.member, id: 0, ok: true }) }).then((r) => r.status);
+      ok((await anon('api/ext/same')) === 401 && (await anon('api/ext/ask')) === 401 && (await anon(`api/ext/ask/${ask.id}/answer`)) === 401, 'sin sesión no se puede contestar "es la misma" ni pedir o contestar una intro'); }
     { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
       const before = vm.people.length;
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });

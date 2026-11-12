@@ -591,13 +591,23 @@ async function membersFor() {
   const ni = core.nameIndex(own.filter((r) => r.data.name), (r) => r.data.name);
   const fld = (r) => ({ name: r.data.name, company: r.data.company, city: r.data.city, rubro: (r.data.rubros || []).map((x) => x && x.name).join(' ') });
   const groups = new Map(); let gi = 0; const list = [];
+  // la misma persona en la red de dos invitados: por teléfono o mail (keys) o, si no hay, por un nombre completo muy
+  // parecido con la misma empresa o ciudad. Así "La conocen 2 o más" no depende de que la hayan agendado con teléfono.
+  const named = []; const eqf = (a, b) => !!core.norm(a).trim() && core.norm(a).trim() === core.norm(b).trim();
   vis.forEach((u, ui) => {
     const net = nets[ui]; const seedBy = new Map(seeds[ui].map((x) => [x.k, x.id]));
+    const nameIx = named.length ? core.nameIndex(named) : null; const mineNamed = [];
     const minPct = me === 0 && net.names ? core.SAME_MID : core.SAME_HIGH; // sin ver los nombres, solo lo casi seguro
     // la vigencia (vg) y los nombres (n) los aceptaron mostrar a quien los invitó, no a los otros invitados
     const people = net.people.map((p, i) => {
       const ks = net.keys[i]; const pv = net.priv[i];
-      let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g));
+      let g = ks.map((k) => groups.get(k)).find((x) => x != null);
+      if (g == null && nameIx && String(pv.name || '').trim().split(/\s+/).length >= 2) {
+        const b = core.bestSame(nameIx, { name: pv.name, company: p.co, city: p.ci, rubro: p.r }, core.SAME_HIGH);
+        if (b && (eqf(b.item.company, p.co) || eqf(b.item.city, p.ci))) g = b.item.g;
+      }
+      if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g));
+      if (pv.name) mineNamed.push({ name: pv.name, company: p.co, city: p.ci, rubro: p.r, g });
       const k = sha256(['same', me, u.id, pv.id].join(':')).slice(0, 16); const dec = same[k];
       // sumado por la sugerencia del dueño: por la marca de la ficha o, en las de antes, por venir de la invitación con ese nombre
       let sid = seedBy.get(pv.seedK) || null; let viaSeed = !!sid;
@@ -613,6 +623,7 @@ async function membersFor() {
       const { vg, n, ...rest } = p;
       return { ...(me === 0 ? p : rest), g, k, m, ...(c ? { c } : {}), ...(pm ? { pm } : {}), ...(viaSeed && m === sid ? { s: 1 } : {}) };
     });
+    named.push(...mineNamed); // recién después de terminar con este invitado: sus duplicados no se juntan entre sí
     list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, names: me === 0 && net.names, ...(me === 0 ? { seedN: seeds[ui].length } : {}), people, key: net.key });
   });
   memCache.set(me, { key, list });
@@ -620,18 +631,49 @@ async function membersFor() {
 }
 // "Es la misma persona" / "No es": lo que quien mira contesta sobre alguien de una red extendida que se parece a un
 // contacto suyo. ks: las claves de esa persona (una por cada invitado que la conoce); id: su contacto, 0 = no es, null = borrar.
-app.post('/api/ext/same', async (req, res, next) => {
-  try {
-    const ks = [...new Set([].concat(req.body.ks || []).map(String))].filter((k) => /^[0-9a-f]{16}$/.test(k)).slice(0, 20);
-    if (!ks.length) return res.status(400).json({ error: 'Falta la persona' });
-    const id = req.body.id == null ? null : Math.trunc(+req.body.id) || 0;
-    if (id > 0 && !(await pool.query(`SELECT 1 FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [id])).rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
-    const cur = { ...((await getSetting('extSame')) || {}) };
-    ks.forEach((k) => { delete cur[k]; if (id != null) cur[k] = Math.max(0, id); });
-    await setSetting('extSame', Object.fromEntries(Object.entries(cur).slice(-5000)));
-    res.json({ ok: true });
-  } catch (e) { next(e); }
-});
+
+// ---------- Pedir una intro en la red extendida, desde la app ----------
+// Quien mira (el dueño, o un invitado si el dueño lo habilitó) le pide a un invitado que le presente a alguien de su red.
+// La persona se identifica con la clave k que ya viaja con la red extendida: no se manda ningún id de la red del invitado.
+// El invitado ve a quién (es su contacto) y decide; si acepta, la intro queda en su Conectar con el link de siempre para
+// el tercero. Quien pidió ve en qué está, y el nombre recién cuando la intro se hace.
+const EXT_PENDING_MS = 14 * 864e5, EXT_ACCEPT_MS = 21 * 864e5;
+const extAsks = async () => (await gq(`SELECT id, data FROM items WHERE kind='extask' ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
+const saveExtAsk = ({ id, ...data }) => gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='extask'`, [id, data]);
+const userName = async (uid) => (uid === 0 ? await hostName() : (await allUsers()).find((u) => u.id === uid)?.name) || 'Alguien';
+const extNotify = (uid, payload) => runAs(uid, () => pushAll({ url: '/#/hoy', ...payload })).catch(() => {});
+// Pone al día un pedido: plazos y qué pasó con la intro en la red del invitado. Devuelve si cambió.
+async function syncExtAsk(a) {
+  const now = Date.now(); const was = JSON.stringify(a);
+  if (a.state === 'pendiente') {
+    const c = await runAs(a.to, async () => (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [a.pid])).rows[0]?.data);
+    if (!c || c.private || c.noOffer) Object.assign(a, { state: 'vencida', why: 'Ya no está para presentar.' });
+    else if (now - Date.parse(a.at) > EXT_PENDING_MS) Object.assign(a, { state: 'vencida', why: 'No contestó a tiempo.' });
+  } else if ((a.state === 'aceptada' || a.state === 'vencida') && a.intro) {
+    const it = await runAs(a.to, async () => (await pool.query(`SELECT i.data, c.data->>'name' AS target FROM items i LEFT JOIN items c ON c.id = (i.data->>'b')::int AND c.kind='contact' WHERE i.id=$1 AND i.kind='intro'`, [a.intro])).rows[0]);
+    if (!it) { if (a.state === 'aceptada') Object.assign(a, { state: 'rechazada', why: 'La presentación se canceló.' }); }
+    else if (it.data.status === 'hecha' || it.data.status === 'dio_fruto') { // también si el tercero contestó tarde
+      Object.assign(a, { state: 'hecha', why: '', revealed: it.target || '' });
+      extNotify(a.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', await userName(a.to), it.target || '') });
+    } else if (a.state === 'aceptada' && (it.data.bOk === false || ['descartada', 'archivada'].includes(it.data.status))) Object.assign(a, { state: 'rechazada', why: 'La otra persona prefirió que no.' });
+    else if (a.state === 'aceptada' && now - Date.parse(a.acceptedAt || a.at) > EXT_ACCEPT_MS) Object.assign(a, { state: 'vencida', why: 'La otra persona no contestó.' });
+  }
+  if (JSON.stringify(a) === was) return false;
+  await saveExtAsk(a); return true;
+}
+// Lo que ve cada uno: los pedidos que le hicieron (con el nombre de su contacto) y los que hizo (sin nombre hasta que se hace)
+async function extAskState(me) {
+  const all = await extAsks(); const inbox = [], mine = [];
+  for (const a of all.filter((x) => x.from === me || x.to === me)) {
+    await syncExtAsk(a);
+    if (a.to === me && a.state === 'pendiente') {
+      const c = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [a.pid])).rows[0]?.data;
+      inbox.push({ id: a.id, from: await userName(a.from), why: a.why || '', who: { id: a.pid, name: c?.name || '' }, at: a.at });
+    }
+    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: a.why || '', revealed: a.revealed || '', at: a.at });
+  }
+  return { inbox, mine };
+}
 
 // ---------- passkeys (Face ID / huella) ----------
 const challenges = new Map(); // id -> { challenge, exp }
@@ -825,6 +867,53 @@ app.use('/api', (req, res, next) => authed(req).then((who) => {
   });
 }, next));
 const adminOnly = (req, res, next) => (isAdmin() ? next() : res.status(403).json({ error: 'Solo quien administra esta Red puede hacer eso' }));
+// Red extendida: "es la misma / no es" y pedir una intro desde la app. Van después del login: antes de él no hay
+// sesión, así que cualquiera podía escribir "es la misma" en la Red de quien administra.
+app.post('/api/ext/same', async (req, res, next) => {
+  try {
+    const ks = [...new Set([].concat(req.body.ks || []).map(String))].filter((k) => /^[0-9a-f]{16}$/.test(k)).slice(0, 20);
+    if (!ks.length) return res.status(400).json({ error: 'Falta la persona' });
+    const id = req.body.id == null ? null : Math.trunc(+req.body.id) || 0;
+    if (id > 0 && !(await pool.query(`SELECT 1 FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [id])).rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
+    const cur = { ...((await getSetting('extSame')) || {}) };
+    ks.forEach((k) => { delete cur[k]; if (id != null) cur[k] = Math.max(0, id); });
+    await setSetting('extSame', Object.fromEntries(Object.entries(cur).slice(-5000)));
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.post('/api/ext/ask', async (req, res, next) => {
+  try {
+    const me = uidNow(); const to = Math.trunc(+req.body.member); const k = String(req.body.k || '');
+    if (!/^[0-9a-f]{16}$/.test(k) || !Number.isInteger(to) || to === me) return res.status(400).json({ error: 'Falta a quién' });
+    if (!(await membersFor()).list.some((x) => x.member === to)) return res.status(404).json({ error: 'Esa red no está a tu alcance' });
+    const net = await memberNetwork(to); const pv = net.priv.find((x) => sha256(['same', me, to, x.id].join(':')).slice(0, 16) === k);
+    if (!pv) return res.status(404).json({ error: 'Esa persona ya no está en su red' });
+    const open = (await extAsks()).find((a) => a.from === me && a.to === to && a.pid === pv.id && ['pendiente', 'aceptada'].includes(a.state));
+    if (open) return res.json({ id: open.id, state: open.state, existing: true });
+    const a = { from: me, to, pid: pv.id, k, why: String(req.body.why || '').replace(/\s+/g, ' ').trim().slice(0, 300), desc: String(req.body.desc || '').slice(0, 160), at: new Date().toISOString(), state: 'pendiente' };
+    const id = (await gq(`INSERT INTO items(kind,data) VALUES ('extask',$1) RETURNING id`, [a])).rows[0].id;
+    extNotify(to, { title: tx('{0} te pide una presentación', await userName(me)), body: a.why ? tx('Para: {0}', a.why.slice(0, 90)) : tx('A alguien de tu red') });
+    res.json({ id, state: a.state });
+  } catch (e) { next(e); }
+});
+app.post('/api/ext/ask/:id/answer', async (req, res, next) => {
+  try {
+    const me = uidNow(); const a = (await extAsks()).find((x) => x.id === +req.params.id && x.to === me);
+    if (!a) return res.status(404).json({ error: 'Ese pedido ya no existe' });
+    await syncExtAsk(a); if (a.state !== 'pendiente') return res.status(409).json({ error: 'Eso ya fue contestado' });
+    const fromName = await userName(a.from);
+    if (!req.body.ok) { Object.assign(a, { state: 'rechazada', why: 'Prefirió no hacerla.' }); await saveExtAsk(a); return res.json({ ok: true, state: a.state }); }
+    // quien pide, como contacto de esta red: quien la invitó (host) o alguien que llegó por acá antes; si no, se crea
+    const key = 'u' + a.from; const find = async (cond, params) => (await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND ${cond} LIMIT 1`, params)).rows[0]?.id;
+    const asker = (a.from === 0 ? await find(`(data->>'host')::boolean IS TRUE`, []) : null) || (await find(`data->>'peerNode'=$1`, [key]))
+      || (await insert('contact', { name: fromName, closeness: 2, peerNode: key, metAt: localDate(), notes: 'Te pidió una presentación desde Red.', source: 'extendida', methods: [], rubros: [] })).id;
+    const intro = await insert('intro', { a: asker, b: a.pid, type: 'puntual', reason: a.why || `Pedido de ${fromName} desde la red extendida`, date: localDate(), status: 'consultando', aAsked: true, aOk: true, aAskedAt: localDate(), source: 'extendida',
+      optin: { b: { token: crypto.randomBytes(16).toString('base64url'), createdAt: new Date().toISOString(), why: a.why || '' } } });
+    Object.assign(a, { state: 'aceptada', intro: intro.id, acceptedAt: new Date().toISOString() }); await saveExtAsk(a);
+    extNotify(a.from, { title: tx('{0} aceptó presentarte', await userName(me)), body: tx('Le está preguntando a la persona. Te aviso cuando conteste.') });
+    res.json({ ok: true, state: a.state, intro: intro.id });
+  } catch (e) { next(e); }
+});
 
 // ---------- pedidos a Claude en segundo plano ----------
 // Con el header "x-job: 1", un pedido a Claude contesta al toque con un id y sigue corriendo acá; el cliente
@@ -1320,6 +1409,7 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
+    out.extAsks = await extAskState(uidNow()); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
