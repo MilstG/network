@@ -1532,6 +1532,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       const d = { ...r.data };
       if (b.trash) d.deletedAt = now;
       if (b.closeness != null) d.closeness = Math.min(5, Math.max(1, Math.round(+b.closeness) || 2));
+      if (b.closenessReviewed) d.closenessAt = localDate(); // revisaste su cercanía: no se vuelve a sugerir por un tiempo
       if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
       if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
       if (b.private != null) d.private = !!b.private;

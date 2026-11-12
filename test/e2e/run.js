@@ -992,6 +992,28 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
       ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
       await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
+
+    console.log('¿Son cercanos? y tu agente hoy');
+    { const lu = await api('POST', '/api/contact', { name: 'Lu Seguido', closeness: 2, rubros: [{ name: 'Logística', role: 'jefa de operaciones' }] });
+      const mo = await api('POST', '/api/contact', { name: 'Mo Dosveces', closeness: 2, company: 'Acme' });
+      const ni = await api('POST', '/api/contact', { name: 'Ni Calendario', closeness: 2 });
+      for (const k of [-5, -12, -20, -33, -60]) await api('POST', '/api/interaction', { date: days(k), contactIds: [lu.id], summary: 'café' });
+      for (const k of [-40, -90]) await api('POST', '/api/interaction', { date: days(k), contactIds: [mo.id], summary: 'almuerzo' });
+      await api('POST', '/api/interaction', { date: days(-15), contactIds: [ni.id], summary: 'llamada' });
+      await api('POST', '/api/inbox', { type: 'calendar', title: 'Reunión', date: days(-2), contactIds: [ni.id], attendees: ['Ni Calendario'] });
+      await api('PUT', '/api/admin/settings', { pro: true });
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(1200);
+      ok(await p.locator('.banner[data-act=closereview]:has-text("más cercanas de lo que dice tu agenda")').count() === 1, 'Hoy avisa cuando hay gente que parece más cercana de lo que dice la agenda');
+      await p.click('.banner[data-act=closereview]'); await wait(400);
+      const row = (n) => p.locator(`#fclose label:has-text("${n}")`);
+      ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
+      await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
+      const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === days(0)), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
+      await p.goto(U + '#/agentes'); await wait(1200);
+      const card = p.locator('.card:has-text("Puede ofrecer a")');
+      ok(await p.locator('.section:has-text("Tu agente hoy")').count() === 1 && await card.count() === 1 && /de tus \d+ contactos/.test(await card.innerText()), 'la red de agentes muestra a cuántos de los tuyos puede ofrecer tu agente'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

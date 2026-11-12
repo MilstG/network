@@ -1,7 +1,7 @@
 /* Red PRO — la red de agentes ("un GPS de personas"). Solo existe si quien administra prendió PRO; con PRO apagado
    este archivo no dibuja nada y Red queda como siempre. Usa lo que define app.js (S, api, esc, openSheet…). */
 (function () {
-  const { S, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route } = window.RedApp;
+  const { S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
   const on = () => !!(S.me && S.me.pro);
   const TAG = `<span class="tag pro-tag">${__('PRO')}</span>`;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -95,6 +95,20 @@
     return b;
   }
 
+  // ---------- tu agente hoy: a cuántos de los tuyos puede ofrecer ----------
+  // Un agente sin a quién ofrecer no contesta nada. Esto muestra cuántos de tu red puede proponer y qué falta para el resto.
+  function readyBlock() {
+    const R = K.agentReadiness(S.data.contacts, S.data.interactions); if (!R.total) return '';
+    const sug = closeSugs().length; const low = R.ready < Math.min(10, R.total);
+    let b = `<div class="section">${__('Tu agente hoy')}</div><div class="card col" style="gap:8px"><div class="row"><span class="grow small" style="line-height:1.45">${__('Puede ofrecer a <b>{0}</b> de tus {1} contactos.', R.ready, R.total)}</span></div><div class="bar" role="img" aria-label="${__('{0} de {1}', R.ready, R.total)}"><div style="width:${Math.max(2, Math.round((100 * R.ready) / R.total))}%;background:${low ? 'var(--amber)' : 'var(--teal)'}"></div></div>`;
+    if (R.noWhat) b += `<div class="tiny muted" style="line-height:1.45">${__('Podría ofrecer a {0} más, pero no dicen qué hacen, así que ningún pedido les encaja.', R.noWhat)}</div>`;
+    b += `<div class="tiny muted" style="line-height:1.45">${__('Ofrece a quien tiene historia con vos: un encuentro, un mail (si conectaste el mail) o cercanía de colega para arriba.')}</div><div class="row" style="flex-wrap:wrap">`;
+    if (sug) b += `<button class="btn sm primary" data-act="closereview">${sug === 1 ? __('Revisar 1 que parece cercano') : __('Revisar {0} que parecen cercanos', sug)}</button>`;
+    if (R.noWhat || low) b += `<button class="btn sm" data-go="cercanos">${__('Contar qué hacen')}</button>`;
+    if (low) b += `<button class="btn sm" data-go="ajustes/conexiones">${__('Conectar mail')}</button>`;
+    return b + '</div></div>';
+  }
+
   function vAgentes() {
     let b = header(__('Red de agentes'), TAG);
     if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
@@ -103,6 +117,7 @@
     b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
     <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea><button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
+    b += readyBlock();
     if (P.inbox.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length)}</div>` + P.inbox.map(inboxCard).join('');
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');
     b += settingsBlock(P);

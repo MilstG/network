@@ -86,7 +86,7 @@ function pinpoints(need, contacts) {
 // Dos pedidos dichos con sinónimos ("abogado" / "legal") son el mismo: se comparan por concepto
 const sameAsk = (a, b) => jaccard(core.canon(a || []), core.canon(b || []));
 // A quién puede ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, y con historia real con el dueño
-const eligible = (c, encounters) => !!c.name && !c.deletedAt && !c.private && !c.noOffer && !core.isSample(c) && !c.host && !c.memberId && !c.peerNode && (encounters >= 1 || (c.closeness || 2) >= 3);
+const eligible = core.offerable; // la misma regla que ve la app (core.agentReadiness)
 // Encuentros de la red de alguien: cuántos y el último con cada contacto (igual que memberNetwork en server.js)
 function meetings(interactions) {
   const n = new Map(), last = new Map();

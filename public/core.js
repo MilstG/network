@@ -1227,5 +1227,54 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+
+  // ---------- tu agente desde el primer día ----------
+  // A quién puede ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, y con historia real con el dueño
+  // (un encuentro, que incluye los mails que anota la conexión con Gmail/Outlook, o cercanía de colega para arriba).
+  // Lo usan el agente (agents.js) y la app, para mostrarte cuántos de los tuyos puede ofrecer.
+  const offerable = (c, encounters) => !!c && !!c.name && !c.deletedAt && !c.private && !c.noOffer && !isSample(c) && !c.host && !c.memberId && !c.peerNode && (encounters >= 1 || (c.closeness || 2) >= 3);
+  // ¿Se sabe qué hace? Sin rubro, rol, empresa ni lo que ofrece, ningún pedido puede encajar con esa persona.
+  const knowsWhat = (c) => !!(c && (String(c.canHelp || '').trim() || String(c.company || '').trim() || (c.rubros || []).some((r) => r && (String(r.name || '').trim() || String(r.role || '').trim()))));
+  // Cuánto de tu red puede usar tu agente hoy: total, ofrecibles y, de esos, cuántos no dicen qué hacen.
+  function agentReadiness(contacts, interactions) {
+    const n = new Map(); (interactions || []).forEach((i) => ((i && i.contactIds) || []).forEach((x) => n.set(+x, (n.get(+x) || 0) + 1)));
+    const mine = (contacts || []).filter((c) => c && c.name && !c.deletedAt && !isSample(c) && !c.host && !c.memberId && !c.peerNode);
+    const ok = mine.filter((c) => offerable(c, n.get(c.id) || 0));
+    return { total: mine.length, offerable: ok.length, noWhat: ok.filter((c) => !knowsWhat(c)).length, ready: ok.filter(knowsWhat).length };
+  }
+  // Cercanía sugerida: la agenda importada arranca toda en "Conocido" (2), así que el agente casi no tiene a quién ofrecer
+  // y el mapa no distingue a tu gente. Con lo que la app ya sabe (encuentros, mails que anota la conexión de mail,
+  // reuniones del calendario y chats que quedaron en la bandeja) propone subir a quien claramente conocés más.
+  // Nunca baja a nadie, nunca propone "Íntimo" y no vuelve a preguntar por quien ya revisaste en los últimos 6 meses.
+  // → [{ id, from, to, meet, cal, mails, months, last, pts }] ordenado de más a menos evidencia
+  const CLOSE_REVIEW_DAYS = 180, CLOSE_BIG_GROUP = 8;
+  function closenessSuggestions(contacts, interactions, inbox, opt = {}) {
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(String(opt.today || '')) ? opt.today : new Date().toISOString().slice(0, 10);
+    const ago = (d) => Math.max(0, Math.round((Date.parse(today) - Date.parse(String(d).slice(0, 10))) / 864e5));
+    const ok = (d) => /^\d{4}-\d{2}-\d{2}/.test(String(d || '')) && !isNaN(Date.parse(String(d).slice(0, 10))) && ago(d) <= 365;
+    const sig = new Map(); const at = (id) => { if (!sig.has(id)) sig.set(id, { meet: 0, cal: 0, mails: 0, months: new Set(), last: '' }); return sig.get(id); };
+    const seen = (x, d) => { const day = String(d).slice(0, 10); if (day > x.last) x.last = day; };
+    (interactions || []).forEach((i) => {
+      if (!i || !ok(i.date)) return; const ids = [...new Set((i.contactIds || []).map(Number))];
+      ids.forEach((id) => {
+        const x = at(id); seen(x, i.date);
+        if (i.auto && /^(gmail|outlook)$/.test(String(i.source || ''))) { x.mails += Math.max(1, +i.count || 1); x.months.add(String(i.month || i.date).slice(0, 7)); }
+        else if (ids.length <= CLOSE_BIG_GROUP) x.meet++;
+      });
+    });
+    // lo que todavía está en la bandeja: reuniones del calendario, chats y mails compartidos que no registraste
+    (inbox || []).forEach((it) => { const ids = [...new Set(((it && it.contactIds) || []).map(Number))]; if (!ids.length || ids.length > CLOSE_BIG_GROUP || !ok(it.date)) return; ids.forEach((id) => { const x = at(id); x.cal++; seen(x, it.date); }); });
+    const out = [];
+    (contacts || []).forEach((c) => {
+      if (!c || !c.name || c.deletedAt || isSample(c) || c.host || c.memberId || c.peerNode) return;
+      if (c.closenessAt && ago(c.closenessAt) < CLOSE_REVIEW_DAYS) return;
+      const from = c.closeness || 2; const x = sig.get(c.id); if (!x || from >= 4) return;
+      const months = x.months.size; const touch = x.meet + x.cal; const pts = touch + months + (x.mails >= 10 ? 1 : 0); const days = ago(x.last);
+      const to = pts >= 5 && days <= 120 && (touch >= 2 || months >= 4) ? 4 : pts >= 2 ? 3 : 0;
+      if (to > from) out.push({ id: c.id, from, to, meet: x.meet, cal: x.cal, mails: x.mails, months, last: x.last, pts });
+    });
+    return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
+  }
+
+  return { SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
