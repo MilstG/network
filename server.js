@@ -130,7 +130,7 @@ async function aiView(d) {
     v.request = d.request.filter((r) => !priv.has(+r.fromId)).map((r) => (priv.has(+r.resolvedBy) ? { ...r, resolvedBy: null } : r));
     v.inbox = [];
   }
-  if ((await getSetting('aiNotes')) === false) v.contact = v.contact.map((c) => ({ ...c, notes: '' }));
+  if ((await getSetting('aiNotes')) === false) { v.contact = v.contact.map((c) => ({ ...c, notes: '' })); v.intro = v.intro.map((i) => (i.note ? { ...i, note: '' } : i)); }
   return v;
 }
 const aiData = async () => aiView(await loadAll());
@@ -1787,8 +1787,11 @@ function introMemory(d, names, today = localDate()) {
   const out = [];
   const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
   if (skip.length) out.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
-  const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
-  if (nonsense.length) out.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
+  // lo descartado "por no tener sentido" y todo lo que el usuario descartó con un motivo escrito por él
+  const WHY = { 'sin-sentido': 'no tenía sentido', conocidos: 'ya se conocían', momento: 'no era el momento', miedo: 'no se animó o no quiso' };
+  const taught = d.intro.filter((i) => ['descartada', 'pospuesta'].includes(i.status) && ((i.why === 'sin-sentido' && i.reason) || i.note)).slice(-30);
+  if (taught.length) out.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ Y POR QUÉ (aprendé qué tipo de cruce NO le sirve y no propongas parecidas; cuando escribió un motivo, es lo que más pesa: puede hablar de una de las personas —y entonces vale para otros cruces con ella—, de la relación entre las dos o del tipo de cruce):',
+    ...taught.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b} (${WHY[i.status === 'pospuesta' ? 'momento' : i.why] || 'descartada'})${i.reason ? `: la sugerencia decía "${String(i.reason).slice(0, 160)}"` : ''}${i.note ? ` · motivo del usuario: "${String(i.note).slice(0, 300)}"` : ''}`));
   return out;
 }
 // opts.intros: sumar introMemory (el copiloto). Si la red no entra entera (maxContacts), se dice cuántos quedaron afuera:
