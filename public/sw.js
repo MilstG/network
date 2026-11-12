@@ -1,5 +1,5 @@
 /* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
-const VERSION = 'red-v38';
+const VERSION = 'red-v39';
 const SHELL = ['/', '/i18n.js', '/en.js', '/app.js', '/core.js', '/ext.js', '/pro.js', '/tour.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
 const FONTS = 'red-fonts';
 const SHARE = 'red-share';
@@ -38,7 +38,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   // fuera de la app: la API, los links públicos (pedidos y confirmar intros) y lo compartido sin conexión
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname === '/__share') return;
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname === '/__share') return;
   // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
   e.respondWith(fetch(req).then((r) => {
     if (r.ok && r.type === 'basic') { const cp = r.clone(); caches.open(VERSION).then((c) => c.put(req.mode === 'navigate' ? '/' : req, cp)); }
@@ -48,9 +48,22 @@ self.addEventListener('fetch', (e) => {
 
 self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data.json(); } catch (_) { d = { title: 'Red', body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, data: { url: d.url || '/' } }));
+  const actions = Array.isArray(d.actions) ? d.actions.slice(0, 2) : [];
+  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, actions, requireInteraction: !!d.decide, data: { url: d.url || '/', decide: d.decide || '' } }));
 });
+const openUrl = (url) => clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); });
+// Red de agentes: los botones del aviso deciden ahí mismo, sin abrir la app (el link firmado es la llave)
+async function decideFromNotification(token, choice, url) {
+  try {
+    const r = await fetch('/api/public/decide/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ choice }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return self.registration.showNotification('Red', { body: j.error || '', icon: '/icon-192.png', badge: '/icon-192.png', data: { url } });
+    if (j.open) return openUrl(j.open); // aceptaste presentar: falta mandarle el mensaje a la persona
+    return self.registration.showNotification('Red', { body: j.done || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: 'decided', silent: true, data: { url: '/#/agentes' } });
+  } catch (_) { return openUrl(url); }
+}
 self.addEventListener('notificationclick', (e) => {
-  e.notification.close(); const url = (e.notification.data && e.notification.data.url) || '/';
-  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); }));
+  e.notification.close(); const data = e.notification.data || {}; const url = data.url || '/';
+  if (data.decide && (e.action === 'yes' || e.action === 'no')) { e.waitUntil(decideFromNotification(data.decide, e.action, url)); return; }
+  e.waitUntil(openUrl(url));
 });

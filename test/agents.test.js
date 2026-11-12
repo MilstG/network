@@ -115,3 +115,35 @@ test('caminos: cada salto de más descuenta, así uno directo le gana a uno de d
   assert.ok(A.offerScore(0.7, [0.9]) > A.offerScore(0.7, [0.3]), 'cuenta cuánto confía el del medio en quien presenta');
   assert.equal(A.offerScore(0.5, [null]), 0.5 * A.HOP * 0.6, 'si no se sabe (otra red), cuenta el punto de partida');
 });
+
+test('decisiones de un toque: el link firmado dice quién, qué y hasta cuándo, y no se puede tocar', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z');
+  const tok = A.signDecision('s3cret', { u: 3, q: 41, o: 2, k: 'hold' }, now);
+  assert.match(tok, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/);
+  assert.deepEqual(A.readDecision('s3cret', tok, now), { u: 3, q: 41, o: 2, k: 'hold' });
+  assert.equal(A.readDecision('otro', tok, now), null); // otra instalación
+  assert.equal(A.readDecision('s3cret', tok, now + A.DECIDE_MS + 1000), null); // venció
+  const [body, mac] = tok.split('.'); const forged = Buffer.from(Buffer.from(body, 'base64url').toString().replace(/^3\./, '0.')).toString('base64url') + '.' + mac;
+  assert.equal(A.readDecision('s3cret', forged, now), null); // cambiar de quién es rompe la firma
+  assert.equal(A.readDecision('s3cret', 'basura', now), null);
+  assert.equal(A.readDecision('s3cret', A.signDecision('s3cret', { u: 1, q: 1, o: 1, k: 'borrar' }, now), now), null); // solo decisiones conocidas
+});
+
+test('pulso: intros con fruto por semana, del pedido al sí, y quién contesta a tiempo', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z'); const at = (h) => new Date(now - h * 3600e3).toISOString();
+  const Q = [
+    { from: 'u1', at: at(30), offers: [{ id: 1, holder: 'u2', state: 'fruto', pickedAt: at(29), acceptedAt: at(27), doneAt: at(10), outcomeAt: at(5) }] }, // esta semana: fruto, 20 h al sí
+    { from: 'u2', at: at(24 * 9), offers: [{ id: 1, holder: 'u1', state: 'hecha', targetSaid: 'si', asked: 'pre', answeredAt: at(24 * 9 - 2), pickedAt: at(24 * 9 - 3), acceptedAt: at(24 * 9 - 4), doneAt: at(24 * 9 - 40) }] }, // la semana anterior: la persona dijo que le sirvió
+    { from: 'u3', at: at(24 * 5), offers: [{ id: 1, holder: 'u1', state: 'vencida', pickedAt: at(24 * 5 - 1) }, { id: 2, holder: 'u2', state: 'preguntando', asked: 'pre' }] }, // nadie contestó: ni presentó a tiempo ni dijo si hay camino
+    { from: 'u1', at: at(2), offers: [{ id: 1, holder: 'u3', state: 'preguntando', asked: 'pre' }] }, // recién: todavía no cuenta como sin respuesta
+    { from: 'u4', at: at(24 * 3), offers: [] },
+    { from: 'r1', at: at(24 * 3), offers: [] }, // pedido de otra red: no cuenta como búsqueda de acá
+  ];
+  const p = A.pulse(Q, now);
+  assert.equal(p.weeks.length, 8); assert.equal(p.thisWeek, 1); assert.equal(p.lastWeek, 1);
+  assert.equal(p.weeks.reduce((a, w) => a + w.made, 0), 2);
+  assert.equal(p.hoursToYes, 30); // mediana de 20 h y 40 h
+  assert.equal(p.asked, 5); assert.equal(p.answerRate, 60); // contestaron 3 de 5
+  assert.equal(p.quests, 5); assert.equal(p.withPath, 2);
+  assert.equal(A.weekStart(Date.parse('2026-11-15T23:00:00Z')), Date.parse('2026-11-09T00:00:00Z')); // las semanas arrancan el lunes
+});

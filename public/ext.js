@@ -353,6 +353,22 @@ function budgetCard(A) {
 }
 const agentLine = (A) => { const g = A.agent; const r = A.usage.routes.find((x) => x.route === 'ai/agent'); if (!g || !g.asks) return ''; return `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Copiloto: {0}, {1} acciones propuestas y {2} confirmadas{3}.', plural(g.asks, __('pedido'), __('pedidos')), g.proposed, g.done, r && r.cost && g.done ? (' ' + __('({0} por acción confirmada)', cents(r.cost / g.done))) : '')}</div>`; };
 const ROUTE_NAMES = { 'ai/agent': __('Copiloto'), 'ai/match': __('Pensar intros (matchmaker)'), matchmaker: __('Matchmaker semanal'), etiquetado: __('Etiquetado de contactos'), 'resumen semanal': __('Resumen semanal'), 'ai/ask': __('Preguntas libres'), 'ai/who': __('¿Quién hace…?'), 'ai/brief': 'Briefs', 'ai/parse': __('Registrar encuentros'), 'ai/parse-image': __('Fotos y tarjetas'), 'ai/contact': __('Contacto por voz'), 'ai/profile': __('Completar perfiles'), 'ai/solve': __('Resolver pedidos'), 'ai/reach': __('Llegar a alguien'), 'ai/intro': __('Mensajes de intro'), 'ai/reconnect': __('Excusas para escribir'), 'ai/trip': __('Viajes'), 'ai/gathering': __('Eventos'), 'ai/table': __('Mesa óptima'), digest: __('Resumen semanal') };
+// Comunidad: un link para que se sume todo un grupo; los agentes de todos se hablan entre sí y nadie ve la red de nadie
+function communityBlock(A) {
+  const c = A.community; let b = `<div class="section">${__('Comunidad')}</div>`;
+  if (c) {
+    const url = c.path ? location.origin + c.path : '';
+    b += `<div class="card col" style="gap:8px"><div class="row"><span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${__('{0} de {1} lugares usados · vence el {2}', c.uses, c.max, fmtDate(String(c.expiresAt).slice(0, 10)))}</div></span></div>
+      ${url ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(url)}</code><button class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>` : ''}
+      <div class="tiny muted" style="line-height:1.45">${__('Mandalo al grupo de la comunidad. Quien entra crea su cuenta y su agente ya habla con los de todos. Ni vos ni nadie ve la red de nadie: solo viajan pedidos y "hay un camino".')}</div>
+      <div class="row"><button class="btn sm grow" data-act="xcomnew">${__('Crear otro link')}</button><button class="btn sm danger" data-act="xcomdel">${__('Anular el link')}</button></div></div>`;
+    return b;
+  }
+  return b + `<div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Para una cohorte, una asociación o un grupo de fundadores: un solo link y todos se suman. Sus agentes se hablan entre sí desde el primer minuto, sin que nadie vea la red de nadie.')}</div>
+    <label for="xc-name">${__('Nombre de la comunidad')}</label><input id="xc-name" placeholder="${__('Ej: Cohorte otoño 2026')}" maxlength="80">
+    <div class="row"><span class="grow"><label for="xc-max">${__('Lugares')}</label><input id="xc-max" type="number" min="2" max="500" value="100"></span><span class="grow"><label for="xc-days">${__('Días que sirve')}</label><input id="xc-days" type="number" min="1" max="90" value="30"></span></div>
+    <button class="btn primary" data-act="xcomnew">${__('Crear el link de la comunidad')}</button></div>`;
+}
 function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
   if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
@@ -365,13 +381,14 @@ function vAdmin() {
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ` <span class="tag" style="background:var(--tr-bg);color:var(--tr)">${__('En pausa')}</span>` : ''}
         <div class="tiny muted">${esc(u.email)} · ${C(u.contactId) ? __('su ficha: {0}', esc(C(u.contactId).name)) : __('sin ficha en tu red')}</div>
         <div class="tiny muted">${plural(u.contacts, __('contacto'), __('contactos'))}${u.privates ? `, ${plural(u.privates, __('privado'), __('privados'))}` : ''} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}</div>
-        <div class="tiny muted">${u.names ? __('Te muestra los nombres de sus contactos') : __('No te muestra los nombres de sus contactos')}</div>
-        <div class="tiny muted">${u.vig ? __('Te muestra si está en contacto con su gente') : u.vigAsked ? __('No te muestra si está en contacto con su gente') : __('Todavía no eligió si te muestra si está en contacto')}</div>
+        ${u.community ? `<div class="tiny muted">${__('De la comunidad: su red no se comparte con nadie')}</div>` : `<div class="tiny muted">${u.names ? __('Te muestra los nombres de sus contactos') : __('No te muestra los nombres de sus contactos')}</div>
+        <div class="tiny muted">${u.vig ? __('Te muestra si está en contacto con su gente') : u.vigAsked ? __('No te muestra si está en contacto con su gente') : __('Todavía no eligió si te muestra si está en contacto')}</div>`}
         <div class="tiny muted">${__('Aceptó el aviso el {0} · IA este mes: {1} de {2} · {3}', fmtDate(String(u.acceptedAt || '').slice(0, 10)), u.usage.counted, cap, money(u.usage))}</div></div>
         <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="${__('Opciones de {0}', esc(u.name))}">${__('Opciones')}</button></div>`; }).join('')
       : `<div class="card small muted" style="line-height:1.45">${__('Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.')}</div>`;
     if (A.invites.length) b += `<div class="section">${__('Invitaciones sin usar · {0}', A.invites.length)}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || __('Sin nombre'))}</b><div class="tiny muted">${__('Creada el {0} · vence el {1}', fmtDate(String(i.createdAt).slice(0, 10)), fmtDate(String(i.expiresAt).slice(0, 10)))}</div><div class="tiny muted">${C(i.contactId) ? __('Al aceptar queda atada a {0}', esc(C(i.contactId).name)) : __('Al aceptar se crea una ficha nueva')}</div></div><button class="btn sm" data-act="xinvficha" data-id="${i.id}" aria-label="${__('Elegir la ficha de {0}', esc(i.name || __('esta invitación')))}">${__('Ficha')}</button><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">${__('Anular')}</button></div>`).join('');
     b += hostCardForm(A);
+    b += communityBlock(A);
     b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">${__('Invitar a alguien')}</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">${__('También podés invitar desde la ficha de un contacto: así queda atado a esa ficha. Si alguien ya usa Red y quedó con una ficha nueva, en Opciones lo atás a la que ya tenías.')}</div>`;
   } else {
     const us = A.usage;
@@ -436,6 +453,14 @@ document.addEventListener('click', async (e) => {
       case 'xreload': S.admErr = null; return render();
       case 'xinvite': return sheetInvite(d.id ? C(+d.id) : null);
       case 'xinvitego': el.disabled = true; try { await inviteCreate(el); } finally { el.disabled = false; } return;
+      case 'xcomnew': {
+        const nm = document.getElementById('xc-name'); const name = nm ? nm.value.trim() : (S.adm?.community?.name || '');
+        if (!name) { toast(__('Ponele un nombre a la comunidad')); nm?.focus(); return; }
+        if (!nm && !confirm(__('¿Crear un link nuevo? El anterior deja de servir.'))) return;
+        const r = await api('POST', '/api/admin/community', { name, max: +(document.getElementById('xc-max')?.value || S.adm?.community?.max || 100), days: +(document.getElementById('xc-days')?.value || 30) });
+        await loadAdmin(); try { await navigator.clipboard.writeText(location.origin + r.path); toast(__('Link copiado: mandalo al grupo')); } catch (_) { toast(__('Link listo')); } return;
+      }
+      case 'xcomdel': if (!confirm(__('¿Anular el link de la comunidad? Quienes ya se sumaron siguen adentro.'))) return; await api('DELETE', '/api/admin/community'); return loadAdmin();
       case 'xinvdel': if (!confirm(__('¿Anular esta invitación? El link deja de servir.'))) return; await api('DELETE', '/api/admin/invites/' + d.id); return loadAdmin();
       case 'xinvficha': { const i = S.adm?.invites.find((x) => x.id === +d.id); if (i) sheetInviteFicha(i); return; }
       case 'xinvlink': { const cid = cpVal('xv-c')[0] || null; await api('PUT', '/api/admin/invites/' + d.id, { contactId: cid }); closeSheet(); toast(cid ? __('Al aceptar queda atada a {0}', C(cid).name) : __('Al aceptar se crea una ficha nueva')); return loadAdmin(); }
