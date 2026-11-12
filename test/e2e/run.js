@@ -590,6 +590,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok((await msend('POST', '/api/account/names', { on: true })).status === 200 && (await mget('/api/account')).body.names === true, 'la invitada puede mostrar los nombres');
     d = await data(); vm = (d.members || [])[0];
     ok(vm.names === true && vm.people.some((x) => x.n === 'Inés Arquitecta') && !JSON.stringify(vm).includes('Pedro') && (await api('GET', '/api/admin')).users[0].names === true, 'prendido, ves los nombres (nunca los privados)');
+    { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
+      const before = vm.people.length;
+      const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
+      d = await data(); const sm = (d.members || [])[0]; const sj = JSON.stringify(sm);
+      ok(s1.status < 300 && sm.people.length === before && !sj.includes('Zulma') && !sj.includes('Empresa De Muestra') && !sj.includes('capital de muestra'), 'los contactos de ejemplo de tu invitada no aparecen en tu red extendida');
+      await msend('DELETE', `/api/contact/${s1.body.id}?hard=1`); }
     await p.reload(); await wait(1500); await p.fill('#xq', 'arquitecta'); await wait(400);
     ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').getAttribute('data-n') === 'Inés Arquitecta', 'y la intro se pide por nombre');
     ok((await msend('POST', '/api/account/names', { on: false })).status === 200, 'y los puede volver a apagar');
