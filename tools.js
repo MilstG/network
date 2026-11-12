@@ -310,12 +310,16 @@ const TOOLS = [
   {
     name: 'registrar_intro', write: true, title: 'Anotar una intro',
     description: 'Anota una presentación entre dos contactos. estado "consultando" (por defecto): el usuario la está armando y les va a preguntar a los dos si quieren (doble opt-in); la app le hace el seguimiento. "hecha": ya los presentó. No manda ningún mensaje: los textos se los das vos al usuario para que los envíe.',
-    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'puntual', 'afinidad'], description: 'negocio, puntual (un favor o necesidad concreta) o afinidad. Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } }, ['a', 'b', 'motivo']),
+    input_schema: schema({ a: P.id('id de una persona'), b: P.id('id de la otra'), motivo: P.s('Por qué conviene que se conozcan'), tipo: { type: 'string', enum: ['negocio', 'puntual', 'afinidad'], description: 'negocio, puntual (un favor o necesidad concreta) o afinidad. Por defecto negocio' }, estado: { type: 'string', enum: ['consultando', 'hecha'], description: 'Por defecto consultando' } , reintentar: P.b('Solo si el usuario pide explícitamente volver a intentar una intro que ya descartó, pospuso o que no funcionó')}, ['a', 'b', 'motivo']),
     label: (a, d, env) => `${a.estado === 'hecha' ? T(env)('Anotar la intro hecha') : T(env)('Empezar la intro')}: ${names([a.a, a.b], d, env, ' × ')} · ${str(a.motivo, 90)}`,
     async run(a, d, env) {
       const x = person(a.a, d, env), y = person(a.b, d, env); if (x.id === y.id) throw fail('Una intro es entre dos personas distintas.');
-      const prev = d.intro.find((i) => pairKey(i.a, i.b) === pairKey(x.id, y.id) && ['consultando', 'hecha', 'dio_fruto'].includes(i.status));
+      const same = d.intro.filter((i) => pairKey(i.a, i.b) === pairKey(x.id, y.id));
+      const prev = same.find((i) => ['propuesta', 'consultando', 'hecha', 'dio_fruto'].includes(i.status));
       if (prev && !x.stub && !y.stub) throw fail(`Ya hay una intro entre ${x.name} y ${y.name} (${prev.status}, intro ${prev.id}).`);
+      // lo que el usuario ya descartó, pospuso o probó sin suerte no se vuelve a proponer, salvo que lo pida (reintentar)
+      const past = same.find((i) => (i.status === 'pospuesta' && (i.until || '') > env.today) || i.status === 'descartada' || i.status === 'no_funciono');
+      if (past && !a.reintentar) throw fail(past.status === 'pospuesta' ? `El usuario pospuso la intro entre ${x.name} y ${y.name} hasta ${past.until}: no la propongas antes, salvo que la pida.` : past.status === 'no_funciono' ? `La intro entre ${x.name} y ${y.name} ya se hizo y no funcionó: no la propongas otra vez, salvo que el usuario lo pida (reintentar).` : `El usuario descartó la intro entre ${x.name} y ${y.name}${past.why === 'sin-sentido' ? ' porque no tenía sentido' : ''}: no la propongas otra vez, salvo que lo pida (reintentar).`);
       const status = a.estado === 'hecha' ? 'hecha' : 'consultando';
       if (env.dry) return { text: `Lista para anotar la intro entre ${x.name} y ${y.name}.` };
       const row = await env.insert('intro', { a: x.id, b: y.id, type: ['negocio', 'puntual', 'afinidad'].includes(a.tipo) ? a.tipo : 'negocio', reason: str(a.motivo, 400), date: env.today, status, source: 'copiloto' });

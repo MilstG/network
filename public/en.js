@@ -2579,7 +2579,7 @@
   "Actualizó su ficha": "Updated their profile",
   "{0} actualizó su ficha": "{0} updated their profile",
   "Contá al menos qué hacés o qué buscás": "Say at least what you do or what you're looking for",
-    "1 encuentro": "1 meeting",
+  "1 encuentro": "1 meeting",
   "{0} encuentros": "{0} meetings",
   "1 reunión o chat sin registrar": "1 unlogged meeting or chat",
   "{0} reuniones o chats sin registrar": "{0} unlogged meetings or chats",
@@ -2680,5 +2680,11 @@
   "{0} responde por {1}": "{0} vouches for {1}",
   "{0} se sumó a {1}": "{0} joined {1}",
   "{0} · Encaja: {1} · tenés 48 horas": "{0} · Fits: {1} · you have 48 hours",
-};
+  "confirmada": "confirmed",
+  "Claude tardó demasiado en responder. Probá de nuevo.": "Claude took too long to answer. Try again.",
+  "No pude hablar con Claude. Probá de nuevo en un rato.": "I couldn't reach Claude. Try again in a while.",
+  "Te dejo esto listo para confirmar.": "Here's what I've set up for you to confirm.",
+  "No llegué a una respuesta. Probá con un pedido más concreto.": "I couldn't get to an answer. Try a more specific request.",
+  "Se cortó la conexión con Claude antes de terminar: te dejo lo que alcancé a armar.": "The connection with Claude dropped before it finished: here's what I managed to put together.",
+  };
 });
