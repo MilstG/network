@@ -48,14 +48,20 @@ button:disabled{opacity:.6}
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   fetch('/api/public/invite/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Esta invitación ya no sirve')); return j; }); }).then(function (d) {
     var from = esc(d.from), f1 = esc(String(d.from).split(/\s+/)[0]);
-    m.innerHTML = `<div class="eyebrow">${__('Invitación personal')}</div><h1>` + from + ` ${__('te invitó a Red')}</h1><p>${__('Tu propia red de contactos: quién hace qué, a quién presentar y con quién retomar.')}</p>`
+    // link de la comunidad: muchas personas entran con el mismo; con la red de agentes, sus agentes se preguntan entre sí
+    var head = d.group
+      ? `<div class="eyebrow">${__('Invitación a la comunidad')}</div><h1>` + (d.community ? __('Sumate a {0}', esc(d.community)) : from + ` ${__('te invitó a su comunidad')}`) + `</h1><p>${d.agents ? __('Cada uno tiene su red aparte y un agente que le pregunta a los de los demás si llegan a alguien. Nadie ve la red de nadie.') : __('Tu propia red de contactos: quién hace qué, a quién presentar y con quién retomar.')}</p>`
+      : `<div class="eyebrow">${__('Invitación personal')}</div><h1>` + from + ` ${__('te invitó a Red')}</h1><p>${__('Tu propia red de contactos: quién hace qué, a quién presentar y con quién retomar.')}</p>`;
+    var agentsPt = d.agents ? `<div class="pt c">${__('<b>Red de agentes</b>Cuando alguien de la comunidad necesita llegar a una persona, su agente le pregunta al tuyo si llegás. Nunca ve tu red: tu agente te pregunta a vos antes de decir que hay un camino, y vos decidís a quién presentar.')}</div>` : '';
+    m.innerHTML = head
       + `<div class="card"><h2>${__('Antes de empezar, leé esto')}</h2>`
       + '<div class="pt a"><b>' + f1 + ` ${__('ve tu red</b>De cada contacto que cargues ve empresa, rubro, qué ofrece, ciudad y cuán bien lo conocés, y lo puede buscar. Es automático y no se apaga.')}</div>`
       + `<div class="pt b">${__('<b>Sin nombres</b>No ve cómo se llama ninguno de tus contactos: ve "una abogada laboral en Rosario", no quién es. Si algún día querés mostrárselos, lo prendés vos en Resumen › Tu cuenta.')}</div>`
       + `<div class="pt a">${__('<b>Si estás en contacto</b>De esos mismos contactos ve, en rangos, si hablaron hace poco, hace meses o hace más de un año, para pedirte intros por el camino más cálido. Nunca fechas ni lo que hablaron. Esto sí lo podés apagar cuando quieras, en Resumen › Tu cuenta.')}</div>`
       + `<div class="pt b">${__('<b>Lo que no ve</b>Teléfonos, mails, notas, el detalle de tus encuentros ni los contactos que marques como privados. Si quiere llegar a alguien, te lo pide a vos.')}</div>`
       + `<div class="pt c">${__('<b>Lo que ves vos</b>Solo tu red. No ves los contactos de')} ` + f1 + ` ${__('ni los de otros invitados, y ellos no ven los tuyos. Si eso cambia, te llega un aviso.')}</div>`
-      + `<div class="foot">${__('Tus datos se guardan en el servidor de')} ` + f1 + __('. Podés bajarlos o borrar tu cuenta cuando quieras. Quedan conectados: ') + f1 + ` ${__('es tu primer contacto y vos pasás a ser Cercano en su red.')}</div></div>`
+      + agentsPt
+      + `<div class="foot">${__('Tus datos se guardan en el servidor de')} ` + f1 + (d.group ? __('. Podés bajarlos o borrar tu cuenta cuando quieras.') + `</div></div>` : __('. Podés bajarlos o borrar tu cuenta cuando quieras. Quedan conectados: ') + f1 + ` ${__('es tu primer contacto y vos pasás a ser Cercano en su red.')}</div></div>`)
       + `<form id="f" novalidate><label class="chk"><input type="checkbox" id="ok"><span>${__('Leí y acepto que')} ` + f1 + ` ${__('vea mi red')}</span></label>`
       + `<label for="name">${__('Tu nombre')}</label><input type="text" id="name" autocomplete="name" value="` + esc(d.name) + '">'
       + `<label for="email">${__('Tu mail (con este entrás)')}</label><input type="email" id="email" autocomplete="username" inputmode="email">`

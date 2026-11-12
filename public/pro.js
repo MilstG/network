@@ -13,11 +13,13 @@
 
   async function loadPro(force) {
     if (!on() || S.offline) return;
+    // quien se acaba de sumar arranca por "¿A quién necesitás llegar?" (una vez)
+    if (S.me.welcome && !S.welcomeGone && route()[0] === 'hoy') { S.welcomeGone = true; location.hash = '#/bienvenida'; return; }
     if (S.proBusy || (!force && S.pro && Date.now() - S.proAt < 20e3)) return;
     S.proBusy = true;
     try { S.pro = await api('GET', '/api/pro'); S.proAt = Date.now(); S.proErr = ''; if (S.data.pro) S.data.pro.inbox = (S.pro.inbox || []).length; }
     catch (e) { S.proErr = e.message; } finally { S.proBusy = false; }
-    if (route()[0] === 'agentes' || route()[0] === 'hoy') render();
+    if (['agentes', 'hoy', 'bienvenida'].includes(route()[0])) render();
   }
   const refresh = async () => { await loadPro(true); };
   // contestado desde un aviso: la pantalla se pone al día
@@ -26,7 +28,7 @@
   // dirección vuelve a #/agentes; si ya estaba contestado, lo dice.
   function openDeep() {
     const r = route(); if (r[0] !== 'agentes' || !r[2]) return; const q = +r[1], o = +r[2];
-    history.replaceState(null, '', '#/agentes');
+    history.replaceState(null, '', '#/agentes'); render.last = location.hash; // es la misma pantalla: que un nuevo dibujo no cierre el pedido abierto
     const find = () => (S.pro.inbox || []).findIndex((x) => x.q === q && x.o === o);
     const i = find(); if (i >= 0) return sheetInbox(i);
     loadPro(true).then(() => { const j = find(); if (j >= 0) sheetInbox(j); else toast(__('Ese pedido ya está contestado.')); });
@@ -107,7 +109,9 @@
       <div class="tiny muted" style="line-height:1.45">${P.mode === 'off' ? __('Tu agente no contesta pedidos de nadie. Vos podés seguir buscando.') : P.mode === 'auto' ? __('Dice que hay un camino sin consultarte, solo a gente en la que ya confiás. Presentar a alguien siempre lo decidís vos.') : __('Antes de decirle a alguien que hay un camino, te pregunta.')}</div>
       ${chk('hops', __('Pasar pedidos un salto más'), __('Solo de gente por la que respondés.'))}${chk('sales', __('Aceptar pedidos de venta'))}</div>`;
     b += `<div class="section">${__('A quién nunca ofrece')}</div><div class="card small" style="line-height:1.45">${__('{0} "no ofrecer" y {1}. Tampoco ofrece a alguien con quien no tengas historia (un encuentro registrado, o colega para arriba). Se cambia en la ficha de cada uno.', plural(P.noOffer.no, __('contacto marcado'), __('contactos marcados')), plural(P.noOffer.priv, __('privado'), __('privados')))}</div>`;
-    b += `<div class="section">${__('En quién confía tu agente')}</div>` + (P.peers.length ? P.peers.map((p) => `<div class="card col" style="gap:6px"><div class="row">${dot(p.name)}<span class="grow small"><b>${esc(p.name)}</b>${p.remote ? ` <span class="tag">${__('otra red')}</span>` : ''}<div class="tiny muted">${esc(p.reason)}</div></span></div><div class="bar" role="img" aria-label="${__('Confianza de tu agente en {0}', esc(p.name))}"><div style="width:${Math.max(4, p.trust)}%;background:${p.trust >= 55 ? 'var(--teal)' : 'var(--amber)'}"></div></div></div>`).join('') : `<div class="card small muted">${__('Todavía no tenés a nadie conectado. Invitá a alguien a Red o conectá con otra red.')}</div>`);
+    const peers = [...P.peers].sort((a, b) => b.trust - a.trust); const PEERS_SHOWN = 8; const more = S.proAllPeers ? 0 : Math.max(0, peers.length - PEERS_SHOWN);
+    b += `<div class="section">${__('En quién confía tu agente')}${P.community ? ' · ' + __('{0} en la comunidad', peers.length) : ''}</div>` + (peers.length ? peers.slice(0, more ? PEERS_SHOWN : peers.length).map((p) => `<div class="card col" style="gap:6px"><div class="row">${dot(p.name)}<span class="grow small"><b>${esc(p.name)}</b>${p.remote ? ` <span class="tag">${__('otra red')}</span>` : ''}<div class="tiny muted">${esc(p.reason)}</div></span></div><div class="bar" role="img" aria-label="${__('Confianza de tu agente en {0}', esc(p.name))}"><div style="width:${Math.max(4, p.trust)}%;background:${p.trust >= 55 ? 'var(--teal)' : 'var(--amber)'}"></div></div></div>`).join('') : `<div class="card small muted">${__('Todavía no tenés a nadie conectado. Invitá a alguien a Red o conectá con otra red.')}</div>`);
+    if (more) b += `<button class="btn sm full" data-act="pro-allpeers">${__('Ver los otros {0}', more)}</button>`;
     b += `<div class="tiny muted" style="margin-top:4px">${__('La barra es solo para vos: nadie ve un puntaje de nadie. Sale de lo que pasó entre ustedes.')}</div>`;
     b += `<div class="section">${__('Otras redes')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Si alguien usa Red en otro servidor, pueden conectar a sus agentes. Uno genera un código y el otro lo pega. Entre redes viajan solo pedidos y respuestas del tipo "hay un camino".')}</div>
       ${P.links.map((l) => `<div class="row small"><span class="grow">${esc(l.name || __('Esperando que peguen el código'))} <span class="tiny muted">${l.status === 'activo' ? esc(String(l.url).replace(/^https?:\/\//, '')) : __('pendiente')}</span></span><button class="btn sm danger" data-act="pro-linkdel" data-id="${l.id}">${__('Desconectar')}</button></div>${l.code ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(l.code)}</code><button class="btn sm" data-act="copy" data-v="${esc(l.code)}">${__('Copiar')}</button></div>` : ''}`).join('')}
@@ -131,6 +135,40 @@
     return shell(b, 'agentes').replace('class="fab"', 'class="fab hidden"');
   }
   window.vAgentes = vAgentes;
+
+  // ---------- la primera vez: pedir algo en menos de un minuto ----------
+  // Quien se suma a una instalación con PRO arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
+  // su gente), 2) traer su agenda, para que su agente también pueda ayudar a los demás. Se ve una vez.
+  const EXAMPLES = [__('Alguien que haya levantado una ronda seed'), __('Un abogado que sepa de startups'), __('Alguien que trabaje en logística en México')];
+  function vBienvenida() {
+    const W = S.welcomeStep || { step: 1 }; const P = S.pro; const first = firstName(S.me.name || '');
+    if (!P) loadPro();
+    const reach = P && P.peers ? P.peers.length : 0;
+    let b = '';
+    if (W.step === 1) {
+      b += `<div class="eyebrow" style="margin-top:12px">${__('Paso 1 de 2')}</div><h1 style="font-size:26px;margin:6px 0 8px">${first ? __('Hola, {0}. ¿A quién necesitás llegar?', esc(first)) : __('¿A quién necesitás llegar?')}</h1>
+      <p class="sub">${reach ? __('Tu pedido les llega a los agentes de {0} de {1}. Nadie ve la red de nadie: si alguien tiene un camino, te avisa.', plural(reach, __('persona'), __('personas')), esc(P.community && P.communityName ? P.communityName : __('tu comunidad'))) : __('Tu pedido les llega a los agentes de tu gente de confianza. Nadie ve la red de nadie: si alguien tiene un camino, te avisa.')}</p>
+      <form id="fwelcome" class="col"><textarea id="w-need" style="min-height:84px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea>
+      <div class="row" style="flex-wrap:wrap;gap:6px">${EXAMPLES.map((x) => `<button type="button" class="chip" data-act="pro-welcome-ex" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <button type="submit" class="btn primary">${__('Buscar un camino')}</button></form>
+      <button class="btn full" style="margin-top:8px" data-act="pro-welcome-skip">${__('Ahora no')}</button>`;
+    } else {
+      const q = W.quest; const n = q ? q.offers.filter((o) => o.state === 'disponible').length : 0;
+      b += `<div class="eyebrow" style="margin-top:12px">${__('Paso 2 de 2')}</div><h1 style="font-size:26px;margin:6px 0 8px">${q ? (n ? __('Ya apareció {0}', plural(n, __('un camino'), __('caminos'))) : __('Listo: tu pedido está en camino')) : __('Cuando necesites llegar a alguien, pedilo en la red de agentes')}</h1>
+      <p class="sub">${q ? (n ? __('Lo ves en la red de agentes: elegís un camino y quien te conecta tiene 48 horas para contestar.') : __('Les preguntamos a los agentes de tu gente. Si alguien tiene un camino, te llega un aviso.')) : __('Está en Conectar y en el menú, cuando quieras.')}</p>
+      <div class="card col" style="margin-top:14px"><b>${__('Ayudá a los demás: traé tu agenda')}</b><div class="small" style="line-height:1.5">${__('Tu agente solo puede responder por la gente que cargues. Cuando alguien busque algo que tu red tiene, te pregunta a vos antes de decir nada, y nunca muestra a quién tenés.')}</div>
+      <button class="btn primary" data-act="pro-welcome-import">${__('Traer mi agenda')}</button></div>
+      <button class="btn full" style="margin-top:8px" data-act="pro-welcome-done">${__('Más tarde')}</button>`;
+    }
+    return shell(b, 'form');
+  }
+  window.vBienvenida = vBienvenida;
+  async function welcomeDone(to) {
+    S.me.welcome = false; S.welcomeStep = null;
+    try { localStorage.setItem('red.tour.done', 'true'); } catch (_) {} // ya se orientó: el recorrido queda en Hoy y Ajustes
+    api('POST', '/api/me/welcomed', {}).catch(() => {});
+    go(to);
+  }
   // accesos desde el resto de la app (solo con PRO)
   window.RedPro = {
     on, load: loadPro,
@@ -141,6 +179,13 @@
 
   // ---------- acciones ----------
   document.addEventListener('submit', async (e) => {
+    if (e.target.id === 'fwelcome') {
+      e.preventDefault(); const need = document.getElementById('w-need').value.trim(); if (!need) return toast(__('Contá a quién necesitás llegar'));
+      const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
+      try { const r = await api('POST', '/api/pro/quest', { need }); await refresh(); S.welcomeStep = { step: 2, quest: (S.pro.quests || []).find((q) => q.id === r.id) || null }; render(); }
+      catch (err) { toast(err.message); btn.disabled = false; }
+      return;
+    }
     if (e.target.id !== 'fquest' && e.target.id !== 'fprolink') return;
     e.preventDefault(); const btn = e.target.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
     try {
@@ -153,6 +198,11 @@
     try {
       switch (a) {
         case 'pro-reload': S.proErr = ''; return refresh();
+        case 'pro-allpeers': S.proAllPeers = true; return render();
+        case 'pro-welcome-ex': { const t = document.getElementById('w-need'); if (t) { t.value = d.v; t.focus(); } return; }
+        case 'pro-welcome-skip': S.welcomeStep = { step: 2, quest: null }; return render();
+        case 'pro-welcome-import': return welcomeDone('importar');
+        case 'pro-welcome-done': return welcomeDone('hoy');
         case 'pro-open': return sheetInbox(+d.i);
         case 'pro-answer': {
           const body = { q: +d.q, o: +d.o, ok: d.ok === '1', spam: d.spam === '1' };

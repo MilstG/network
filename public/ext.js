@@ -353,6 +353,27 @@ function budgetCard(A) {
 }
 const agentLine = (A) => { const g = A.agent; const r = A.usage.routes.find((x) => x.route === 'ai/agent'); if (!g || !g.asks) return ''; return `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Copiloto: {0}, {1} acciones propuestas y {2} confirmadas{3}.', plural(g.asks, __('pedido'), __('pedidos')), g.proposed, g.done, r && r.cost && g.done ? (' ' + __('({0} por acción confirmada)', cents(r.cost / g.done))) : '')}</div>`; };
 const ROUTE_NAMES = { 'ai/agent': __('Copiloto'), 'ai/match': __('Pensar intros (matchmaker)'), matchmaker: __('Matchmaker semanal'), etiquetado: __('Etiquetado de contactos'), 'resumen semanal': __('Resumen semanal'), 'ai/ask': __('Preguntas libres'), 'ai/who': __('¿Quién hace…?'), 'ai/brief': 'Briefs', 'ai/parse': __('Registrar encuentros'), 'ai/parse-image': __('Fotos y tarjetas'), 'ai/contact': __('Contacto por voz'), 'ai/profile': __('Completar perfiles'), 'ai/solve': __('Resolver pedidos'), 'ai/reach': __('Llegar a alguien'), 'ai/intro': __('Mensajes de intro'), 'ai/reconnect': __('Excusas para escribir'), 'ai/trip': __('Viajes'), 'ai/gathering': __('Eventos'), 'ai/table': __('Mesa óptima'), digest: __('Resumen semanal') };
+// Comunidad: un solo link para que se sume todo un grupo, y los agentes de los miembros se preguntan entre sí
+function communityCard(A) {
+  const g = A.group; const url = g && g.path ? location.origin + g.path : ''; const cname = A.community.name;
+  const msg = __('Sumate a {0} en Red: cada uno tiene su agente y nos presentamos entre nosotros sin compartir la agenda. Entrá con este link: {1}', cname || __('la comunidad'), url);
+  let b = `<div class="section">${__('Comunidad')}</div><div class="card col">`;
+  if (g) {
+    b += `<div class="small"><b>${__('Link de la comunidad')}</b> · ${g.uses ? __('se sumaron {0}', g.uses) : __('todavía no se sumó nadie')}</div>
+      ${url ? `<div class="row"><span class="grow small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</span><button type="button" class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>
+      <a class="btn primary full" style="text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${__('Mandar por WhatsApp')}</a>` : ''}
+      <div class="tiny muted" style="line-height:1.45">${__('Sirve para muchas personas y vence el {0}. Quien lo tenga puede sumarse: pasalo solo por los canales de la comunidad.', fmtDate(String(g.expiresAt).slice(0, 10)))}</div>
+      <div class="row"><button class="btn sm grow" data-act="xgroupnew">${__('Crear uno nuevo')}</button><button class="btn sm danger grow" data-act="xinvdel" data-id="${g.id}">${__('Anular')}</button></div>`;
+  } else {
+    b += `<div class="small" style="line-height:1.45">${__('Invitá a todo un grupo con un solo link: sirve para muchas personas y vence en 90 días. Cada uno crea su cuenta, con su red aparte, y su agente.')}</div>
+      ${myName() ? '' : `<label for="xg-me">${__('Tu nombre (así te ven en su red)')}</label><input id="xg-me" autocomplete="name">`}
+      <button class="btn primary full" data-act="xgroupnew">${__('Crear el link de la comunidad')}</button>`;
+  }
+  b += `<label for="xg-name" style="margin-top:6px">${__('Nombre de la comunidad (opcional)')}</label><div class="row"><input id="xg-name" class="grow" maxlength="60" value="${esc(cname)}" placeholder="${__('Ej: Fundadores BA')}"><button class="btn sm" data-act="xgroupname">${__('Guardar')}</button></div>
+    <label class="check" style="margin:6px 0 0;padding:0"><input type="checkbox" data-act="xcommunity" ${A.community.on ? 'checked' : ''}><span class="small">${__('Los agentes de los miembros se preguntan entre sí')}<br><span class="tiny muted">${__('Apagado, cada pedido de un miembro pasa por vos. Prendido, le llega directo a los agentes de los demás: nadie ve la red de nadie y cada uno decide antes de decir que hay camino.')}</span></span></label>
+    ${A.settings.pro ? '' : `<div class="tiny" style="color:var(--amber)">${__('La red de agentes es parte de Red PRO: prendela en Privacidad y uso → Versión.')}</div>`}</div>`;
+  return b;
+}
 function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
   if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
@@ -360,6 +381,7 @@ function vAdmin() {
   let b = header(__('Administración')) + `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">${__('Usuarios')}</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">${__('Privacidad y uso')}</button></div>`;
   if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">${__('Reintentar')}</button>` : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (tab === 'usuarios') {
+    b += communityCard(A);
     b += `<div class="section">${__('Usan Red · {0}', A.users.length)}</div>`;
     b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ` <span class="tag" style="background:var(--tr-bg);color:var(--tr)">${__('En pausa')}</span>` : ''}
@@ -465,6 +487,15 @@ document.addEventListener('click', async (e) => {
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? __('Acceso en pausa') : __('Acceso devuelto')); await loadAdmin(); return reload().then(render);
       case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(__('¿Borrar la cuenta de {0} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde sus Ajustes antes.', u.name))) return;
         await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast(__('Cuenta borrada')); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
+      case 'xgroupnew': {
+        if (S.adm?.group && !confirm(__('¿Crear un link nuevo? El anterior deja de servir.'))) return;
+        const me = (document.getElementById('xg-me')?.value || '').trim(); if (!myName() && !me) { document.getElementById('xg-me')?.focus(); return toast(__('Poné tu nombre: así te ven en su red')); }
+        el.disabled = true; await api('POST', '/api/admin/invites', { group: true, ...(me ? { myName: me } : {}) });
+        if (me) S.data.settings = { ...(S.data.settings || {}), myName: me };
+        S.me = { ...S.me, community: !!S.me.pro }; toast(__('Listo: ya podés compartir el link de la comunidad')); return loadAdmin();
+      }
+      case 'xgroupname': await api('PUT', '/api/admin/settings', { communityName: document.getElementById('xg-name')?.value || '' }); toast(__('Guardado')); return loadAdmin();
+      case 'xcommunity': await api('PUT', '/api/admin/settings', { community: el.checked }); S.me = { ...S.me, community: el.checked && !!S.me.pro }; S.pro = null; toast(el.checked ? __('Los agentes de los miembros se preguntan entre sí') : __('Cada pedido de un miembro pasa por vos')); return loadAdmin();
       case 'xpro': await api('PUT', '/api/admin/settings', { pro: el.checked }); S.me = { ...S.me, pro: el.checked }; try { localStorage.setItem('red.me', JSON.stringify(S.me)); } catch (_) {} S.pro = null; toast(el.checked ? __('Red PRO prendida') : __('Red PRO apagada: queda LITE')); await loadAdmin(); return render();
       case 'xbudget': await api('PUT', '/api/admin/settings', { aiBudget: document.getElementById('xbudget').value.trim() }); toast(__('Presupuesto guardado')); return loadAdmin();
       case 'xbudgethard': await api('PUT', '/api/admin/settings', { aiBudgetHard: el.checked }); toast(el.checked ? __('Al 100 % se corta todo') : __('Al 100 % lo tuyo sigue')); return loadAdmin();

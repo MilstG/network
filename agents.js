@@ -23,6 +23,7 @@ const DUP = 0.6; // parecido (Jaccard) a partir del cual dos pedidos cuentan com
 const FORWARD_MIN = 0.4, AUTO_MIN = 0.35; // confianza mínima para pasar un pedido / para contestar sin preguntar
 // "¿Conocés a alguien?": si en una red casi todo es nombre y teléfono, el agente no puede buscar; le pregunta al dueño.
 const BLIND_BLANKS = 5, BLIND_WEEK = 2; // a partir de cuántos contactos sin datos, y como mucho cuántas veces por semana
+const BLIND_PER_QUEST = 3; // y como mucho a cuántas personas por pedido (en una comunidad, si no, le llegaría a todos)
 const SALES = /\b(vender(le|les)?|ofrecer(le|les)? (mi|mis|nuestro|nuestra|un|una)|clientes? para (mi|nuestro|nuestra)|compradores? para|promocionar)\b/i;
 
 // ---------- piezas puras (se prueban sin base) ----------
@@ -182,12 +183,16 @@ module.exports = function makeAgents(d) {
     await save('trust', row.id, row);
   }
   // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
-  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
+  // community: modo comunidad (quien administra lo prende al crear el link de la comunidad): los invitados también se
+  // preguntan entre sí, no solo con quien administra
+  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); m.community = !!(await adminSetting('community')); return m; };
   const prefs = (node) => runAs(uidOf(node), async () => ({ mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')) }));
-  // Con quién habla el agente de cada uno: quien administra con todos sus invitados (y al revés), más sus vínculos con otras redes
+  // Con quién habla el agente de cada uno: quien administra con todos sus invitados (y al revés), más sus vínculos con otras
+  // redes. En modo comunidad, cada invitado también con los demás invitados activos.
   function peersOf(node, P) {
     if (isRemote(node)) return [];
-    const uid = uidOf(node); const out = uid === 0 ? [...P.keys()].filter((k) => k[0] === 'u' && k !== 'u0' && P.get(k).active) : ['u0'];
+    const uid = uidOf(node); const members = [...P.keys()].filter((k) => k[0] === 'u' && k !== 'u0' && k !== node && P.get(k).active);
+    const out = uid === 0 ? members : ['u0', ...(P.community ? members : [])];
     P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid) out.push(k); });
     return out;
   }
@@ -266,7 +271,7 @@ module.exports = function makeAgents(d) {
     if (!answer && !net.probe && !net.list.length && !dup && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
       const week = Date.now() - 7 * 864e5;
       const recent = (ctx.Q || []).filter((q) => Date.parse(q.at) > week).reduce((n, q) => n + (q.offers || []).filter((o) => o.blind && o.holder === holder).length, 0);
-      if (recent < BLIND_WEEK && trustOf(ctx.L.get(holder + '>' + asker), { prior: await priorOf(holder, asker, ctx.P) }) >= FORWARD_MIN) return { holder, via, strength: 'conocido', cands: [], topic: '', state: 'preguntando', blind: true };
+      if (recent < BLIND_WEEK && (ctx.blinds || 0) < BLIND_PER_QUEST && trustOf(ctx.L.get(holder + '>' + asker), { prior: await priorOf(holder, asker, ctx.P) }) >= FORWARD_MIN) { ctx.blinds = (ctx.blinds || 0) + 1; return { holder, via, strength: 'conocido', cands: [], topic: '', state: 'preguntando', blind: true }; }
     }
     if (!answer) return null;
     // en quién confía el dueño: en quien pregunta o, a dos saltos, en quien se lo pasa (y ese en quien pregunta)
@@ -310,14 +315,20 @@ module.exports = function makeAgents(d) {
       return null;
     };
     const local = (o) => { if (o) slots.push({ offers: [o] }); };
-    for (const p of opts.peers || peersOf(asker, ctx.P)) {
+    // a quién se le pregunta directo; a dos saltos no se le vuelve a preguntar (en una comunidad, todos están a un salto).
+    // En una comunidad el orden se mezcla: así los "¿conocés a alguien?" (que tienen tope por pedido) no le tocan siempre
+    // a los mismos.
+    let direct = opts.peers || peersOf(asker, ctx.P);
+    if (!opts.peers && ctx.P.community) direct = [...direct].map((x) => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+    const asked = new Set([asker, ...direct]);
+    for (const p of direct) {
       if (isRemote(p)) { slots.push(remoteAsk(p, [], 1)); continue; }
       local(await ask(p, asker, need, tks, [], ctx));
       if (maxHop < 2 || fresh) continue;
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.hops) continue;
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorOf(p, asker, ctx.P) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
       for (const q of peersOf(p, ctx.P)) {
-        if (q === asker) continue;
+        if (asked.has(q)) continue;
         if (isRemote(q)) slots.push(remoteAsk(q, [p], 2)); else local(await ask(q, asker, need, tks, [p], ctx));
       }
     }
@@ -365,7 +376,7 @@ module.exports = function makeAgents(d) {
     for (const p of peersOf(me, ctx.P)) { const row = ctx.L.get(me + '>' + p); peers.push({ node: p, name: ctx.P.get(p).name, remote: isRemote(p), trust: Math.round(100 * trustOf(row, { prior: await priorOf(me, p, ctx.P) })), reason: reasonOf(row, ctx.P.get(p).name, { history: isRemote(p) ? 0 : await historyWith(uid, p, ctx.P) }) }); }
     const noOffer = await runAs(uid, async () => (await pool.query(`SELECT count(*) FILTER (WHERE (data->>'noOffer')::boolean IS TRUE)::int AS no, count(*) FILTER (WHERE (data->>'private')::boolean IS TRUE)::int AS priv FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows[0]);
     return {
-      enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, noOffer,
+      enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, noOffer, community: !!ctx.P.community, communityName: ctx.P.community ? (await adminSetting('communityName')) || '' : '',
       inbox: await inboxOf(uid, Q, ctx),
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
@@ -575,4 +586,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { decisionPayload, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { BLIND_PER_QUEST, decisionPayload, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

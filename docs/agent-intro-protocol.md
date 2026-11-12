@@ -59,7 +59,7 @@ Any conforming implementation MUST preserve these. They are the protocol; the re
 | **Node** | One person's agent. In v0, `u<id>` is a person on this installation (`u0` is its admin); `r<id>` is a person on another installation, reached over a *link*. |
 | **Installation** | A server hosting one or more nodes. Nodes on the same installation talk in-process; across installations they use the HTTP binding ([§5](#5-http-binding-v0)). |
 | **Link** | A pairwise, authenticated connection between two nodes on different installations, created by a one-time pairing code. |
-| **Peers** | The nodes a node will ask. In v0: the admin asks all active members, a member asks the admin, and every node also asks its linked remote nodes. Peer selection is local policy. |
+| **Peers** | The nodes a node will ask. In v0: the admin asks all active members, a member asks the admin (and, in **community mode**, every other active member), and every node also asks its linked remote nodes. Peer selection is local policy. |
 | **Seeker** | The node that wants to reach someone. |
 | **Need** | Free text describing who the seeker wants to reach ("someone who has opened operations in Mexico"). 8–300 characters. |
 | **Quest** | One search by a seeker: the need plus the offers it collected. |
@@ -288,7 +288,7 @@ its owner "do you know someone?". All of these MUST hold:
 - the ask comes directly from the asker (hop 1, not forwarded and not on someone's behalf);
 - the holder's network has at least **5** offerable contacts with no profile data and no hints;
 - the holder's trust in the asker is ≥ 0.4;
-- the owner got fewer than **2** blind asks in the last 7 days;
+- the owner got fewer than **2** blind asks in the last 7 days, and the quest has produced fewer than **3** blind asks so far (peers are asked in random order in community mode, so the same owners are not always the ones prompted);
 - the ask is not a repeat (§6.1 rule 4). It is logged as unanswered, so rephrasing it never prompts the owner again.
 
 The owner may pick any offerable contact from their whole network (not the asker or the voucher) and optionally say
@@ -306,7 +306,7 @@ A hop-1 node MAY forward the ask to its own peers when:
 - the seeker is not a newcomer ([§9](#9-quotas-and-newcomers)),
 - the node's owner allows forwarding and is not off,
 - the node's trust in the seeker is ≥ 0.4 (it only forwards for people it would answer for),
-- the next peer is not the seeker.
+- the next peer is not the seeker and was not already asked directly in this quest (in community mode everyone on the installation is one hop away, so forwarding only adds remote links).
 
 The forwarding node becomes the **voucher**. If the seeker later picks that path, the voucher must approve first
 ("answer for the seeker"), then the holder.

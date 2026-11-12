@@ -837,6 +837,52 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await post(`/api/pro/quest/${mine.quests[0].id}/outcome`, { o: ro.id, ok: true }); mine = await proOf();
         ok(mine.quests[0].offers.find((o) => o.id === ro.id).state === 'fruto' && /dio fruto/.test(mine.peers.find((x) => x.remote).reason) && /intro/.test((await apiB('GET', '/api/pro')).body.peers[0].reason), 'la confianza se anota de los dos lados');
       } finally { srvB.kill(); }
+      // comunidad: un solo link para todo un grupo, los agentes de los miembros se preguntan entre sí, y quien se suma
+      // arranca pidiendo algo
+      { const sql0 = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        await p.goto(U + '#/admin'); await p.reload(); await wait(1500);
+        await p.click('[data-act=xgroupnew]'); await wait(1500);
+        const gurl = await p.locator('[data-act=copy]').first().getAttribute('data-v').catch(() => '');
+        let adm = await api('GET', '/api/admin');
+        ok(/\/sumate\/[\w-]{20,}$/.test(gurl || '') && adm.group && adm.group.uses === 0 && adm.community.on === true && !adm.invites.some((i) => i.id === adm.group.id), 'quien administra crea el link de la comunidad, y eso prende el modo comunidad');
+        const join = async (name, email) => {
+          const c = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
+          await pg.goto(gurl); await pg.waitForTimeout(700);
+          const head = await pg.locator('main').innerText();
+          await pg.fill('#name', name); await pg.fill('#email', email); await pg.fill('#pw', 'clave-larga-1'); await pg.check('#ok'); await pg.click('button[type=submit]');
+          await pg.waitForURL(/\/#?\/?(bienvenida)?$/, { timeout: 8000 }).catch(() => {}); await pg.waitForTimeout(2000);
+          const call = (method, url, body) => pg.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
+          return { pg, head, call };
+        };
+        const B = await join('Bruno Brewer', 'bruno@ejemplo.com');
+        ok(/Invitación a la comunidad/.test(B.head) && /Red de agentes/.test(B.head) && /Nadie ve la red de nadie/.test(B.head), 'la página del link explica la comunidad y la red de agentes');
+        ok(await B.pg.evaluate(() => location.hash) === '#/bienvenida' && await B.pg.locator('text=Paso 1 de 2').count() === 1, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
+        await B.pg.click('[data-act=pro-welcome-skip]'); await wait(300); await B.pg.click('[data-act=pro-welcome-done]'); await wait(800);
+        ok(await B.pg.evaluate(() => location.hash) === '#/hoy' && (await B.call('GET', '/api/me')).body.welcome === false && await B.pg.locator('.tour').count() === 0, '"Ahora no" y "Más tarde" lo dejan en Hoy, y no vuelve a aparecer');
+        const carla = (await B.call('POST', '/api/contact', { name: 'Carla Cervecera', closeness: 4, canHelp: 'cerveza artesanal' })).body;
+        await B.call('POST', '/api/interaction', { date: new Date().toISOString().slice(0, 10), contactIds: [carla.id], summary: 'birra' });
+        const t0 = Date.now(); const Aj = await join('Ana Asker', 'ana.asker@ejemplo.com');
+        const reach = await Aj.pg.locator('.sub').first().innerText();
+        ok(/les llega a los agentes de \d+ personas de tu comunidad/.test(reach), 'le dice a cuántos agentes les llega su pedido (' + reach.slice(0, 60) + ')');
+        await Aj.pg.fill('#w-need', 'alguien que haga cerveza artesanal'); await Aj.pg.click('#fwelcome button[type=submit]'); await Aj.pg.waitForTimeout(1500);
+        const secs = Math.round((Date.now() - t0) / 1000);
+        ok(await Aj.pg.locator('text=Paso 2 de 2').count() === 1 && await Aj.pg.locator('[data-act=pro-welcome-import]').count() === 1, 'pide algo y enseguida le propone traer su agenda para ayudar a los demás (' + secs + ' s desde el link, sin contar lo que tarda en escribir)');
+        const binb = (await B.call('GET', '/api/pro')).body.inbox; const bp = binb.find((x) => x.kind === 'pre' && /cerveza/.test(x.need));
+        ok(!!bp && bp.hops === 1 && bp.who === 'Ana Asker' && bp.candidates.some((c) => c.name === 'Carla Cervecera'), 'el pedido le llega directo al agente de otro miembro, sin pasar por quien administra');
+        await B.call('POST', '/api/pro/answer', { q: bp.q, o: bp.o, ok: true });
+        const aq = (await Aj.call('GET', '/api/pro')).body.quests.find((q) => /cerveza/.test(q.need));
+        ok(aq && aq.offers.some((o) => o.state === 'disponible' && o.by === 'Bruno Brewer' && o.hops === 1) && !JSON.stringify(aq).includes('Carla'), 'con su OK, quien pidió ve el camino por ese miembro, sin el nombre');
+        await Aj.pg.click('[data-act=pro-welcome-import]'); await wait(800);
+        ok(await Aj.pg.evaluate(() => location.hash) === '#/importar' && (await Aj.call('GET', '/api/me')).body.welcome === false, '"Traer mi agenda" lleva a importar contactos');
+        adm = await api('GET', '/api/admin'); const anaC = (await data()).contacts.find((c) => c.name === 'Ana Asker');
+        ok(adm.group.uses === 2 && anaC && anaC.closeness === 2 && anaC.quiet === true && (anaC.tags || []).includes('comunidad'), 'el link cuenta cuántos se sumaron; en la red de quien administra quedan como Conocido, en la lista "comunidad" y sin avisos de que se enfrían');
+        ok((await Aj.call('GET', '/api/pro')).body.peers.length >= 2 && (await Aj.call('GET', '/api/pro')).body.community === true, 'cada miembro tiene de pares a los demás miembros');
+        await api('DELETE', '/api/admin/invites/' + adm.group.id);
+        ok((await fetch(gurl)).status === 404, 'anular el link de la comunidad lo corta');
+        await put('/api/admin/settings', { community: false });
+        await Aj.pg.context().close(); await B.pg.context().close();
+        for (const u of (await api('GET', '/api/admin')).users.filter((x) => ['Bruno Brewer', 'Ana Asker'].includes(x.name))) await api('DELETE', '/api/admin/users/' + u.id); // lo que sigue cuenta con una sola invitada
+        await sql0(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [['Bruno Brewer', 'Ana Asker']]); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
       ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
