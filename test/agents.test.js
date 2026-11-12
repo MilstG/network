@@ -52,6 +52,21 @@ test('a quién se ofrece: con historia, no privado, y que no pidió quedar afuer
   assert.equal(A.eligible({ ...ok, closeness: 3 }, 0), true, 'colega o más cuenta como historia');
   for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.eligible({ ...ok, closeness: 5, [flag]: 1 }, 9), false, flag);
 });
+test('red recién importada: quien encaja sin historia no se descarta, se le pregunta al dueño', () => {
+  const imp = { name: 'Raúl Importado', closeness: 2 }; // así entra un contacto importado de la agenda
+  assert.equal(A.offerable(imp), true, 'se puede ofrecer si el dueño confirma que lo conoce');
+  assert.equal(A.known(imp, 0, 0), false, 'pero el agente solo no sabe si lo conoce');
+  assert.equal(A.known(imp, 0, 1), true, 'una presentación que ya le hizo y se concretó cuenta como historia');
+  assert.equal(A.eligible(imp, 0, 1), true);
+  for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.offerable({ ...imp, [flag]: 1 }), false, 'nunca: ' + flag);
+  assert.equal(A.offerable({ ...imp, tags: ['ejemplo'] }), false, 'nunca: contactos de ejemplo');
+  // los que tienen historia van primero, aunque el sin confirmar sea más cercano en el papel
+  const ranked = A.rankCands([{ id: 1, cl: 2, u: true }, { id: 2, cl: 2, v: { link: 'tibia' } }, { id: 3, cl: 1, u: true }, { id: 4, cl: 3 }]);
+  assert.deepEqual(ranked.map((x) => x.id), [4, 2, 1, 3]);
+  // con solo gente sin confirmar: "conocido", y "responde solo" no contesta sin preguntar
+  const sure = [{ id: 1, cl: 2, u: true }].filter((x) => !x.u);
+  assert.equal(A.strengthOf(sure), 'conocido'); assert.equal(A.autoOk(sure), false);
+});
 test('pedidos de venta: se reconocen para que cada uno decida si los acepta', () => {
   assert.ok(A.SALES.test('quiero venderle mi software a bancos')); assert.ok(A.SALES.test('busco clientes para mi estudio'));
   assert.ok(!A.SALES.test('alguien que haya vendido una empresa')); assert.ok(!A.SALES.test('un contador que entienda de exportar servicios'));

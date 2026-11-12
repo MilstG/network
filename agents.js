@@ -85,8 +85,13 @@ function pinpoints(need, contacts) {
 }
 // Dos pedidos dichos con sinónimos ("abogado" / "legal") son el mismo: se comparan por concepto
 const sameAsk = (a, b) => jaccard(core.canon(a || []), core.canon(b || []));
-// A quién puede ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, y con historia real con el dueño
-const eligible = (c, encounters) => !!c.name && !c.deletedAt && !c.private && !c.noOffer && !core.isSample(c) && !c.host && !c.memberId && !c.peerNode && (encounters >= 1 || (c.closeness || 2) >= 3);
+// A quién podría ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, que no es de ejemplo ni otro nodo
+const offerable = (c) => !!c.name && !c.deletedAt && !c.private && !c.noOffer && !core.isSample(c) && !c.host && !c.memberId && !c.peerNode;
+// Historia real del dueño con esa persona: un encuentro (los mails cuentan, si conectó el correo), una presentación que ya
+// le hizo y se concretó, o colega para arriba. Sin eso el agente no la ofrece solo: le pregunta al dueño si la conoce.
+const known = (c, encounters = 0, intros = 0) => encounters >= 1 || intros >= 1 || (c.closeness || 2) >= 3;
+// A quién ofrece sin preguntar si la conoce
+const eligible = (c, encounters, intros = 0) => offerable(c) && known(c, encounters, intros);
 // Encuentros de la red de alguien: cuántos y el último con cada contacto (igual que memberNetwork en server.js)
 function meetings(interactions) {
   const n = new Map(), last = new Map();
@@ -99,8 +104,9 @@ const linkOf = (v) => (typeof v === 'string' ? v : v && v.link) || 'sin_registro
 // Prioridad: la cercanía, menos lo que cuesta un vínculo enfriado y lo que puede estar viejo de sus datos (perfil, qué busca)
 const STALE = { profile: 1, seeks: 0.5 };
 const priority = ({ cl, v }) => (cl || 2) - core.vigenciaCost(linkOf(v)) - (v && v.profile === 'vieja' ? STALE.profile : 0) - (v && v.seeks === 'vieja' ? STALE.seeks : 0);
-// Orden estable: con la misma prioridad queda el orden de relevancia del pedido (whoDoes)
-const rankCands = (list) => (list || []).map((x, i) => [x, priority(x), i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).map((x) => x[0]);
+// Orden estable: primero con quienes hay historia (u: sin confirmar va después), y con la misma prioridad queda el orden
+// de relevancia del pedido (whoDoes)
+const rankCands = (list) => (list || []).map((x, i) => [x, priority(x), i]).sort((a, b) => (!!a[0].u - !!b[0].u) || b[1] - a[1] || a[2] - b[2]).map((x) => x[0]);
 // 'cercano' si alguien que encaja es cercano (4+) y no pasó más de un año sin que el dueño hable con esa persona.
 // Sin encuentros anotados ('sin_registro') cuenta la cercanía: mucha gente no los anota, y castigarlo haría que
 // compartir la vigencia deje peor parado que no compartirla.
@@ -178,18 +184,22 @@ module.exports = function makeAgents(d) {
   const priorOf = async (aNode, bNode, P) => (isRemote(aNode) ? 0.6 : 0.6 + Math.min(0.2, 0.05 * (await historyWith(uidOf(aNode), bNode, P))));
   // Dentro de runAs(uid): los encuentros de esa red y, con ellos, la vigencia de cada contacto
   const metIn = async () => meetings((await pool.query(`SELECT data->>'date' AS date, data->'contactIds' AS "contactIds" FROM items WHERE kind='interaction'`)).rows);
+  // Dentro de runAs(uid): a cuántas personas les hizo una presentación que se concretó, por contacto
+  const introsIn = async () => { const n = new Map(); (await pool.query(`SELECT data->>'a' AS a, data->>'b' AS b FROM items WHERE kind='intro' AND data->>'status' IN ('hecha','dio_fruto')`)).rows.forEach((r) => [r.a, r.b].forEach((x) => x && n.set(+x, (n.get(+x) || 0) + 1))); return n; };
   const vigIn = async (m) => { const today = localDate(); const cads = await getSetting('cadences'); return (c) => core.vigencia(c, { today, last: m.last.get(c.id), cadence: core.cadenceOf(c, cads) }); };
   // Quiénes de la red de `uid` encajan con el pedido. probe: el pedido nombra a alguien (no se contesta).
+  // Con quien el dueño no tiene historia registrada (u: true) también entra, después de los demás: el agente no lo ofrece
+  // solo, se lo pregunta. Así una red recién importada ya puede ayudar, y nadie sale sin que su dueño diga que lo conoce.
   async function candidates(uid, need, skip = []) {
     return runAs(uid, async () => {
       const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
       if (namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [] };
-      const m = await metIn(); const vig = await vigIn(m);
-      const ok = cs.filter((c) => eligible(c, m.n.get(c.id) || 0) && !skip.includes(c.id));
+      const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn();
+      const ok = cs.filter((c) => offerable(c) && !skip.includes(c.id));
       let hace = []; try { hace = core.whoDoes(need, ok, { places: [...new Set(ok.flatMap((c) => [c.city, c.country]).filter(Boolean))] }).hace; } catch (_) { /* pedido raro: no hay nadie */ }
       const by = new Map(ok.map((c) => [c.id, c]));
       // primero a quien el dueño tiene más cerca y con el vínculo más al día
-      const list = hace.map((x) => by.get(+x.id)).filter(Boolean).map((c) => ({ id: c.id, cl: c.closeness || 2, topic: topicOf(c), v: vig(c) }));
+      const list = hace.map((x) => by.get(+x.id)).filter(Boolean).map((c) => ({ id: c.id, cl: c.closeness || 2, topic: topicOf(c), v: vig(c), ...(known(c, m.n.get(c.id) || 0, intros.get(c.id) || 0) ? {} : { u: true }) }));
       return { probe: false, list: rankCands(list).slice(0, 6) };
     });
   }
@@ -197,8 +207,9 @@ module.exports = function makeAgents(d) {
   // vínculo se enfrió o sus datos pueden estar viejos (para que no presente a alguien sin saberlo).
   const candidateCards = (uid, ids) => runAs(uid, async () => {
     const rows = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt')`, [ids.map(Number)])).rows.filter((r) => !r.data.private && !r.data.noOffer);
-    const vig = await vigIn(await metIn()); const at = (id) => ids.map(Number).indexOf(id);
-    return rows.sort((a, b) => at(a.id) - at(b.id)).map((r) => ({ id: r.id, name: r.data.name, what: [(r.data.rubros || []).filter((x) => x && x.name).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: staleNote(vig({ id: r.id, ...r.data })) }));
+    const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn(); const at = (id) => ids.map(Number).indexOf(id);
+    return rows.sort((a, b) => at(a.id) - at(b.id)).map((r) => { const c = { id: r.id, ...r.data }; const unknown = !known(c, m.n.get(r.id) || 0, intros.get(r.id) || 0);
+      return { id: r.id, name: r.data.name, what: [(r.data.rubros || []).filter((x) => x && x.name).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: unknown ? '' : staleNote(vig(c)), ...(unknown ? { unknown: true } : {}) }; });
   });
 
   // --- preguntarle al agente de alguien de esta instalación ---
@@ -219,7 +230,9 @@ module.exports = function makeAgents(d) {
     const near = via.length ? via[via.length - 1] : asker;
     let t = trustOf(ctx.L.get(holder + '>' + near), { prior: await priorOf(holder, near, ctx.P), topic: net.list[0].topic });
     if (via.length) t *= 0.8 * trustOf(ctx.L.get(near + '>' + asker), { prior: await priorOf(near, asker, ctx.P) });
-    return { holder, via, strength: strengthOf(net.list, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: pf.mode === 'auto' && t >= AUTO_MIN && autoOk(net.list) ? 'disponible' : 'preguntando' };
+    // la fuerza y el "responde solo" salen solo de gente con historia: si son todos sin confirmar, pregunta y es "conocido"
+    const sure = net.list.filter((x) => !x.u);
+    return { holder, via, strength: strengthOf(sure, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: pf.mode === 'auto' && t >= AUTO_MIN && autoOk(sure) ? 'disponible' : 'preguntando' };
   }
   // ¿Todavía no hizo nada con nadie? Arranca a un solo salto.
   async function newcomer(node, ctx) {
@@ -503,4 +516,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

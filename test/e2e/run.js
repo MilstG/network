@@ -711,6 +711,17 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
         // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
+      // red recién importada (empresa y cargo, como llegan de la agenda): quien encaja pero no tiene nada anotado no se descarta:
+      // aunque esté en "responde solo", el agente le pregunta a la dueña, que ve el aviso; con su OK hay camino "conocido"
+      { await msend('POST', '/api/contacts/bulk', { contacts: [{ name: 'Iris Importada', company: 'Taller de Encuadernación', rubros: [{ name: 'Encuadernación artesanal', role: 'Encuadernadora' }] }] });
+        await post('/api/pro/quest', { need: 'alguien que haga encuadernación artesanal de libros' }); mine = await proOf();
+        const qi = mine.quests.find((q) => /encuadernación/.test(q.need));
+        const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /encuadernación/.test(x.need)); const ic = pre && pre.candidates.find((c) => c.name === 'Iris Importada');
+        ok(qi && qi.offers.length === 0 && qi.waiting === true && !!ic && ic.unknown === true && !JSON.stringify(mine.quests).includes('Iris'), 'un contacto importado sin historia que encaja no se descarta: el agente le pregunta a la dueña aunque responda sola');
+        await msend('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); mine = await proOf();
+        const oi = mine.quests.find((q) => /encuadernación/.test(q.need)).offers[0];
+        ok(oi && oi.state === 'disponible' && oi.strength === 'conocido', 'con su OK hay camino, como "conocido"');
+        { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qi.id]); await c.end(); } }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);

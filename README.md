@@ -185,7 +185,8 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Tu agente, tus reglas**
 - Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
-- A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
+- A quién nunca ofrece: los privados y los marcados "no ofrecer" en su ficha.
+- A quién no ofrece solo: a quien no tenés nada anotado (ni un encuentro, ni mails si conectaste el correo, ni una presentación que le hayas hecho, y figura como conocido o menos), como pasa con casi toda la agenda recién importada. Si encaja con un pedido, tu agente no lo descarta: te pregunta, aunque esté en *Responde solo*, y al lado del nombre te avisa "No tenés nada anotado con…: presentalo solo si lo conocés". Con tu OK hay camino, como "conocido". Así tu agente sirve desde el primer día sin que nadie salga sin que digas que lo conocés. Cuando la presentación se concreta, esa persona ya cuenta como alguien con historia.
 - A quién ofrece primero: a quien tenés más cerca y con quien hablaste hace poco (la vigencia del vínculo, de tus encuentros); quien tiene el perfil o lo que busca desactualizado baja. Al elegir a quién presentar, te avisa si hace mucho que no hablan o si sus datos pueden estar viejos. En *Responde solo*, si con todos los que encajan hace más de un año que no hablás, te pregunta antes. Todo eso queda en tu red: no cambia lo que se contesta más que el orden y si es cercano. Para un invitado, la vigencia cambia si es cercano solo si eligió mostrar si está en contacto con su gente (Ajustes → Tu cuenta); si no, se usa solo la cercanía.
 
 **Confianza**

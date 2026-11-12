@@ -1678,6 +1678,7 @@
   "ofrece: {0}": "offers: {0}",
   "Ofrece: {0}": "Offers: {0}",
   "Ojo: {0}": "Heads up: {0}",
+  "No tenés nada anotado con {0}: presentalo solo si lo conocés.": "You have nothing logged with {0}: only introduce them if you actually know them.",
   "Olvidado": "Forgotten",
   "Olvidar": "Forget",
   "Olvidar todo lo aprendido": "Forget everything learned",

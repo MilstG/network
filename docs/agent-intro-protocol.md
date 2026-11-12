@@ -232,10 +232,23 @@ Every ask, answered or not, is logged (asker, holder, canonical tokens, answer) 
 
 ### 6.2 Eligible candidates
 
-A contact MAY be offered only if it has a name, is not deleted, not private, not marked "do not offer", is not
-sample data, is not itself another node (a member, the admin or a linked peer), and the owner has real history
-with them: at least one recorded meeting, or closeness ≥ 3 (colleague or closer). The asker, and the voucher at two
-hops, are excluded from their own results.
+A contact is **offerable** if it has a name, is not deleted, not private, not marked "do not offer", is not
+sample data, and is not itself another node (a member, the admin or a linked peer). The asker, and the voucher at
+two hops, are excluded from their own results.
+
+An offerable contact is **known** when the owner has real history with them: at least one recorded meeting (email
+exchanges count when mail is connected), an introduction the owner made with them that was completed, or
+closeness ≥ 3 (colleague or closer).
+
+Offerable contacts who are not known (most of a freshly imported address book) still count as candidates, ranked
+after known ones, but the agent MUST NOT vouch for them on its own:
+
+- the offer always starts `asking`, even in auto mode, unless a known candidate also matches;
+- the owner sees them flagged ("you have nothing logged with them: only introduce them if you know them");
+- strength is computed from known candidates only, so an offer backed only by unconfirmed contacts is `acquaintance`.
+
+This keeps the protection (nobody is offered without the owner saying they know them) while making a new node
+useful from its first day.
 
 Candidates are matched to the need locally (in v0, `core.whoDoes`: synonyms, negation, stemming) and ranked by
 closeness minus a penalty for a cold relationship and for stale profile or stale "looking for". At most six are kept.
@@ -249,7 +262,7 @@ Each owner picks one:
 |---|---|
 | **off** | Never answers. |
 | **ask first** (default) | The offer starts `asking`. The owner sees the need, who asks, why to trust them, and their own candidates, and decides whether to say there is a path. Until then the seeker sees nothing. |
-| **auto** | The offer starts `available` if the holder's trust in the asker (or voucher) is ≥ 0.35 **and** at least one candidate is not a relationship colder than a year. Otherwise it falls back to `asking`. |
+| **auto** | The offer starts `available` if the holder's trust in the asker (or voucher) is ≥ 0.35 **and** at least one *known* candidate is not a relationship colder than a year. Otherwise it falls back to `asking`. |
 
 Two further owner settings: whether to forward asks one hop further, and whether to accept sales asks.
 
@@ -463,7 +476,7 @@ them.
 | Pairing (§5.1) | `newLink`, `joinLink`, `fedJoin`, `linkByBearer` in `agents.js`; `POST /api/fed/join` in `server.js` |
 | Endpoints (§5.2) | `fedAsk`, `fedQuest`, `fedPick`, `fedOutcome`; routes `/api/fed/*` |
 | Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `sameAsk`, `noisy`, `SALES` |
-| Candidates (§6.2) | `eligible`, `candidates`, `rankCands`, `priority` |
+| Candidates (§6.2) | `offerable`, `known`, `eligible`, `candidates`, `rankCands`, `priority` |
 | Modes, strength (§6.3–6.4) | `prefs`, `autoOk`, `strengthOf` |
 | Forwarding (§6.5) | `createQuest` |
 | Consent (§7) | `answer`, `makeIntro`; `/si/:token` and `/api/public/optin/:token` |
