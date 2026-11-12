@@ -25,7 +25,8 @@ function reply(j) {
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
-    else if (/mejor conector/.test(msg)) text = JSON.stringify({ intros: [], ideas: [], gaps: [] });
+    else if (/mejor conector/.test(msg)) { const zo = +(msg.match(/#(\d+) Zoe Sommelier/) || [])[1], iv = +(msg.match(/#(\d+) Iván Bodega/) || [])[1];
+      text = JSON.stringify({ intros: zo && iv ? [{ a: zo, b: iv, type: 'negocio', reason: 'Zoe trae vinos naturales que la bodega de Iván necesita.', score: 9 }] : [], ideas: [], gaps: [] }); }
     else if (/Armá su ficha de contacto/.test(sys)) { const ana = +(msg.match(/(\d+): Ana Abre/) || [])[1]; text = JSON.stringify(/crucé a Beto/.test(msg) ? { name: 'Beto Local', methods: [{ type: 'email', value: 'beto@local.com' }], canHelp: 'alquileres', closeness: 2 } : { name: 'Juan Pérez', rubros: [{ name: 'Legal', role: 'abogado societario' }], canHelp: 'armar sociedades para startups', city: 'Buenos Aires', country: 'Argentina', methods: [{ type: 'whatsapp', value: '+5491155551234' }, { type: 'email', value: 'juan@estudio.com' }, { type: 'fax', value: '123' }], birthday: '3/4', closeness: 2, introducedById: ana, notes: 'Lo conocí en el cumple de Ana' }); }
     else if (/qué contactos de su red hacen algo/.test(msg)) { const id = +(msg.match(/#(\d+) Caro/) || [])[1]; text = JSON.stringify({ understood: 'gente de cocina', related: ['gastronomía'], matches: [{ id, fit: 'hace', why: 'Es chef y busca socio gastronómico', via: null }, { id: 99999, fit: 'hace', why: 'no existe' }], seekers: [], missing: '' }); }
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
@@ -296,6 +297,23 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       if (tk) await api('DELETE', '/api/task/' + tk.id); if (nico) await api('DELETE', `/api/contact/${nico.id}?hard=1`); }
     await p.click('[data-act=chatnew]'); await wait(300);
     ok(await p.locator('.msg').count() === 0 && await p.locator('[data-act=chatq]').count() >= 3, '"Nueva" empieza otra conversación');
+
+    console.log('Sugerencias: lo de Claude que quedó viejo y las intros que llegan sin señales');
+    { const zoe = await api('POST', '/api/contact', { name: 'Zoe Sommelier', closeness: 3, canHelp: 'vinos naturales' });
+      const ivan = await api('POST', '/api/contact', { name: 'Iván Bodega', closeness: 3, seeks: 'proveedor de vinos', seeksAt: days(0) });
+      await api('POST', '/api/ai/match');
+      const card = () => p.locator('.card:has-text("Zoe Sommelier × Iván Bodega")');
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      ok(await card().count() === 1 && /bodega de Iván necesita/.test(await card().innerText()), 'la intro que propuso Claude aparece con su razón');
+      await api('PUT', '/api/contact/' + ivan.id, { ...ivan, seeks: '', seeksAt: days(0) });
+      await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      ok(await card().count() === 0, 'si lo que busca cambió desde que Claude lo leyó, su razón deja de mostrarse (y las reglas ya no la sugieren)');
+      const it = await api('POST', '/api/intro', { a: zoe.id, b: ivan.id, type: 'negocio', reason: 'Desde el copiloto', date: days(0), status: 'propuesta', source: 'copiloto' });
+      ok(!it.sig, 'la intro del copiloto llega sin señales');
+      await p.reload(); await wait(1500);
+      { const got = (await data()).intros.find((i) => i.id === it.id);
+        ok(!!got && got.sig && got.sig.bf === 1 && typeof got.sig.pf === 'number' && Array.isArray(got.tokens), 'la app le completa las señales y las palabras la primera vez que la ve'); }
+      await api('DELETE', `/api/contact/${zoe.id}?hard=1`); await api('DELETE', `/api/contact/${ivan.id}?hard=1`); await api('POST', '/api/ai/match'); }
 
     console.log('Ritmo por persona');
     await p.goto(U + '#/contacto/' + ana.id); await wait(500);

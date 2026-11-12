@@ -804,17 +804,24 @@
   // Coincidencias entre dos personas (ta, tb: {o, s, i} = ofrece, busca, le interesa) y si alcanzan para sugerir la intro.
   // Lo que uno ofrece y el otro busca es lo que más pesa; "le interesa" o intereses en común piden al menos 2 coincidencias.
   // ta.sf / tb.sf (opcional): cuánto vale lo que busca cada uno según qué tan al día está (seeksFactor).
+  // ¿Alcanza para sugerir la intro en ese nivel? (lo mismo que matchPair(...).ok, sin volver a calcular las coincidencias)
+  const matchOk = (m, level = 'normal') => { const L = SUG_LEVELS[level] || SUG_LEVELS.normal; return !!m && (m.biz >= L.biz || (m.soft >= L.soft && m.distinct >= L.minSoft)); };
   function matchPair(ta, tb, w, level = 'normal') {
-    const L = SUG_LEVELS[level] || SUG_LEVELS.normal;
     // palabra principal en las dos frases: vale entero; en una sola: 0,6; solo como acompañante en ambas: 0,35
     const isHead = (H, t) => (H ? H.has(t) : true);
     const sum = (arr, H1, H2) => arr.reduce((acc, h) => acc + h.k * ((w(h.a) + w(h.b)) / 2) * (isHead(H1, h.a) && isHead(H2, h.b) ? 1 : isHead(H1, h.a) || isHead(H2, h.b) ? 0.6 : 0.35), 0);
-    const hab = hits(ta.o, tb.s), hba = hits(tb.o, ta.s), hai = hits(ta.o, tb.i), hbi = hits(tb.o, ta.i), hsh = hits(ta.i, tb.i);
+    // cada palabra cuenta una vez por par: si B busca "contador" y además le interesa, lo que ofrece A no suma dos veces;
+    // y un interés de B que ya cruzó con lo que ofrece A no vuelve a contar como interés en común
+    const hab = hits(ta.o, tb.s), hba = hits(tb.o, ta.s);
+    const oA = new Set(hab.map((h) => h.a)), oB = new Set(hba.map((h) => h.a));
+    const hai = hits(ta.o, tb.i).filter((h) => !oA.has(h.a)), hbi = hits(tb.o, ta.i).filter((h) => !oB.has(h.a));
+    const iB = new Set(hai.map((h) => h.b)), iA = new Set(hbi.map((h) => h.b));
+    const hsh = hits(ta.i, tb.i).filter((h) => !iA.has(h.a) && !iB.has(h.b));
     const side = (hs) => hs.map((h) => h.a);
     const ab = side(hab), ba = side(hba), ai = side(hai), bi = side(hbi), shared = side(hsh);
     const biz = 3 * (sum(hab, ta.oh, tb.sh) * (tb.sf ?? 1) + sum(hba, tb.oh, ta.sh) * (ta.sf ?? 1)), help = sum(hai, ta.oh, tb.ih) + sum(hbi, tb.oh, ta.ih), aff = 0.8 * sum(hsh, ta.ih, tb.ih);
     const distinct = new Set([...ab, ...ba, ...ai, ...bi, ...shared]).size;
-    const ok = biz >= L.biz || (help + aff >= L.soft && distinct >= L.minSoft);
+    const ok = matchOk({ biz, soft: help + aff, distinct }, level);
     // lo que se guarda para aprender: las palabras de los dos lados
     const both = [...new Set([hab, hba, hai, hbi, hsh].flat().flatMap((h) => [h.a, h.b]))];
     return { ab, ba, ai, bi, shared, score: biz + help + aff, ok, biz, soft: help + aff, distinct, both, stale: !!((hab.length && (tb.sf ?? 1) < 1) || (hba.length && (ta.sf ?? 1) < 1)) };
@@ -829,12 +836,14 @@
   // que dio fruto. Antes cada descarte multiplicaba ×0,6 todas las palabras del par, para siempre y según el orden.
   // Ahora es una cuenta con suavizado: la culpa de un descarte se reparte entre las palabras del par (1/√n), lo viejo
   // pesa menos (mitad por año) y no depende del orden. Devuelve un factor entre 0,2 y 1,5 (1 = no aprendió nada).
+  // Una intro que se hizo y "no funcionó" también baja esas palabras, a la mitad: puede haber sido por las personas y
+  // no por el cruce (lo mismo que ya cuentan el cruce de rubros y el predictor).
   function learnedWeights(intros, today) {
     const st = new Map();
     (intros || []).forEach((i) => {
-      const good = i.status === 'dio_fruto', bad = i.status === 'descartada' && i.why === 'sin-sentido';
+      const good = i.status === 'dio_fruto', nope = i.status === 'no_funciono', bad = nope || (i.status === 'descartada' && i.why === 'sin-sentido');
       if ((!good && !bad) || !Array.isArray(i.tokens) || !i.tokens.length) return;
-      const k = (good ? valueWeight(i) : 1) * decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
+      const k = (good ? valueWeight(i) : nope ? 0.5 : 1) * decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
       i.tokens.forEach((t) => { const x = st.get(t) || { g: 0, b: 0 }; if (good) x.g += k; else x.b += k; st.set(t, x); });
     });
     const f = new Map();
@@ -842,6 +851,14 @@
     const fn = (t) => f.get(t) || 1;
     fn.entries = [...f.entries()]; // para mostrar qué aprendió
     return fn;
+  }
+
+  // Huella corta de lo que alguien ofrece y busca (lo que escribió quien lo cargó o la persona misma): para saber si
+  // cambió desde que Claude analizó la red. Igual con mayúsculas, tildes o espacios de más.
+  function profileKey(c) {
+    const t = [c && c.seeks, c && c.canHelp].map((x) => norm(x).replace(/\s+/g, ' ').trim()).join('|');
+    let h = 2166136261; for (let k = 0; k < t.length; k++) { h ^= t.charCodeAt(k); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
   }
 
   // ---------- variedad: que una sola persona no ocupe media lista ----------
@@ -963,8 +980,11 @@
   // Para aprender de lo que hoy no se sugeriría: de los cruces que no llegan al nivel elegido, elige hasta n para mostrar
   // marcados como "para probar". Los mejores de esos, rotando con la fecha (seed), así no son siempre los mismos ni
   // cambian cada vez que abrís la pantalla. items: [{a, b, p}]
-  function pickExplore(items, n = 2, seed = '') {
-    const pool = (items || []).slice().sort((x, y) => y.p - x.p || x.a - y.a || x.b - y.b).slice(0, 8); if (!pool.length) return [];
+  // boost(x) (opcional): cuánto más vale probar ese cruce (por ejemplo, gente con la que todavía no hay intros: es de
+  // lo que menos se sabe).
+  function pickExplore(items, n = 2, seed = '', boost = null) {
+    const v = (x) => x.p * (boost ? boost(x) : 1);
+    const pool = (items || []).slice().sort((x, y) => v(y) - v(x) || x.a - y.a || x.b - y.b).slice(0, 8); if (!pool.length) return [];
     let h = 2166136261; for (const ch of String(seed)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } h >>>= 0;
     const out = []; const used = new Set();
     for (let k = 0; k < pool.length && out.length < n; k++) { const x = pool[(h + k * 3) % pool.length]; if (used.has(x)) continue; if (out.some((y) => y.a === x.a || y.b === x.b || y.a === x.b || y.b === x.a)) continue; used.add(x); out.push(x); }
@@ -1207,5 +1227,5 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
