@@ -107,3 +107,11 @@ test('los contactos de ejemplo nunca se ofrecen en la red de agentes', () => {
   assert.equal(A.eligible({ ...real, tags: ['ejemplo'] }, 3), false);
   assert.equal(A.eligible({ ...real, tags: ['cena'] }, 0), true, 'otras listas no cambian nada');
 });
+
+test('caminos: cada salto de más descuenta, así uno directo le gana a uno de dos saltos parecido', () => {
+  assert.equal(A.offerScore(0.6), 0.6);
+  assert.ok(A.offerScore(0.6) > A.offerScore(0.61, [0.9]), 'directo a 60 le gana a dos saltos a 61');
+  assert.ok(A.offerScore(0.9, [0.9]) > A.offerScore(0.4), 'pero un camino largo muy confiable le gana a uno corto flojo');
+  assert.ok(A.offerScore(0.7, [0.9]) > A.offerScore(0.7, [0.3]), 'cuenta cuánto confía el del medio en quien presenta');
+  assert.equal(A.offerScore(0.5, [null]), 0.5 * A.HOP * 0.6, 'si no se sabe (otra red), cuenta el punto de partida');
+});

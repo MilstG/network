@@ -1,5 +1,5 @@
 /* Red — invitados, red extendida y administración. Usa lo que define app.js (S, K, api, esc, openSheet…). */
-const { S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc } = window.RedApp;
+const { S, K, C, cname, vig, startCostOf, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc } = window.RedApp;
 const MEMBER_COLORS = ['var(--amber)', 'var(--teal)', 'var(--violet)', 'var(--pink)', 'var(--green)', 'var(--frost)', 'var(--red)', 'var(--t-ok)'];
 const members = () => S.data.members || [];
 const isOwner = () => !S.me || S.me.admin !== false; // quien administra esta Red (el resto son invitados)
@@ -9,11 +9,14 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // Qué tan vigente está tu vínculo con el invitado (solo lo sabe quien administra, que lo tiene como contacto).
 // Es un dato tuyo: no viaja a nadie ni dice nada del vínculo del invitado con su gente.
 const memberLink = (m) => (m && m.contactId && C(m.contactId) ? vig(C(m.contactId)).link : null);
-const LINK_BONUS = { vigente: 0.5, tibia: 0, vieja: -0.5, sin_registro: 0 };
-// Cuánto vale llegar por un invitado: cuán bien conoce a la persona, si están en contacto (vg; sin dato cuenta como
-// "sin registro") y cómo está tu vínculo con el invitado. Las mismas unidades que el camino más cálido de tu red.
-const viaScore = (v) => (v.cl || 2) - K.vigenciaCost(v.vg) + (LINK_BONUS[memberLink(v.m)] || 0);
-const bestVia = (e) => e.via.slice().sort((a, b) => viaScore(b) - viaScore(a))[0];
+// Cuánto cuesta llegar a alguien por un invitado, en las mismas unidades que el camino más cálido de tu red
+// (K.warmPath): vos → invitado como cualquier primer paso (6 - cercanía, más la vigencia y lo que cuesta pedirle:
+// favores que le debés, intros recientes) e invitado → persona (6 - cuán bien la conoce, más si están en contacto: vg;
+// sin dato cuenta como "sin registro"). Si el invitado no tiene ficha en tu red, el primer paso vale como un conocido.
+const NO_CARD = 3;
+const memberCost = (m) => { const c = m && m.contactId && C(m.contactId); return c ? 6 - (c.closeness || 2) + startCostOf(c) : NO_CARD; };
+const viaCost = (v) => memberCost(v.m) + 6 - (v.cl || 2) + K.vigenciaCost(v.vg);
+const bestVia = (e) => e.via.map((v, i) => [v, viaCost(v), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2])[0][0];
 const VG_SHOWN = new Set(['vigente', 'tibia', 'vieja']);
 const SHARED_FIELDS = __('empresa, rubro, qué ofrece, ciudad y cuán bien la conoce'); // el nombre no: solo si el invitado lo prende
 
@@ -51,7 +54,7 @@ function extIndex() {
     const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.has(norm(x)));
     if (gap) { e.why.push({ kind: 'hueco', text: __('{0}: no tenés a nadie de ese rubro', gap) }); e.score += 2; }
     if (e.via.length > 1) { e.why.push({ kind: 'varios', text: __('La conocen {0}', e.via.map((v) => firstName(v.m.from)).join(' y ')) }); e.score += 3; }
-    e.score += Math.max(...e.via.map(viaScore)) / 3;
+    e.score += Math.max(0, 12 - Math.min(...e.via.map(viaCost))) / 6; // cuanto más barato llegar, más interesa
   });
   list.forEach((e) => e.why.sort((a, b) => (a.kind === 'pedido' ? 0 : 1) - (b.kind === 'pedido' ? 0 : 1)));
   S.extIdx = { key, list, fresh, src: S.data.members };
