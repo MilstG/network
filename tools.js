@@ -166,11 +166,15 @@ const TOOLS = [
       const v = view(d, env); const c = person(a.id, d, env); if (c.stub) throw fail('Ese contacto todavía no existe.');
       const adj = new Map(); const rel = new Map();
       d.relation.forEach((r) => { if (!v.byId.has(+r.a) || !v.byId.has(+r.b)) return; [[+r.a, +r.b], [+r.b, +r.a]].forEach(([x, y]) => { if (!adj.has(x)) adj.set(x, new Set()); adj.get(x).add(y); }); rel.set(pairKey(r.a, r.b), r); });
-      const paths = core.warmPaths(d.contact, adj, c.id, (x, y) => core.linkCost(rel.get(pairKey(x, y)), env.today), (x) => core.vigenciaCost(v.vig(x)), 3); const p = paths[0];
+      // los mismos costos que la app (public/app.js pathCosts): vigencia del vínculo y lo que cuesta pedirle a cada uno
+      const ask = core.askCosts(d.favor, d.intro, env.today);
+      const paths = core.warmPaths(d.contact, adj, c.id, (x, y) => core.linkCost(rel.get(pairKey(x, y)), env.today), (x) => core.startCost(v.vig(x), ask.get(x.id)), 3); const p = paths[0];
       const link = (x) => core.VIG_LINK_LABEL[v.vig(v.byId.get(+x)).link];
       const notes = core.vigenciaNotes(v.vig(c)); const warn = notes.length ? ` Ojo: ${notes.join(' y ')}; conviene confirmarlo antes.` : '';
-      if (!p || p.path.length <= 2) return { text: `A ${c.name} llegás directo: es ${CLOSE[(c.closeness || 2) - 1]} tuyo (${link(c.id)}).${warn}` };
-      return { text: `Camino más cálido hasta ${c.name}: vos → ${p.path.slice(1).map((x) => `${v.name(x)} (#${x}, ${CLOSE[(v.byId.get(x).closeness || 2) - 1]})`).join(' → ')}. Conviene pedirle la intro a ${v.name(p.path[1])} (${link(p.path[1])}).${paths.slice(1).filter((q) => q.path.length > 2).map((q) => ` Si no puede, otro camino: vos → ${q.path.slice(1).map((x) => `${v.name(x)} (#${x})`).join(' → ')} (${link(q.path[1])}).`).join('')}${warn}` };
+      const chain = (q, full) => `vos → ${q.path.slice(1).map((x) => (full ? `${v.name(x)} (#${x}, ${CLOSE[(v.byId.get(x).closeness || 2) - 1]})` : `${v.name(x)} (#${x})`)).join(' → ')}`;
+      const others = paths.filter((q) => q !== p && q.path.length > 2);
+      if (!p || p.path.length <= 2) return { text: `A ${c.name} llegás directo: es ${CLOSE[(c.closeness || 2) - 1]} tuyo (${link(c.id)}).${others.length ? ` Si preferís que te lo presenten: ${chain(others[0], true)}; la intro se le pide a ${v.name(others[0].path[1])} (${link(others[0].path[1])}).` : ''}${warn}` };
+      return { text: `Camino más cálido hasta ${c.name}: ${chain(p, true)}. Conviene pedirle la intro a ${v.name(p.path[1])} (${link(p.path[1])}).${others.map((q) => ` Si no puede, otro camino: ${chain(q)} (${link(q.path[1])}).`).join('')}${warn}` };
     },
   },
 

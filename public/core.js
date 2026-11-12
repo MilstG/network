@@ -341,35 +341,80 @@
   // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
   // meCost(c): costo extra de arrancar por c (por ejemplo, si hace mucho que no hablan: ver vigencia).
   // skip: personas por las que no se puede pasar (para buscar otro camino).
-  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null, skip = null) {
-    const dist = new Map([[0, 0]]), prev = new Map(), done = new Set(); const no = (v) => skip && v !== +targetId && skip.has(v);
-    const neighbors = (v) => (v === 0 ? contacts.filter((c) => !no(c.id)).map((c) => [c.id, 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0)]) : [...(adj.get(v) || [])].filter((w) => !no(w)).map((w) => [w, linkCost ? linkCost(v, w) : 2]));
-    for (;;) {
-      let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
-      if (u === null || u === +targetId) break; done.add(u);
-      neighbors(u).forEach(([w, cost]) => { const nd = best + cost; if (nd < (dist.get(w) ?? Infinity)) { dist.set(w, nd); prev.set(w, u); } });
+  // opt.direct = false: no vale escribirle directo a quien buscás (para encontrar quién te lo presenta aunque escribirle
+  // directo salga más barato).
+  // Dijkstra con un montículo; con costos iguales gana a quien se llegó primero, así el resultado no depende del orden
+  // en que salen del montículo.
+  const firstCost = (c, meCost) => 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0);
+  function dijkstra(contacts, adj, linkCost, meCost, skip, targetId = null, opt = {}) {
+    const t = targetId == null ? null : +targetId; const no = (v) => skip && v !== t && skip.has(v);
+    const dist = new Map([[0, 0]]), prev = new Map(), seq = new Map([[0, 0]]), done = new Set(); let n = 1;
+    const H = [];
+    const less = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+    const push = (x) => { H.push(x); let i = H.length - 1; while (i) { const j = (i - 1) >> 1; if (!less(H[i], H[j])) break; [H[i], H[j]] = [H[j], H[i]]; i = j; } };
+    const pop = () => { const top = H[0]; const last = H.pop(); if (H.length) { H[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < H.length && less(H[l], H[m])) m = l; if (r < H.length && less(H[r], H[m])) m = r; if (m === i) break; [H[i], H[m]] = [H[m], H[i]]; i = m; } } return top; };
+    const relax = (u, w, nd) => { if (nd < (dist.get(w) ?? Infinity)) { dist.set(w, nd); prev.set(w, u); if (!seq.has(w)) seq.set(w, n++); push([nd, seq.get(w), w]); } };
+    push([0, 0, 0]);
+    while (H.length) {
+      const [d, , u] = pop(); if (done.has(u) || d > dist.get(u)) continue; done.add(u);
+      if (u === t) break;
+      if (u === 0) contacts.forEach((c) => { if (!no(c.id) && !(opt.direct === false && c.id === t)) relax(0, c.id, d + firstCost(c, meCost)); });
+      else (adj.get(u) || []).forEach((w) => { if (!no(w)) relax(u, w, d + (linkCost ? linkCost(u, w) : 2)); });
     }
-    if (!dist.has(+targetId)) return null;
-    const path = [+targetId]; while (path[0] !== 0) path.unshift(prev.get(path[0]));
-    return { path, cost: dist.get(+targetId) };
+    return { dist, prev };
   }
-  // Hasta k caminos por gente distinta, del más cálido al menos: por si el primero no puede o no contesta.
-  // Cada camino nuevo evita a quienes ya hicieron de puente en los anteriores. El último recurso (escribirle directo,
-  // sin nadie en el medio) aparece una sola vez.
+  // El camino hasta targetId dentro de un árbol ya calculado (ver warmTree), o null.
+  function pathIn(tree, targetId) {
+    const t = +targetId; if (!t || !tree.dist.has(t)) return null;
+    const path = [t]; while (path[0] !== 0) path.unshift(tree.prev.get(path[0]));
+    return { path, cost: tree.dist.get(t) };
+  }
+  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null, skip = null, opt = {}) {
+    return pathIn(dijkstra(contacts, adj, linkCost, meCost, skip, targetId, opt), targetId);
+  }
+  // Todos los caminos más cálidos desde vos de una vez: el origen es siempre el mismo, así que alcanza con calcularlo una
+  // vez por cambio en los datos y después pedirle cada destino con pathIn (o con .path(id)).
+  function warmTree(contacts, adj, linkCost = null, meCost = null) {
+    const tree = dijkstra(contacts, adj, linkCost, meCost, null);
+    return { ...tree, path: (id) => pathIn(tree, id) };
+  }
+  // Hasta k caminos, del más cálido al menos: por si el primero no puede o no contesta. Cada camino que pasa por alguien
+  // arranca por una persona distinta (a quién le pedís la intro) y no vuelve a pasar por quienes ya abrieron un camino
+  // antes; los del medio sí se pueden repetir. Escribirle directo, sin nadie en el medio, aparece una sola vez, y aunque
+  // salga más barato no tapa a quién te lo puede presentar.
   function warmPaths(contacts, adj, targetId, linkCost = null, meCost = null, k = 3) {
-    const out = []; const skip = new Set();
-    while (out.length < k) {
-      const p = warmPath(contacts, adj, targetId, linkCost, meCost, skip); if (!p) break;
-      const mid = p.path.slice(1, -1);
-      if (out.some((q) => q.path.join('-') === p.path.join('-'))) break;
-      out.push(p); if (!mid.length) break; mid.forEach((v) => skip.add(v));
+    const t = +targetId; const c = contacts.find((x) => x.id === t);
+    const out = c ? [{ path: [0, t], cost: firstCost(c, meCost) }] : [];
+    const skip = new Set();
+    for (let i = 0; i < k; i++) {
+      const p = warmPath(contacts, adj, t, linkCost, meCost, skip, { direct: false }); if (!p) break;
+      out.push(p); skip.add(p.path[1]);
     }
-    return out;
+    return out.map((p, i) => [p, i]).sort((a, b) => a[0].cost - b[0].cost || a[1] - b[1]).map((x) => x[0]).slice(0, k);
   }
   // Cuánto cuesta pedirle algo a alguien, además de la cercanía: si ya le debés favores cuesta más; si las intros que
   // pasaron por esa persona dieron fruto, menos. owe: favores que recibiste menos los que diste; fruits/failed: intros.
   // recent: cuántas intros le pediste o le hiciste en los últimos 30 días (la primera no cuesta; después, cada una suma).
   const askCost = ({ owe = 0, fruits = 0, failed = 0, recent = 0 } = {}) => Math.round((Math.min(1, Math.max(0, owe - 1) * 0.35) - Math.min(0.8, fruits * 0.3) + Math.min(0.6, failed * 0.2) + Math.min(0.9, Math.max(0, recent - 1) * 0.3)) * 100) / 100;
+  // askCost de cada persona a partir de los favores y las intros (lo mismo para la app, el copiloto y la red extendida).
+  // today: 'aaaa-mm-dd' para contar las intros de los últimos 30 días. → Map id → costo (solo quien tiene algo)
+  function askCosts(favors, intros, today) {
+    const m = new Map(); const at = (x) => m.get(+x) || m.set(+x, { owe: 0, fruits: 0, failed: 0, recent: 0 }).get(+x);
+    const t = Date.parse(String(today || '').slice(0, 10)) || Date.now();
+    (favors || []).forEach((f) => { if (f && f.contactId != null) at(f.contactId).owe += f.dir === 'recibi' ? 1 : -1; });
+    (intros || []).forEach((i) => {
+      if (!i) return;
+      const k = i.status === 'dio_fruto' ? 'fruits' : i.status === 'no_funciono' || (i.status === 'descartada' && !i.why) ? 'failed' : null;
+      const d = Date.parse(String(i.date || '').slice(0, 10));
+      const recent = !['descartada', 'pospuesta'].includes(i.status) && !isNaN(d) && (t - d) / 864e5 <= 30;
+      [i.a, i.b].forEach((x) => { if (x == null) return; if (k) at(x)[k]++; if (recent) at(x).recent++; });
+    });
+    const out = new Map(); m.forEach((v, id) => { const c = askCost(v); if (c) out.set(id, c); });
+    return out;
+  }
+  // Costo extra de arrancar un camino por alguien: la vigencia del vínculo más lo que cuesta pedirle (askCost).
+  // Nunca baja de -1, así que arrancar por alguien nunca sale gratis.
+  const startCost = (v, ask = 0) => Math.max(-1, vigenciaCost(v) + (+ask || 0));
 
   // ---------- geometría del mapa ----------
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -1162,5 +1207,5 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, askCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { SAMPLE_TAG, isSample, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

@@ -225,7 +225,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -368,21 +368,16 @@ const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
 let _rm = null;
 const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(r.a, r.b), r])));
 // arrancar por alguien con quien hace mucho que no hablás cuesta más (K.vigenciaCost)
-// Pedirle algo a alguien cuesta más si ya le debés favores y menos si las intros con esa persona dieron fruto (K.askCost)
+// Pedirle algo a alguien cuesta más si ya le debés favores y menos si las intros con esa persona dieron fruto (K.askCost).
+// Las mismas cuentas usan el copiloto (tools.js) y la red extendida (ext.js), así todos eligen el mismo camino.
 let _ak = null;
-function askCostOf(id) {
-  if (!_ak) {
-    _ak = new Map(); const at = (x) => _ak.get(+x) || _ak.set(+x, { owe: 0, fruits: 0, failed: 0, recent: 0 }).get(+x);
-    S.data.favors.forEach((f) => { at(f.contactId).owe += f.dir === 'recibi' ? 1 : -1; });
-    S.data.intros.forEach((i) => { const k = i.status === 'dio_fruto' ? 'fruits' : i.status === 'no_funciono' || (i.status === 'descartada' && !i.why) ? 'failed' : null; if (k) [i.a, i.b].forEach((x) => { at(x)[k]++; }); });
-    S.data.contacts.forEach((c) => { const n = recentIntros(c.id); if (n) at(c.id).recent = n; });
-    _ak.forEach((v, k) => _ak.set(k, K.askCost(v)));
-  }
-  return _ak.get(+id) || 0;
-}
-const pathCosts = () => { const d0 = today(); return [(a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0), (c) => Math.max(-1, K.vigenciaCost(vigOf(c)) + askCostOf(c.id))]; };
-const warmPath = (targetId) => K.warmPath(S.data.contacts, adjacency(), targetId, ...pathCosts());
-// hasta 3 caminos por gente distinta, por si el primero no puede
+const askCostOf = (id) => (_ak || (_ak = K.askCosts(S.data.favors, S.data.intros, today()))).get(+id) || 0;
+const startCostOf = (c) => K.startCost(vigOf(c), askCostOf(c.id));
+const pathCosts = () => { const d0 = today(); return [(a, b) => K.linkCost(relMap().get(pairKey(a, b)), d0), startCostOf]; };
+// el origen es siempre "vos": un solo árbol de caminos por cambio en los datos alcanza para todos los destinos
+let _wt = null;
+const warmPath = (targetId) => (_wt || (_wt = K.warmTree(S.data.contacts, adjacency(), ...pathCosts()))).path(targetId);
+// hasta 3 caminos que arrancan por gente distinta, por si el primero no puede
 const warmPaths = (targetId, k = 3) => K.warmPaths(S.data.contacts, adjacency(), targetId, ...pathCosts(), k);
 
 function favorBalance(id) {
@@ -1700,7 +1695,7 @@ function vLlegar() {
       const steps = p.path.length === 2 ? ((c.closeness || 2) >= 3 ? __('Lo tenés cerca: escribile directo.') : __('Lo conocés poco: retomá el contacto con algo concreto.')) : __('Pedile a {0} que te presente a {1}{2}.', esc(cname(p.path[1])), esc(cname(p.path[2])), p.path.length > 3 ? __(', y así sigue la cadena') : '');
       const vl = vigLine(p.path[1], c.id);
       // otros caminos, por gente distinta: por si el primero no puede o no contesta
-      const alts = warmPaths(id).slice(1).filter((q) => q.path.length > 2).map((q) => `<div class="row small" style="gap:6px"><span class="grow" style="color:var(--tx2)">${__('Otro camino: {0}', q.path.slice(1).map((x) => esc(firstName(cname(x)))).join(' → '))}<br><span class="tiny muted">${esc(vigLine(q.path[1]))}</span></span><button class="btn sm" data-act="intro" data-a="${q.path[1]}" data-b="${q.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">${__('Pedir')}</button></div>`).join('');
+      const alts = warmPaths(id).filter((q) => q.path.length > 2 && q.path.join() !== p.path.join()).slice(0, 2).map((q) => `<div class="row small" style="gap:6px"><span class="grow" style="color:var(--tx2)">${__('Otro camino: {0}', q.path.slice(1).map((x) => esc(firstName(cname(x)))).join(' → '))}<br><span class="tiny muted">${esc(vigLine(q.path[1]))}</span></span><button class="btn sm" data-act="intro" data-a="${q.path[1]}" data-b="${q.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">${__('Pedir')}</button></div>`).join('');
       b += `<div class="card col"><div class="b">${esc(c.name)}</div><div class="row" style="flex-wrap:wrap;gap:6px">${chain}</div><div class="small" style="color:var(--tx2)">${steps}</div>${vl ? `<div class="tiny muted">${esc(vl)}</div>` : ''}${p.path.length > 2 ? `<button class="btn sm" data-act="intro" data-a="${p.path[1]}" data-b="${p.path[2]}" data-t="puntual" data-why="${esc('Para llegar a ' + c.name)}">${__('Pedir esta intro')}</button>` : ''}${alts}</div>`;
     });
   }
@@ -3893,6 +3888,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
+window.RedApp = { askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();

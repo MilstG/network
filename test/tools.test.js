@@ -59,6 +59,20 @@ test('camino: por quién llegar', async () => {
   assert.match((await runTool('camino_hasta', { id: 1 }, env)).text, /llegás directo/);
 });
 
+test('camino: el copiloto cuenta lo mismo que la app (favores que debés, intros recientes)', async () => {
+  const env = envOf(); env.d.contact.push({ id: 4, name: 'Dani Lejos', closeness: 1 }); env.d.relation.push({ id: 11, a: 1, b: 4 }, { id: 12, a: 3, b: 4 });
+  assert.match((await runTool('camino_hasta', { id: 4 }, env)).text, /pedirle la intro a Ana Abre/);
+  env.d.favor.push(...[1, 2, 3, 4].map((n) => ({ id: 50 + n, contactId: 1, dir: 'recibi', desc: 'favor ' + n }))); // a Ana le debés 4
+  const t = (await runTool('camino_hasta', { id: 4 }, env)).text;
+  assert.match(t, /pedirle la intro a Caro Chef/); assert.match(t, /otro camino: vos → Ana Abre/);
+});
+
+test('camino: aunque escribirle directo salga mejor, dice quién te lo puede presentar', async () => {
+  const env = envOf(); env.d.contact.push({ id: 4, name: 'Dani Lejos', closeness: 3 }); env.d.relation.push({ id: 11, a: 3, b: 4 });
+  const t = (await runTool('camino_hasta', { id: 4 }, env)).text;
+  assert.match(t, /llegás directo/); assert.match(t, /Si preferís que te lo presenten: vos → Caro Chef/);
+});
+
 test('camino y fichas con vigencia: por quién viste hace poco, y avisa si lo que busca está viejo', async () => {
   const env = envOf(); env.d.contact.push({ id: 4, name: 'Dani Lejos', closeness: 1, seeks: 'inversor', seeksAt: '2026-01-15', createdAt: '2025-01-01' });
   env.d.relation.push({ id: 11, a: 1, b: 4 }, { id: 12, a: 3, b: 4 }); // Ana (cercana) o Caro (colega, vista hace 22 días)

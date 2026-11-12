@@ -49,6 +49,11 @@ function note(st, field, now = Date.now()) {
 function score(st, prior = 0.6, now = Date.now()) { const s = { ...emptyStats(), ...(aged(st, now) || {}) }; const good = s.kept + 2 * s.fruit; const bad = s.broken + 3 * s.spam + 2 * s.vouchBad + 0.5 * s.nofruit; return (prior * 4 + good) / (4 + good + bad); }
 // Con dos o más hechos en ese tema, la confianza es mitad general y mitad del tema
 function trustOf(row, { prior = 0.6, topic = '', now = Date.now() } = {}) { const base = score(row, prior, now); const t = topic && row && row.topics && row.topics[topic]; return t && events(t) >= 2 ? (base + score(t, prior, now)) / 2 : base; }
+// Cuánto vale un camino para quien busca: la confianza en quien lo abre, y por cada salto de más un descuento (HOP, el
+// mismo que usa ask() para pasar un pedido) por la confianza de ese eslabón en el siguiente (links: de 0 a 1; si no se
+// sabe, como en otras redes, cuenta el punto de partida). Así un camino directo le gana a uno de dos saltos parecido.
+const HOP = 0.8, LINK_PRIOR = 0.6;
+const offerScore = (trust, links = []) => links.reduce((t, l) => t * HOP * (l == null ? LINK_PRIOR : l), trust);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 // Por qué confiar (o no), con hechos
 function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
@@ -238,23 +243,30 @@ module.exports = function makeAgents(d) {
     const ctx = { P: await people(), L: await ledger(), logs: await rowsOf('questlog') }; const Q = await quests();
     if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
     const maxHop = Math.min(2, opts.maxHop || 2); const fresh = await newcomer(asker, ctx);
-    const offers = []; const remotes = []; const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
+    const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
+    // Las otras redes se consultan todas a la vez (cada una puede tardar hasta 8 s): mientras, se sigue con las de acá.
+    // slots guarda el orden de las respuestas, así los caminos quedan en el mismo orden que si se preguntara de a una.
+    const slots = [];
     const remoteAsk = async (node, via, hop) => {
       const l = ctx.P.get(node).link;
-      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '' }); if (r && r.qid) { remotes.push({ node, via, qid: r.qid }); (r.offers || []).forEach((ro) => offers.push(fromRemote(node, via, r.qid, ro))); } }
+      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '' }); if (r && r.qid) return { remote: { node, via, qid: r.qid }, offers: (r.offers || []).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
       catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
+      return null;
     };
+    const local = (o) => { if (o) slots.push({ offers: [o] }); };
     for (const p of opts.peers || peersOf(asker, ctx.P)) {
-      if (isRemote(p)) { await remoteAsk(p, [], 1); continue; }
-      const o = await ask(p, asker, need, tks, [], ctx); if (o) offers.push(o);
+      if (isRemote(p)) { slots.push(remoteAsk(p, [], 1)); continue; }
+      local(await ask(p, asker, need, tks, [], ctx));
       if (maxHop < 2 || fresh) continue;
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.hops) continue;
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorOf(p, asker, ctx.P) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
       for (const q of peersOf(p, ctx.P)) {
         if (q === asker) continue;
-        if (isRemote(q)) await remoteAsk(q, [p], 2); else { const o2 = await ask(q, asker, need, tks, [p], ctx); if (o2) offers.push(o2); }
+        if (isRemote(q)) slots.push(remoteAsk(q, [p], 2)); else local(await ask(q, asker, need, tks, [p], ctx));
       }
     }
+    const answers = (await Promise.all(slots)).filter(Boolean);
+    const offers = answers.flatMap((a) => a.offers); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: tx('Tu agente necesita tu OK'), body: tx('{0} busca: {1}', o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName, need.slice(0, 90)) }));
     return quest;
@@ -269,7 +281,11 @@ module.exports = function makeAgents(d) {
     const out = { id: o.id, state: o.state, strength: o.strength, hops, deadline: o.deadline || null, revealed: o.revealed || null, why: o.why || '' };
     if (forRemote) return out;
     const row = ctx.L.get(q.from + '>' + first); const topic = topicFor(q.need, Object.keys((row && row.topics) || {}));
-    return { ...out, by: name, reason: reasonOf(row, name, { topic }), trust: Math.round(100 * trustOf(row, { topic })), waiting: o.state === 'elegida' ? ctx.P.get(o.via && o.via.length && !(o.vouch || {})[o.via[0]] ? o.via[0] : o.holder)?.name || '' : '' };
+    const trust = trustOf(row, { topic });
+    // los eslabones después del primero: quien responde por vos → … → quien presenta, y el salto de más de otra red
+    const chain = [...(o.via || []), o.holder]; const links = chain.slice(1).map((n, i) => { const r = ctx.L.get(chain[i] + '>' + n); return r ? trustOf(r) : null; });
+    if (o.far) links.push(null);
+    return { ...out, by: name, reason: reasonOf(row, name, { topic }), trust: Math.round(100 * trust), rank: offerScore(trust, links), waiting: o.state === 'elegida' ? ctx.P.get(o.via && o.via.length && !(o.vouch || {})[o.via[0]] ? o.via[0] : o.holder)?.name || '' : '' };
   }
   // Lo que le toca decidir a `uid`
   async function inboxOf(uid, Q, ctx) {
@@ -295,7 +311,7 @@ module.exports = function makeAgents(d) {
     return {
       enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
-      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.trust - a.trust || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map((o, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
+      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
   }
@@ -311,7 +327,7 @@ module.exports = function makeAgents(d) {
     o.pickedAt = new Date().toISOString(); await save('quest', q.id, q);
     const askerName = q.behalf || P.get(asker)?.name || 'Alguien';
     if (!o.remote) notify(o.via.length ? o.via[0] : o.holder, o.via.length ? { title: tx('{0} te pide que respondas por él', askerName), body: tx('Para llegar a: {0}', q.need.slice(0, 90)) } : { title: tx('{0} te pide una presentación', askerName), body: tx('{0} · tenés 48 horas', q.need.slice(0, 90)) });
-    return publicOffer(o, q, { P, L: await ledger() }, isRemote(asker));
+    const { rank, ...out } = publicOffer(o, q, { P, L: await ledger() }, isRemote(asker)); return out;
   }
 
   // --- contestar lo que te toca ---
@@ -376,11 +392,17 @@ module.exports = function makeAgents(d) {
       const said = i.optin && i.optin.b && i.optin.b.outcome;
       if (said && !o.targetSaid && ['hecha', 'fruto', 'sin_fruto'].includes(o.state)) { set(o, { targetSaid: said }); await bump(ctx.L, o.holder, near, said === 'si' ? 'fruit' : 'nofruit', o.topic); }
     }
-    for (const r of q.remotes || []) { // lo que pasa en otra instalación se trae de allá (como mucho una vez por minuto)
+    // lo que pasa en otra instalación se trae de allá (como mucho una vez por minuto): se piden todas a la vez y se
+    // aplican en orden
+    const due = [];
+    for (const r of q.remotes || []) {
       if (r.at && Date.now() - r.at < SYNC_MS) continue; r.at = Date.now(); dirty = true;
       const l = ctx.P.get(r.node)?.link; if (!l || l.status !== 'activo') continue;
+      due.push([r, fed(l, 'GET', `/quest/${r.qid}`).catch((e) => { console.error('red de agentes: no pude traer el estado de otra red:', e.message); return null; })]);
+    }
+    for (const [r, pending] of due) {
+      const res = await pending; if (!res) continue;
       try {
-        const res = await fed(l, 'GET', `/quest/${r.qid}`);
         for (const ro of res.offers || []) {
           const cur = q.offers.find((o) => o.remote && o.holder === r.node && o.remote.q === r.qid && o.remote.o === ro.id);
           if (!cur) { q.offers.push({ id: Math.max(0, ...q.offers.map((o) => o.id)) + 1, ...fromRemote(r.node, r.via, r.qid, ro) }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
@@ -481,4 +503,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
