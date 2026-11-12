@@ -18,7 +18,7 @@ function reply(j) {
       const last = j.messages[j.messages.length - 1]; const results = Array.isArray(last.content) && last.content.some((c) => c.type === 'tool_result');
       const q = typeof last.content === 'string' ? last.content : last.content.filter((c) => c.type === 'text').map((c) => c.text).join(' '); let out = { content: [{ type: 'text', text: 'Respuesta lenta de prueba.' }], stop_reason: 'end_turn' };
       if (results) out = { content: [{ type: 'text', text: 'Encontré a ' + (JSON.stringify(last.content).match(/Caro Chef/) || ['nadie'])[0] + '. Te dejé listo el contacto y el pendiente.' }], stop_reason: 'end_turn' };
-      else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
+      else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'text', text: 'Mensaje listo para Nico: ¡Hola Nico! Un gusto haberte conocido.' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
       return { out, ms: /lento/.test(q) ? 1500 : 0 };
     }
     let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
@@ -71,7 +71,11 @@ const mock = http.createServer((req, res) => {
     }
     if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
     const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
-    calls.push({ kind: 'message', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
+    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
+    // API sobrecargada una vez: el servidor tiene que reintentar solo
+    // se cae después de proponer: el copiloto tiene que devolver lo que alcanzó a armar
+    if (j.tools && /\(cortar\)/.test(JSON.stringify(j.messages || '')) && /tool_result/.test(JSON.stringify(j.messages.at(-1) || ''))) return json({ type: 'error', error: { type: 'api_error', message: 'Internal' } }, 500);
+    if (j.tools && /\(sobrecarga\)/.test(JSON.stringify(j.messages || '')) && !ext.overloaded) { ext.overloaded = 1; return json({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, 529); }
     const { out, ms } = reply(j); setTimeout(() => json({ ...out, model: j.model, usage: USAGE }), ms);
   });
 });
@@ -83,7 +87,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CLAUDE_RETRY_MS: '200', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -298,9 +302,18 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('[data-act=chatdo][data-k=all]'); await wait(1200);
     { const dd = await data(); const nico = dd.contacts.find((c) => c.name === 'Nico Nuevo'); const tk = nico && dd.tasks.find((t) => t.contactId === nico.id && t.title === 'Escribirle a Nico');
       ok(!!nico && !!tk && await p.locator('.chat-act:has-text("Hecho")').count() === 2, 'al confirmar crea el contacto y el pendiente que dependía de él');
+    ok(await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.answer:has-text("Te dejé listo el contacto")').count() === 1, 'lo que escribió antes de usar una herramienta (un mensaje redactado) también se muestra');
+    { const sys = calls.filter((c) => c.tools).at(-1)?.sys || '';
+      ok(sys.includes('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS') && sys.includes('SUGERENCIAS DE LA APP'), 'el copiloto sabe qué intros ya pasaron y ve las sugerencias de la app'); }
       if (tk) await api('DELETE', '/api/task/' + tk.id); if (nico) await api('DELETE', `/api/contact/${nico.id}?hard=1`); }
     await p.click('[data-act=chatnew]'); await wait(300);
     ok(await p.locator('.msg').count() === 0 && await p.locator('[data-act=chatq]').count() >= 3, '"Nueva" empieza otra conversación');
+    await p.fill('#chat-q', '¿Qué tengo hoy? (sobrecarga)'); await p.click('#fchat button[type=submit]'); await wait(2000);
+    ok(ext.overloaded === 1 && await p.locator('.answer').count() === 1 && await p.locator('.msg.err').count() === 0, 'si la API de Claude está sobrecargada, reintenta sola y contesta');
+    await p.click('[data-act=chatnew]'); await wait(300);
+    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier (cortar)'); await p.click('#fchat button[type=submit]'); await wait(2500);
+    ok(await p.locator('.answer:has-text("Se cortó la conexión con Claude")').count() === 1 && await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.chat-act').count() === 2, 'si Claude se cae después de proponer, quedan el texto y las acciones que ya había armado');
+    await p.click('[data-act=chatnew]'); await wait(300);
 
     console.log('Sugerencias: lo de Claude que quedó viejo y las intros que llegan sin señales');
     { const zoe = await api('POST', '/api/contact', { name: 'Zoe Sommelier', closeness: 3, canHelp: 'vinos naturales' });

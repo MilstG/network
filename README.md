@@ -28,6 +28,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Propone, no ejecuta:** lo que cambia algo (crear o actualizar un contacto, registrar un encuentro, un pendiente, un pedido, una intro, un favor, el ritmo de alguien) aparece debajo de la respuesta como una acción con **Hacer** / **No**, o **Hacer las N** de una. Nada cambia sin tu OK, y no puede borrar nada.
 - Se abre desde Hoy (el ícono de chispa), el **+**, la barra lateral o "Preguntale a tu red" en Conectar e Ideas. Si cambiás de pantalla sigue pensando y te avisa. La conversación queda guardada en el teléfono.
 - Cuenta como una consulta de IA por pedido, sin importar cuántas búsquedas haga.
+- **Lo que sabe:** el resumen de tu red (si tenés más de 350 contactos, las 350 personas más cercanas o relevantes, y sabe que el resto lo tiene que buscar), qué intros ya hiciste, pospusiste o descartaste (no te las vuelve a proponer, salvo que se lo pidas) y qué cruces descartaste por no tener sentido. También ve las primeras sugerencias de Conectar, con su chance, para usarlas cuando le preguntás a quién presentar (nunca con contactos privados).
+- **Lo que contesta:** todo lo que escribe en el pedido, también lo que escribe antes de buscar o de proponer algo (un mensaje redactado junto con un pendiente no se pierde). Si Claude está sobrecargado o se corta la conexión, reintenta una vez solo; si se cae después de haber propuesto cosas, te deja el texto y las acciones que ya había armado.
 
 **Pendientes**: lo que quedaste en hacer, con fecha y aviso. Se crean a mano, desde un encuentro o los detecta Claude cuando contás qué pasó ("le mando el contador el viernes").
 

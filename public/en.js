@@ -2585,5 +2585,11 @@
   "Escribí el motivo si querés y elegí abajo qué hago con la sugerencia. Queda guardado en tu red; no se lo paso a Claude porque apagaste las notas.": "Write the reason if you like, then pick below what to do with the suggestion. It stays in your network; I won't pass it to Claude because you turned notes off.",
   "Tus motivos al descartar ({0})": "Your reasons for dismissing ({0})",
   "Motivo borrado": "Reason deleted",
+  "confirmada": "confirmed",
+  "Claude tardó demasiado en responder. Probá de nuevo.": "Claude took too long to answer. Try again.",
+  "No pude hablar con Claude. Probá de nuevo en un rato.": "I couldn't reach Claude. Try again in a while.",
+  "Te dejo esto listo para confirmar.": "Here's what I've set up for you to confirm.",
+  "No llegué a una respuesta. Probá con un pedido más concreto.": "I couldn't get to an answer. Try a more specific request.",
+  "Se cortó la conexión con Claude antes de terminar: te dejo lo que alcancé a armar.": "The connection with Claude dropped before it finished: here's what I managed to put together.",
   };
 });
