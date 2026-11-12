@@ -462,11 +462,12 @@ async function inviteByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
   const { rows } = await gq(`SELECT id, data FROM items WHERE kind='invite' AND data->>'hash'=$1 LIMIT 1`, [sha256(token)]);
   const d = rows[0]?.data; if (!d || d.usedAt || Date.parse(d.expiresAt) < Date.now()) return null;
+  if (d.community && (+d.uses || 0) >= (+d.max || 0)) return null; // el link de la comunidad se llenó
   return { id: rows[0].id, ...d };
 }
 app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteByToken(req.params.token))) return res.status(404).send(req.__('Esta invitación ya no sirve. Pedile otra a quien te invitó.')); res.sendFile(path.join(__dirname, 'public', 'sumate.html')); } catch (e) { next(e); } });
 app.get('/api/public/invite/:token', async (req, res, next) => {
-  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.name || '' }); } catch (e) { next(e); }
+  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.community ? '' : inv.name || '', community: inv.community ? inv.name || '' : '' }); } catch (e) { next(e); }
 });
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
@@ -479,7 +480,9 @@ async function syncMemberContacts() {
   }
 }
 // En la red del dueño: el invitado queda como contacto Cercano (o sigue Íntimo si ya lo era), atado a su cuenta
-async function linkMember(uid, contactId, name, email) {
+async function linkMember(uid, contactId, name, email, community = false) {
+  // de una comunidad: en la red de quien la organiza queda como Conocido, en la lista "comunidad" (no lo conoce por eso)
+  if (community) return (await insert('contact', { name, closeness: 2, memberId: uid, tags: ['comunidad'], methods: [{ type: 'email', value: email }], metAt: localDate(), source: 'comunidad' })).id;
   if (contactId) {
     const { rows } = await pool.query(`UPDATE items SET data = data || jsonb_build_object('memberId', $2::int, 'closeness', GREATEST(COALESCE((data->>'closeness')::int, 2), 4)), updated_at = now()
       WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt') RETURNING id`, [+contactId, uid]);
@@ -498,26 +501,29 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     if (pw.length < 8) return res.status(400).json({ error: 'La contraseña tiene que tener al menos 8 caracteres' });
     if (await userByEmail(email)) return res.status(409).json({ error: 'Ya hay una cuenta con ese mail' });
     const now = new Date().toISOString();
-    // la invitación sirve una sola vez: se toma antes de crear nada
-    const claim = await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, now]);
-    if (!claim.rows[0]) return res.status(409).json({ error: 'Esta invitación ya se usó' });
+    // la invitación personal sirve una sola vez: se toma antes de crear nada; la de una comunidad, hasta llenar el cupo
+    const claim = inv.community
+      ? await gq(`UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(COALESCE((data->>'uses')::int, 0) + 1)), updated_at = now() WHERE id=$1 AND kind='invite' AND COALESCE((data->>'uses')::int, 0) < (data->>'max')::int RETURNING id`, [inv.id])
+      : await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, now]);
+    if (!claim.rows[0]) return res.status(409).json({ error: inv.community ? 'La comunidad ya está completa' : 'Esta invitación ya se usó' });
     let uid = null;
     try {
       const salt = crypto.randomBytes(16).toString('hex');
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: true }])).rows[0].id;
+      // de una comunidad: su red no se comparte con nadie; solo su agente contesta "hay un camino"
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true } : {}) }])).rows[0].id;
       await ensureSchema(uid);
       const hostCard = await hostContactData();
-      await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
-      const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email));
+      await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: inv.community ? 2 : 4, metAt: localDate(), host: true, notes: inv.community ? `Organiza ${inv.name || 'la comunidad'}.` : 'Te invitó a Red.' }); await setSetting('myName', name); if (inv.community) await setSetting('agentMode', 'ask'); });
+      const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email, !!inv.community));
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]);
-      await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
+      if (!inv.community) await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
     } catch (e) {
       if (uid) { await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]).catch(() => {}); await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
-      await gq(`UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
+      await gq(inv.community ? `UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(GREATEST(0, COALESCE((data->>'uses')::int, 1) - 1))) WHERE id=$1 AND kind='invite'` : `UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
       throw e;
     }
     await startSession(req, res, uid);
-    runAs(0, async () => { scheduleTagging(); await pushAll({ title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
+    runAs(0, async () => { scheduleTagging(); await pushAll(inv.community ? { title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/admin' } : { title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -547,7 +553,7 @@ async function memberNetwork(uid) {
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
     const cs = rows.filter((r) => !r.data.host && !core.isSample(r.data)).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red", y los contactos de ejemplo tampoco
-    const shown = cs.filter((c) => !c.private && c.name);
+    const shown = usr && usr.community ? [] : cs.filter((c) => !c.private && c.name); // de una comunidad: su red no se comparte
     const last = new Map(); let cads = null;
     if (vig) {
       const { rows: ints } = await pool.query(`SELECT data FROM items WHERE kind='interaction'`); cads = await getSetting('cadences');
@@ -568,7 +574,8 @@ const memCache = new Map(); // quien mira → { key, out }: cruzar por nombre cu
 async function membersFor() {
   const me = uidNow(); const users = await allUsers();
   const share = !!(await adminSetting('shareOthers'));
-  const vis = me === 0 ? users : share ? users.filter((u) => u.id !== me && u.status === 'active') : [];
+  const meU = me ? users.find((u) => u.id === me) : null; // alguien de una comunidad no ve redes de nadie, y la suya no se ve
+  const vis = me === 0 ? users : share && !(meU && meU.community) ? users.filter((u) => u.id !== me && u.status === 'active' && !u.community) : [];
   if (!vis.length) return { key: '', list: [], share };
   const vk = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
   const nets = []; for (const u of vis) nets.push(await memberNetwork(u.id));
@@ -674,6 +681,9 @@ const putChallenge = (challenge) => { const id = crypto.randomBytes(16).toString
 const takeChallenge = (id) => { const c = challenges.get(id); challenges.delete(id); return c && c.exp > Date.now() ? c.challenge : null; };
 setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if (c.exp < now) challenges.delete(k); }, 600e3).unref();
 // rpID y origen salen del mismo host (el público si hay proxy) para que no se contradigan
+// La dirección pública de la app, para los links que salen por mail (si no está APP_ORIGIN): la última con la que se entró
+let knownOrigin = null;
+function rememberOrigin(req) { if (process.env.APP_ORIGIN) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
 const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
@@ -841,6 +851,10 @@ async function ensureClaim(id, renew = false) {
 // Versión de la app que sirve este servidor: una huella de los archivos de public/. Va en la página (meta red-build) y en
 // cada respuesta de la API (x-red-build): si la app abierta es otra, avisa que hay una versión nueva y pide actualizar.
 const BUILD = sha256(['index.html', 'i18n.js', 'en.js', 'app.js', 'core.js', 'ext.js', 'pro.js', 'tour.js', 'styles.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(__dirname, 'public', f)); } catch (e) { return ''; } }).join('|')).slice(0, 12);
+// Decidir con un toque (desde el aviso, el mail o WhatsApp): el link firmado es la llave, no hace falta la sesión
+app.get('/ok/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ok.html')));
+app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(await runAs(0, () => agents.decisionView(req.params.token))); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
+app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.use('/api', (req, res, next) => authed(req).then((who) => {
@@ -991,11 +1005,13 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
-    const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, community: !!u.community, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    const { rows: inv0 } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`); const inv = inv0.filter((r) => !r.data.community);
+    const com = inv0.find((r) => r.data.community && Date.parse(r.data.expiresAt) > Date.now());
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
     res.json({
       users: out,
+      community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
       settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
@@ -1023,6 +1039,21 @@ app.post('/api/admin/invites', adminOnly, async (req, res, next) => {
     res.json({ id: r.id, token, path: '/sumate/' + token, expiresAt: r.expiresAt, name });
   } catch (e) { next(e); }
 });
+// Comunidad: un solo link para que se sume todo un grupo (una cohorte, una asociación). Cada uno tiene su Red y su
+// agente; sus agentes se hablan entre sí desde el primer minuto. Nadie ve la red de nadie, tampoco quien la organiza.
+app.post('/api/admin/community', adminOnly, async (req, res, next) => {
+  try {
+    const name = String(req.body.name || '').trim().slice(0, 80); if (!name) return res.status(400).json({ error: 'Ponele un nombre a la comunidad' });
+    if (!(await getSetting('myName'))) return res.status(400).json({ error: 'Poné tu nombre: así te va a ver en su red' });
+    const max = Math.min(500, Math.max(2, Math.round(+req.body.max) || 100)); const days = Math.min(90, Math.max(1, Math.round(+req.body.days) || 30));
+    await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE`); // un link vivo por vez: el anterior deja de servir
+    const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
+    await insert('invite', { hash: sha256(token), sealed: sealer.seal(token), community: true, name, max, uses: 0, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 864e5).toISOString() });
+    if (!(await getSetting('pro'))) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
+    res.json({ path: '/sumate/' + token, name, max });
+  } catch (e) { next(e); }
+});
+app.delete('/api/admin/community', adminOnly, async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE`); res.json({ ok: true }); } catch (e) { next(e); } });
 app.delete('/api/admin/invites/:id', adminOnly, async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt')`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
 app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
   try {
@@ -1415,12 +1446,22 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
+// Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
+async function mailDecision(uid, payload, linkPath) {
+  if (!process.env.SMTP_URL) return false;
+  const origin = process.env.APP_ORIGIN || (await adminSetting('origin')); if (!origin) return false;
+  const to = uid === 0 ? process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] : (await userById(uid))?.email;
+  if (!to) return false;
+  const lang = (await runAs(uid, () => getSetting('lang'))) || 'es'; const t = (x) => String(i18n.resolve(x, lang));
+  await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || to, to, subject: 'Red · ' + t(payload.title), text: t(payload.body) + '\n\n' + t(tx('Decidí con un toque: {0}', origin + linkPath)) });
+  return true;
+}
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
-app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
+app.get('/api/pro', pro(async (req) => { rememberOrigin(req); return agents.stateFor(uidNow()); }));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
 app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
@@ -1614,6 +1655,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       const d = { ...r.data };
       if (b.trash) d.deletedAt = now;
       if (b.closeness != null) d.closeness = Math.min(5, Math.max(1, Math.round(+b.closeness) || 2));
+      if (b.closenessReviewed) d.closenessAt = localDate(); // revisaste su cercanía: no se vuelve a sugerir por un tiempo
       if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
       if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
       if (b.private != null) d.private = !!b.private;
@@ -2508,6 +2550,7 @@ async function vapid() { // una sola clave para toda la instalación
 async function pushAll(payload0) {
   const lang = (await getSetting('lang').catch(() => null)) || 'es'; // el de quien recibe el aviso, no el de quien lo provocó
   const payload = { ...payload0 }; for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(i18n.resolve(payload[k], lang)).slice(0, k === 'title' ? 100 : 220);
+  if (Array.isArray(payload.actions)) payload.actions = payload.actions.slice(0, 2).map((a) => ({ action: String(a.action), title: String(i18n.resolve(a.title, lang)).slice(0, 40) })); // botones para decidir desde el aviso
   await vapid();
   const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`);
   for (const r of rows) {

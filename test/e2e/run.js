@@ -1083,6 +1083,98 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
       await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
 
+    console.log('¿Son cercanos? y tu agente hoy');
+    { const lu = await api('POST', '/api/contact', { name: 'Lu Seguido', closeness: 2, rubros: [{ name: 'Logística', role: 'jefa de operaciones' }] });
+      const mo = await api('POST', '/api/contact', { name: 'Mo Dosveces', closeness: 2, company: 'Acme' });
+      const ni = await api('POST', '/api/contact', { name: 'Ni Calendario', closeness: 2 });
+      for (const k of [-5, -12, -20, -33, -60]) await api('POST', '/api/interaction', { date: days(k), contactIds: [lu.id], summary: 'café' });
+      for (const k of [-40, -90]) await api('POST', '/api/interaction', { date: days(k), contactIds: [mo.id], summary: 'almuerzo' });
+      await api('POST', '/api/interaction', { date: days(-15), contactIds: [ni.id], summary: 'llamada' });
+      await api('POST', '/api/inbox', { type: 'calendar', title: 'Reunión', date: days(-2), contactIds: [ni.id], attendees: ['Ni Calendario'] });
+      await api('PUT', '/api/admin/settings', { pro: true });
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(1200);
+      ok(await p.locator('.banner[data-act=closereview]:has-text("más cercanas de lo que dice tu agenda")').count() === 1, 'Hoy avisa cuando hay gente que parece más cercana de lo que dice la agenda');
+      await p.click('.banner[data-act=closereview]'); await wait(400);
+      const row = (n) => p.locator(`#fclose label:has-text("${n}")`);
+      ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
+      await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
+      const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === days(0)), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
+      await p.goto(U + '#/agentes'); await wait(1200);
+      const card = p.locator('.card:has-text("Puede ofrecer a")');
+      ok(await p.locator('.section:has-text("Tu agente hoy")').count() === 1 && await card.count() === 1 && /de tus \d+ contactos/.test(await card.innerText()), 'la red de agentes muestra a cuántos de los tuyos puede ofrecer tu agente'); }
+
+    console.log('Comunidad, decidir con un toque y el pulso');
+    { await api('PUT', '/api/admin/settings', { pro: true });
+      await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
+      await p.fill('#xc-name', 'Cohorte Otoño'); await p.fill('#xc-max', '3'); await p.click('[data-act=xcomnew]'); await wait(900);
+      const adm = await api('GET', '/api/admin'); const comUrl = U + adm.community.path.replace(/^\//, '');
+      ok(adm.community.name === 'Cohorte Otoño' && adm.community.max === 3 && adm.community.uses === 0 && await p.locator('.card:has-text("Cohorte Otoño")').count() === 1, 'quien organiza crea un solo link para toda la comunidad');
+      ok(adm.invites.every((i) => !/Cohorte/.test(i.name)), 'el link de la comunidad no se mezcla con las invitaciones personales');
+      // dos personas se suman con el mismo link
+      const join = async (name, email) => {
+        const c = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
+        await pg.goto(comUrl); await pg.waitForTimeout(600);
+        const notice = await pg.locator('main').innerText();
+        await pg.check('#ok'); await pg.fill('#name', name); await pg.fill('#email', email); await pg.fill('#pw', 'clave-larga-1'); await pg.click('button[type=submit]'); await pg.waitForURL(U, { timeout: 8000 }).catch(() => {}); await pg.waitForTimeout(1200);
+        const get = (u) => pg.evaluate((x) => fetch(x).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), u);
+        const send = (m, u, b) => pg.evaluate(([m2, x, bb]) => fetch(x, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(bb) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [m, u, b]);
+        return { c, pg, get, send, notice };
+      };
+      const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
+      ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /Nadie ve tu red/.test(cami.notice) && !/ve tu red<\/b>De cada contacto/.test(cami.notice), 'la página de la comunidad explica que nadie ve la red de nadie');
+      const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
+      ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
+      ok((await api('GET', '/api/all')).contacts.filter((c) => c.memberId && (c.tags || []).includes('comunidad')).every((c) => c.closeness === 2), 'en la red de quien organiza quedan como Conocido, en la lista "comunidad"');
+      await dino.send('POST', '/api/contact', { name: 'Fer Fiscal', closeness: 4, canHelp: 'abogado tributario en Madrid', methods: [{ type: 'whatsapp', value: '+34 600 111 222' }] });
+      await dino.send('POST', '/api/contact', { name: 'Gala Privada', closeness: 4, canHelp: 'asesora tributaria en Madrid', private: true });
+      ok((await api('GET', '/api/admin')).users.find((u) => u.name === 'Dino Conoce').shared === 0 && !JSON.stringify((await api('GET', '/api/all')).members || []).includes('tributario'), 'quien organiza no ve la red de nadie de la comunidad');
+      ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
+      // Cami busca; el agente de Dino le pregunta antes, con un link para decidir de un toque
+      await cami.send('POST', '/api/pro/quest', { need: 'un abogado tributario en Madrid' });
+      let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
+      ok(!!pre && /^\/ok\/[\w-]+\.[\w-]{22}$/.test(pre.link) && pre.candidates.some((c) => c.name === 'Fer Fiscal') && !pre.candidates.some((c) => c.name === 'Gala Privada'), 'a quien conoce le llega el pedido con su link de un toque');
+      const anon = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
+      await ap.goto(U + pre.link.slice(1)); await ap.waitForTimeout(700);
+      ok(await ap.locator('h1:has-text("Tu agente necesita tu OK")').count() === 1 && /abogado tributario/.test(await ap.innerText('main')) && /Fer Fiscal/.test(await ap.innerText('main')), 'el link abre la decisión sin entrar a la app');
+      await ap.click('button[data-c=yes]'); await ap.waitForTimeout(800);
+      let cq = (await cami.get('/api/pro')).body.quests[0]; const of = cq.offers.find((o) => o.by === 'Dino Conoce');
+      ok(await ap.locator('h1:has-text("Listo")').count() === 1 && of && of.state === 'disponible' && !JSON.stringify(cq).includes('Fer'), 'con un toque le dice que hay camino, sin revelar a nadie');
+      await ap.reload(); await ap.waitForTimeout(600);
+      ok(await ap.locator('h1:has-text("Ya está decidido")').count() === 1, 'el mismo link no decide dos veces');
+      const bad = pre.link.slice(0, -3) + (pre.link.slice(-3) === 'AAA' ? 'BBB' : 'AAA');
+      ok((await ap.evaluate((u) => fetch('/api/public/decide/' + u.split('/').pop()).then((r) => r.status), bad)) === 404, 'un link tocado no sirve');
+      // Cami elige el camino; Dino presenta con un toque y le queda el mensaje listo para mandar por WhatsApp
+      await cami.send('POST', `/api/pro/quest/${cq.id}/pick`, { o: of.id });
+      din = (await dino.get('/api/pro')).body; const hold = din.inbox.find((x) => x.kind === 'hold');
+      await ap.goto(U + hold.link.slice(1)); await ap.waitForTimeout(700);
+      ok(await ap.locator('h1:has-text("Te piden una presentación")').count() === 1 && await ap.locator('input[name=cand]:checked').count() === 1, 'para presentar, propone a quién (ya elegido el primero)');
+      await ap.click('button[data-c=yes]'); await ap.waitForTimeout(1000);
+      const wa = await ap.locator('#wa').getAttribute('href').catch(() => '');
+      ok(await ap.locator('h1:has-text("Falta un paso")').count() === 1 && /^https:\/\/wa\.me\/34600111222\?text=/.test(wa || '') && /%2Fsi%2F/.test(wa || ''), 'al aceptar, el mensaje queda listo para mandar por WhatsApp con el link para que responda');
+      const it = (await dino.get('/api/all')).body.intros.find((i) => i.source === 'agentes');
+      ok(it && it.status === 'consultando' && it.aOk === true, 'la intro queda armada en la Red de quien presenta');
+      // la persona dice que sí, la presentan, y a Cami le sirvió: eso es lo que mide el pulso
+      await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(600); await ap.click('button[data-a=si]'); await ap.waitForTimeout(600);
+      await dino.send('PUT', '/api/intro/' + it.id, { ...(await dino.get('/api/all')).body.intros.find((i) => i.id === it.id), status: 'hecha' });
+      cq = (await cami.get('/api/pro')).body.quests[0]; const done = cq.offers.find((o) => o.by === 'Dino Conoce');
+      ok(done.state === 'hecha' && done.revealed && done.revealed.target === 'Fer Fiscal', 'recién presentados se revela el nombre');
+      await cami.send('POST', `/api/pro/quest/${cq.id}/outcome`, { o: done.id, ok: true });
+      const pl = (await api('GET', '/api/pro')).pulse;
+      ok(pl && pl.thisWeek >= 1 && pl.weeks.length === 8 && pl.hoursToYes != null && pl.hoursToYes < 48 && pl.answerRate > 0, 'el pulso cuenta las intros que dieron fruto esta semana, cuánto tardó el sí y quién contesta');
+      ok(!(await cami.get('/api/pro')).body.pulse, 'el pulso lo ve solo quien administra');
+      await p.goto(U + '#/agentes'); await p.reload(); await wait(1500);
+      ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
+      // la comunidad se llena: el link deja de servir
+      await api('POST', '/api/admin/community', { name: 'Chica', max: 2, days: 1 });
+      const small = U + (await api('GET', '/api/admin')).community.path.replace(/^\//, '');
+      const r1 = await fetch(small.replace('/sumate/', '/api/public/invite/'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accept: true, name: 'Uno', email: 'uno@c.com', password: 'clave-larga-1' }) });
+      const r2 = await fetch(small.replace('/sumate/', '/api/public/invite/'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accept: true, name: 'Dos', email: 'dos@c.com', password: 'clave-larga-1' }) });
+      const r3 = await fetch(small.replace('/sumate/', '/api/public/invite/'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accept: true, name: 'Tres', email: 'tres@c.com', password: 'clave-larga-1' }) });
+      ok(r1.ok && r2.ok && r3.status === 404 && comUrl !== small && (await fetch(comUrl)).status === 404, 'con el cupo lleno, o con un link nuevo, el anterior deja de servir');
+      await api('DELETE', '/api/admin/community'); ok(!(await api('GET', '/api/admin')).community, 'el link se puede anular');
+      await cami.c.close(); await dino.c.close(); await anon.close(); }
     console.log('Agenda importada: a quién completar primero');
     { const vcf = ['Abel (plomero)|BDAY:1980-01-01', 'Adelina Agenda|', 'Yago Cumple|BDAY:1990-03-04', 'Zulema Favorita|CATEGORIES:myContacts,starred'].map((x, i) => { const [fn, extra] = x.split('|'); return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nTEL:+54 9 11 4000 00${i}0\n${extra ? extra + '\n' : ''}END:VCARD`; }).join('\n');
       await p.goto(U + '#/importar'); await wait(500);

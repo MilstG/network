@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Red · decidir</title>
+<!-- vista previa en WhatsApp: genérica a propósito (sin nombres ni pedidos) -->
+<meta name="description" content="Algo para decidir en la red de agentes.">
+<meta property="og:title" content="Red">
+<meta property="og:description" content="Algo para decidir en la red de agentes.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--ok:#7DD87D;--err:#F47C7C;--acc:#4FB3BF;--warn:#F2A541}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--ok:#2E9A44;--err:#D64545;--acc:#1F7F8A;--warn:#B26B00}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(28px + env(safe-area-inset-top,0px)) 16px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:24px;margin:0 0 10px;line-height:1.2}
+p{color:var(--mut);line-height:1.5;margin:0 0 14px;font-size:15px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 12px}
+.need{font-size:17px;font-weight:600;line-height:1.4;margin-top:4px}
+.small{font-size:14px;line-height:1.45}
+.tiny{font-size:12.5px;color:var(--mut);line-height:1.45;margin-top:6px}
+.sec{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin:18px 0 8px}
+.cand{display:flex;gap:12px;align-items:flex-start;cursor:pointer}
+.cand input{width:20px;height:20px;flex:none;margin:2px 0 0}
+.warn{color:var(--warn)}
+textarea{width:100%;font:inherit;font-size:15px;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:120px;resize:vertical}
+textarea:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.btns{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+button,.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer;text-decoration:none}
+.yes{background:var(--acc);color:#fff}
+.no{background:transparent;color:var(--tx);border:1px solid var(--line)}
+.bad{background:transparent;color:var(--err);border:1px solid var(--line);min-height:44px;font-size:14px}
+button:disabled{opacity:.6}
+#msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
+.done{text-align:center;padding-top:24px}
+.foot{font-size:12.5px;color:var(--mut);text-align:center;margin-top:22px;line-height:1.5}
+.foot a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main id="m"><p>Cargando…</p></main>
+<script src="/i18n.js"></script>
+<script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
+<script>RedI18n.page()</script>
+<script>
+(function () {
+  var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  var api = '/api/public/decide/' + encodeURIComponent(token);
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var first = function (n) { return String(n || '').split(/\s+/)[0]; };
+  var hours = function (iso) { return Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 3600e3)); };
+  var foot = '<div class="foot">' + __('Este link es solo para vos: no lo reenvíes.') + '<br><a href="/#/agentes">' + __('Abrir la red de agentes') + '</a></div>';
+  var TITLE = { pre: __('Tu agente necesita tu OK'), vouch: __('Te piden que respondas por alguien'), hold: __('Te piden una presentación') };
+  function fail(err) { m.innerHTML = '<div class="done"><h1>' + __('Ups') + '</h1><p>' + esc(err.message) + '</p></div>' + foot; }
+  function get() { return fetch(api).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no sirve.')); return j; }); }); }
+  function post(body) { return fetch(api, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); return j; }); }); }
+
+  // Ya aceptaste presentar: falta escribirle a la persona, con el link para que diga que sí o que no
+  function sendStep(d) {
+    var s = d.send; var link = location.origin + s.si;
+    var text = __('¡Hola {0}! Alguien de mi red está buscando: "{1}". Pensé en vos. ¿Querés que te presente? Respondé con un toque acá: {2}', first(s.target), d.need, link);
+    var html = '<h1>' + __('Falta un paso: escribile a {0}', esc(first(s.target))) + '</h1>';
+    if (s.answer) { m.innerHTML = html + '<p>' + (s.answer === 'si' ? __('Ya dijo que sí. Podés presentarlos desde Conectar.') : __('Prefirió que no. Nadie quedó mal: quien buscaba no se entera de quién era.')) + '</p>' + foot; return; }
+    html += '<p>' + __('Recién si dice que sí se comparte su nombre. El mensaje está listo:') + '</p><textarea id="txt" aria-label="' + __('Mensaje') + '">' + esc(text) + '</textarea><div class="btns">';
+    if (s.phone) html += '<a class="btn yes" id="wa" target="_blank" rel="noopener" href="https://wa.me/' + esc(s.phone) + '?text=' + encodeURIComponent(text) + '">' + __('Mandar por WhatsApp') + '</a>';
+    else if (navigator.share) html += '<button class="yes" id="share">' + __('Compartir el mensaje') + '</button>';
+    html += '<button class="no" id="copy">' + __('Copiar el mensaje') + '</button></div><div id="msg" role="status" aria-live="polite"></div>';
+    m.innerHTML = html + foot;
+    var cur = function () { return document.getElementById('txt').value; };
+    var wa = document.getElementById('wa'); if (wa) document.getElementById('txt').addEventListener('input', function () { wa.href = 'https://wa.me/' + s.phone + '?text=' + encodeURIComponent(cur()); });
+    var sh = document.getElementById('share'); if (sh) sh.addEventListener('click', function () { navigator.share({ text: cur() }).catch(function () {}); });
+    document.getElementById('copy').addEventListener('click', function () { (navigator.clipboard ? navigator.clipboard.writeText(cur()) : Promise.reject()).then(function () { document.getElementById('msg').style.color = 'var(--ok)'; document.getElementById('msg').textContent = __('Copiado'); }).catch(function () { document.getElementById('txt').select(); }); });
+  }
+
+  function view(d) {
+    if (!d.open) {
+      if (d.send) return sendStep(d);
+      m.innerHTML = '<div class="done"><h1>' + __('Ya está decidido') + '</h1><p>' + __('Esto ya se contestó (o venció). No hace falta hacer nada más.') + '</p></div>' + foot; return;
+    }
+    var html = '<h1>' + TITLE[d.kind] + '</h1>';
+    html += '<div class="card"><div class="small"><b>' + esc(d.who) + '</b>' + (d.voucher && d.kind !== 'pre' ? ' ' + __('(responde {0})', esc(d.voucher)) : '') + ' ' + (d.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')) + ':</div><div class="need">"' + esc(d.need) + '"</div>' + (d.reason ? '<div class="tiny">' + esc(d.reason) + '</div>' : '') + (d.deadline ? '<div class="tiny warn">' + __('Vence en {0} h', hours(d.deadline)) + '</div>' : '') + '</div>';
+    var cands = d.candidates || [];
+    if (d.kind === 'pre') {
+      if (cands.length) html += '<div class="sec">' + __('En tu red encajan · solo lo ves vos') + '</div>' + cands.map(function (c) { return '<div class="card small"><b>' + esc(c.name) + '</b>' + (c.what ? '<div class="tiny">' + esc(c.what) + '</div>' : '') + (c.note ? '<div class="tiny warn">' + __('Ojo: {0}', esc(c.note)) + '</div>' : '') + '</div>'; }).join('');
+      html += '<p>' + __('Si aceptás, solo se entera de que hay un camino por vos. No ve nombres. Si decís que no, no se entera de nada.') + '</p><div class="btns"><button class="yes" data-c="yes">' + __('Decirle que hay camino') + '</button><button class="no" data-c="no">' + __('Ahora no') + '</button></div>';
+    } else if (d.kind === 'vouch') {
+      html += '<p>' + __('Tu agente encontró que alguien de tu gente conoce a quien {0} busca. Si aceptás, le pasás el pedido a esa persona poniendo tu nombre: si el pedido resulta malo, también baja la confianza que te tienen a vos.', esc(first(d.who))) + '</p><div class="btns"><button class="yes" data-c="yes">' + __('Responder por {0}', esc(first(d.who))) + '</button><button class="no" data-c="no">' + __('Prefiero no') + '</button></div>';
+    } else {
+      html += '<div class="sec">' + __('¿A quién le presentás?') + '</div>' + (cands.length ? cands.map(function (c, i) { return '<label class="card cand"><input type="radio" name="cand" value="' + c.id + '"' + (i === 0 ? ' checked' : '') + '><span class="small"><b>' + esc(c.name) + '</b>' + (c.what ? '<div class="tiny">' + esc(c.what) + '</div>' : '') + (c.note ? '<div class="tiny warn">' + __('Ojo: {0}', esc(c.note)) + '</div>' : '') + '</span></label>'; }).join('') : '<p>' + __('Ya no hay nadie que encaje.') + '</p>');
+      html += '<p>' + __('Después te dejo el mensaje listo para mandarle, con un link para que diga que sí o que no. Su nombre se comparte solo si dice que sí.') + '</p><div class="btns">' + (cands.length ? '<button class="yes" data-c="yes">' + __('Presentar') + '</button>' : '') + '<button class="no" data-c="no">' + __('No encaja') + '</button><button class="bad" data-c="spam">' + __('Es un pedido basura') + '</button></div>';
+    }
+    html += '<div id="msg" role="status" aria-live="polite"></div>';
+    m.innerHTML = html + foot;
+    m.querySelectorAll('button[data-c]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var body = { choice: b.getAttribute('data-c') }; var pick = m.querySelector('input[name="cand"]:checked'); if (pick) body.candidate = +pick.value;
+        m.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
+        post(body).then(function (r) {
+          if (r.open) return get().then(view);
+          m.innerHTML = '<div class="done"><h1>' + __('Listo') + '</h1><p>' + esc(r.done || '') + '</p></div>' + foot;
+        }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); });
+      });
+    });
+  }
+  get().then(view).catch(fail);
+})();
+</script>
+</body>
+</html>
