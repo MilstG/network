@@ -1325,14 +1325,14 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: () => localDate(), sha256, assertPublicUrl: (u) => assertPublicUrl(u) });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
-app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id }; }));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
@@ -1582,6 +1582,28 @@ const CLAUDE_MODEL_FAST = process.env.CLAUDE_MODEL_FAST || 'claude-haiku-5-5';
 // así las consultas seguidas (cualquiera sea la pantalla) lo pagan una vez y después a ~5%.
 const CTX_SPLIT = '\n\u0000\n';
 let fastBroken = false;
+// Un pedido a Claude: con tiempo límite y un reintento si la API está sobrecargada o falla de su lado (429, 5xx, 529) o
+// se corta la conexión. Respeta retry-after (hasta 20 s). Devuelve { r, j } como antes; si los dos intentos fallan por
+// la red, el error es 502 con un mensaje para mostrar.
+const CLAUDE_TIMEOUT_MS = +process.env.CLAUDE_TIMEOUT_MS || 120e3;
+const CLAUDE_RETRY_MS = process.env.CLAUDE_RETRY_MS != null ? +process.env.CLAUDE_RETRY_MS : 1500;
+const RETRYABLE = new Set([429, 500, 502, 503, 504, 529]);
+async function anthropicPost(body) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(body), signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS) });
+      if (attempt < 2 && RETRYABLE.has(r.status)) {
+        const ra = +r.headers.get('retry-after'); await r.text().catch(() => {});
+        console.error('claude: la API contestó', r.status, '— reintento');
+        await new Promise((ok) => setTimeout(ok, ra > 0 ? Math.min(20e3, ra * 1000) : CLAUDE_RETRY_MS)); continue;
+      }
+      return { r, j: await r.json().catch(() => ({})) };
+    } catch (e) {
+      if (attempt < 2) { console.error('claude: falló la conexión (' + e.message + ') — reintento'); await new Promise((ok) => setTimeout(ok, CLAUDE_RETRY_MS)); continue; }
+      throw Object.assign(new Error(e.name === 'TimeoutError' ? 'Claude tardó demasiado en responder. Probá de nuevo.' : 'No pude hablar con Claude. Probá de nuevo en un rato.'), { status: 502 });
+    }
+  }
+}
 // Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
@@ -1624,8 +1646,7 @@ async function claude(system, user0, maxTokens = 1500, opts = {}) {
   await budgetGate(!!opts.bg);
   const effort = effortOf(opts);
   const call = async (model) => {
-    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(claudeBody(model, sys, user, maxTokens, effort)) });
-    return { r, j: await r.json().catch(() => ({})), model };
+    return { ...(await anthropicPost(claudeBody(model, sys, user, maxTokens, effort))), model };
   };
   let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
   // si la cuenta no tiene el modelo barato (o no acepta algún parámetro), se usa el principal
@@ -1749,10 +1770,7 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
   if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
   if (d.idea.length) lines.push('IDEAS DEL USUARIO:', ...d.idea.map((i) => `- ${i.title}: necesita ${(i.needs || []).map((n) => n.label).join(', ')}`));
   const today = localDate();
-  const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
-  if (skip.length) lines.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
-  const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
-  if (nonsense.length) lines.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
+  lines.push(...introMemory(d, names, today));
   // lo de arriba es igual para todas las consultas (va a cache); los encuentros cambian seguido y van aparte
   let tail = '';
   if (withInteractions) {
@@ -1772,16 +1790,32 @@ function brief1(c) {
   if ((ai.seeks || []).length) parts.push('busca: ' + ai.seeks.slice(0, 3).join(', ')); else if (c.seeks) parts.push('busca: ' + String(c.seeks).slice(0, 60));
   return parts.join(' · ');
 }
-async function focusContext(d, focus, { maxContacts = 350, maxFocus = 60 } = {}) {
+// Qué intros ya pasaron (no repetirlas) y qué cruces el usuario dijo que no tienen sentido (para aprender de eso).
+// Lo usan el análisis de la semana y el copiloto.
+function introMemory(d, names, today = localDate()) {
+  const out = [];
+  const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
+  if (skip.length) out.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
+  const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
+  if (nonsense.length) out.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
+  return out;
+}
+// opts.intros: sumar introMemory (el copiloto). Si la red no entra entera (maxContacts), se dice cuántos quedaron afuera:
+// si no, Claude cree que el resumen es toda la red y contesta "no tenés a nadie" sin buscar.
+async function focusContext(d, focus, { maxContacts = 350, maxFocus = 60, intros = false } = {}) {
   const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name]));
   const want = [...new Set([...focus].map(Number))].filter((id) => names[id]).slice(0, maxFocus); const wset = new Set(want);
   const cs = d.contact.slice().sort((a, b) => (wset.has(b.id) - wset.has(a.id)) || (b.closeness || 0) - (a.closeness || 0)).slice(0, maxContacts).sort((a, b) => a.id - b.id);
   const about = await getSetting('about'); const lines = [];
   if (about) lines.push('SOBRE EL USUARIO: ' + about);
-  lines.push('TODA LA RED, RESUMIDA (#id nombre · rubros · dónde vive · c = cercanía de 1 a 5 · etiquetas):', ...cs.map((c) => '- ' + brief1(c)));
+  const fmt = '(#id nombre · rubros · dónde vive · c = cercanía de 1 a 5 · etiquetas)';
+  lines.push(cs.length < d.contact.length
+    ? `LAS ${cs.length} PERSONAS MÁS CERCANAS O MÁS RELEVANTES DE UNA RED DE ${d.contact.length}, RESUMIDAS ${fmt}. Las otras ${d.contact.length - cs.length} no están acá: antes de decir que no hay nadie que sirva, buscalas con buscar_contactos.`
+    : `TODA LA RED, RESUMIDA ${fmt}:`, ...cs.map((c) => '- ' + brief1(c)));
   lines.push('SE CONOCEN ENTRE SÍ (pares de ids): ' + (d.relation.map((r) => `${r.a}-${r.b}`).join(', ') || 'ninguno'));
   const open = d.request.filter((r) => r.status !== 'resuelto');
   if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
+  if (intros) lines.push(...introMemory(d, names));
   const byId = new Map(d.contact.map((c) => [c.id, c]));
   const detail = want.length ? ['FICHAS COMPLETAS DE QUIENES MÁS TIENEN QUE VER CON ESTA CONSULTA (del resto tenés el resumen de arriba):', ...want.map((id) => '- ' + profile(byId.get(id), names))].join('\n') : '';
   return lines.join('\n') + CTX_SPLIT + detail;
@@ -1881,6 +1915,10 @@ async function matchSave(out, d, ctxHash) {
     gaps: out.gaps || [],
     at: new Date().toISOString(), ctxHash,
   };
+  // qué ofrecía y buscaba cada uno cuando Claude lo leyó (una huella, no el texto): si cambia antes del próximo análisis,
+  // la app deja de mostrar esa intro con la razón de Claude y la evalúa con sus reglas
+  const byId = new Map(d.contact.map((c) => [c.id, c]));
+  res.seen = Object.fromEntries([...new Set(res.intros.flatMap((x) => [x.a, x.b]))].filter((id) => byId.has(id)).map((id) => [id, core.profileKey(byId.get(id))]));
   await setSetting('aiMatch', res);
   return res;
 }
@@ -2019,8 +2057,7 @@ async function claudeTurn(body, opts = {}) {
   const effort = effortOf(opts);
   const call = async (model) => {
     const req = { model, max_tokens: MIN_MAX_TOKENS, ...body, system: withLang(body.system, lang) }; if (effort) req.output_config = { effort };
-    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(req) });
-    return { r, j: await r.json().catch(() => ({})), model };
+    return { ...(await anthropicPost(req)), model };
   };
   let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
   if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('copiloto: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); if (out.r.ok) fastBroken = true; }
@@ -2047,7 +2084,22 @@ const AGENT_SYS = SYS_BASE + ` Tenés herramientas para consultar la red del usu
 - Las herramientas que cambian algo (crear, actualizar, registrar, anotar, cerrar, completar, vincular) NO se ejecutan: quedan como propuestas que el usuario confirma con un botón debajo de tu respuesta. Proponé todo lo que el pedido necesita en esta misma vuelta, sin preguntar antes "¿querés que lo anote?". Nunca digas que algo ya quedó hecho: decí que lo dejaste listo para confirmar.
 - Si te piden un mensaje (para avisar, pedir una intro, retomar contacto), escribilo listo para copiar, en el tono del usuario: cálido, corto, sin formalidades.
 - Hablá de la gente por su nombre, nunca por su id. Contestá en texto plano, sin markdown ni asteriscos; para listas usá guiones.
-- Sé breve: lo que hay que hacer y por qué, con nombres concretos. Si en la red no hay nadie que sirva, decilo y sugerí qué tipo de persona sumar.`;
+- Sé breve: lo que hay que hacer y por qué, con nombres concretos. Si en la red no hay nadie que sirva, decilo y sugerí qué tipo de persona sumar.
+- Todo lo que escribas se le muestra al usuario, también lo que escribas antes de usar una herramienta: no narres lo que vas a buscar ("voy a fijarme…"); escribí directamente lo que le sirve.
+- No propongas intros que estén en INTROS YA HECHAS, POSPUESTAS O DESCARTADAS. Si el usuario pide explícitamente volver a intentar una que descartó, pospuso o que no funcionó, registrar_intro necesita reintentar: true.
+- Si te preguntan a quién presentar, mirá primero las SUGERENCIAS DE LA APP (si las hay): salen de un predictor que aprende de lo que el usuario hizo con sus intros. Sumá las tuyas si ves algo mejor y decí de dónde sale cada una.`;
+// Las primeras sugerencias de intros que muestra la app (las calcula el teléfono, con lo que aprendió de tus intros):
+// llegan con el pedido para que el copiloto las use. Solo pares de gente que Claude puede ver (sin privados).
+const SUG_BAND = { alta: 'alta', media: 'media', baja: 'baja' }, ACC_BAND = { probable: 'probable', puede: 'puede ser', dificil: 'difícil' };
+function appSuggestions(list, d) {
+  const names = new Map(d.contact.map((c) => [c.id, c.name]));
+  const rows = (Array.isArray(list) ? list : []).slice(0, 12).map((x) => ({ a: +(x && x.a), b: +(x && x.b), type: ['negocio', 'puntual', 'afinidad'].includes(x && x.type) ? x.type : 'negocio', reason: String((x && x.reason) || '').replace(/\s+/g, ' ').trim().slice(0, 240), pf: +(x && x.pf), pa: +(x && x.pa) }))
+    .filter((x) => names.has(x.a) && names.has(x.b) && x.a !== x.b);
+  if (!rows.length) return '';
+  const pct = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
+  return 'SUGERENCIAS DE LA APP (en este orden; la chance sale del predictor, que aprende de lo que el usuario hizo con sus intros):\n' + rows.map((x) => { const pf = pct(x.pf), pa = pct(x.pa);
+    return `- ${names.get(x.a)} (#${x.a}) × ${names.get(x.b)} (#${x.b}) · ${x.type}${pf != null ? ' · chance de que sirva: ' + SUG_BAND[core.fruitBand(pf)] : ''}${pa != null ? ' · ¿aceptarán?: ' + ACC_BAND[core.acceptBand(pa)] : ''}${x.reason ? ' · ' + x.reason : ''}`; }).join('\n');
+}
 const AGENT_MAX_TURNS = 10;
 app.post('/api/ai/agent', async (req, res, next) => {
   try {
@@ -2056,20 +2108,23 @@ app.post('/api/ai/agent', async (req, res, next) => {
     await aiGate(); // un pedido al copiloto cuenta como una consulta, por más vueltas que dé
     const history = (Array.isArray(req.body.history) ? req.body.history : []).slice(-12).map((h) => ({ role: h && h.role === 'assistant' ? 'assistant' : 'user', content: String((h && h.text) || '').trim().slice(0, 6000) })).filter((h) => h.content);
     while (history.length && history[0].role !== 'user') history.shift();
-    const ctx = (await focusContext(await aiData(), [])).split(CTX_SPLIT)[0];
+    const d = await aiData(); const ctx = (await focusContext(d, [], { intros: true })).split(CTX_SPLIT)[0];
     const day = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date());
-    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.` }];
+    const sugs = appSuggestions(req.body.sugs, d); // cambian más seguido que la red: van después de la marca de cache
+    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.${sugs ? '\n\n' + sugs : ''}` }];
     const messages = [...history, { role: 'user', content: msg }];
     const pending = new Map(); const env = await toolEnv({ dry: true, pending, refs: refsFrom(req.body.refs) });
-    let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; let answer = ''; const said = [];
+    let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; const said = []; let cut = false;
     const fast = (await adminSetting('agentFast')) !== false && agentSimple(msg);
     for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
       markCache(messages);
-      const j = await claudeTurn({ system, messages, tools: tools.forClaude(!!env.pro) }, { route: 'ai/agent', follow: turn > 0, fast });
+      // si una vuelta después de la primera falla (aun con el reintento), se devuelve lo que ya se había armado
+      let j; try { j = await claudeTurn({ system, messages, tools: tools.forClaude(!!env.pro) }, { route: 'ai/agent', follow: turn > 0, fast }); }
+      catch (e) { if (turn > 0 && (actions.length || said.length)) { console.error('copiloto: se cortó en la vuelta', turn + 1, e.message); cut = true; break; } throw e; }
       const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
-      if (text) said.push(text);
+      if (text && said[said.length - 1] !== text) said.push(text);
       const calls = (j.content || []).filter((c) => c.type === 'tool_use');
-      if (j.stop_reason !== 'tool_use' || !calls.length) { answer = text; break; }
+      if (j.stop_reason !== 'tool_use' || !calls.length) break;
       messages.push({ role: 'assistant', content: j.content }); // tal cual llegó (incluye los bloques de razonamiento)
       const results = [];
       for (const c of calls) {
@@ -2086,7 +2141,9 @@ app.post('/api/ai/agent', async (req, res, next) => {
       }
       messages.push({ role: 'user', content: results }); // todos los resultados juntos, en un solo mensaje
     }
-    if (!answer) answer = actions.length ? said.join('\n\n') || 'Te dejo esto listo para confirmar.' : said.join('\n\n') || 'No llegué a una respuesta. Probá con un pedido más concreto.';
+    // la respuesta es todo lo que escribió en todas las vueltas: un mensaje redactado junto con una acción no se pierde
+    let answer = said.join('\n\n') || (actions.length ? req.__('Te dejo esto listo para confirmar.') : req.__('No llegué a una respuesta. Probá con un pedido más concreto.'));
+    if (cut) answer += '\n\n' + req.__('Se cortó la conexión con Claude antes de terminar: te dejo lo que alcancé a armar.');
     bumpAgent({ asks: 1, proposed: actions.length }).catch(() => {});
     res.json({ answer, actions, seq });
   } catch (e) { next(e); }
@@ -2326,7 +2383,9 @@ async function buildDigest(auto = false) {
   if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true, bg: auto }); } catch (e) { console.error('match', e.message); } }
   const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
   const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
-  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
+  // como en la app: si lo que ofrece o busca alguno cambió desde que Claude lo leyó, su razón ya no vale
+  const cById = new Map(d.contact.map((c) => [c.id, c])); const fresh = (id) => !match?.seen || match.seen[+id] === core.profileKey(cById.get(+id));
+  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b)) && fresh(x.a) && fresh(x.b)).slice(0, 3);
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
   const __ = i18n.to(await langNow());

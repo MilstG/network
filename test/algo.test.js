@@ -143,6 +143,68 @@ test('warmPaths: da caminos por gente distinta y el directo una sola vez', () =>
   assert.deepEqual(K.warmPath(contacts, adj, 3, null, null, new Set([1])).path, [0, 2, 3]);
 });
 
+test('warmPaths: otro camino que arranca por otra persona aunque comparta a alguien del medio', () => {
+  const contacts = [{ id: 1, closeness: 5 }, { id: 2, closeness: 5 }, { id: 4, closeness: 1 }, { id: 3, closeness: 1 }];
+  const adj = new Map([[1, new Set([4])], [2, new Set([4])], [4, new Set([1, 2, 3])], [3, new Set([4])]]);
+  const ps = K.warmPaths(contacts, adj, 3, () => 1.2);
+  assert.deepEqual(ps.map((p) => p.path.join('>')), ['0>1>4>3', '0>2>4>3', '0>3']);
+  assert.ok(ps.every((p, i) => !i || p.cost >= ps[i - 1].cost));
+});
+
+test('warmPaths: si escribirle directo sale mejor, igual aparece quién te lo presenta', () => {
+  const contacts = [{ id: 1, closeness: 4 }, { id: 3, closeness: 2 }];
+  const adj = new Map([[1, new Set([3])], [3, new Set([1])]]);
+  assert.deepEqual(K.warmPaths(contacts, adj, 3).map((p) => p.path.join('>')), ['0>3', '0>1>3']);
+  assert.deepEqual(K.warmPath(contacts, adj, 3).path, [0, 3], 'el mejor sigue siendo el directo (empate: gana el directo)');
+  assert.deepEqual(K.warmPath(contacts, adj, 3, null, null, null, { direct: false }).path, [0, 1, 3]);
+  assert.equal(K.warmPaths(contacts, adj, 3, null, null, 1).length, 1, 'con k=1, solo el mejor');
+});
+
+test('warmTree: un solo cálculo da el mismo camino más cálido que buscarlo destino por destino', () => {
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  // la versión de antes (barrido lineal), como referencia
+  const ref = (contacts, adj, t, lc, mc) => {
+    const dist = new Map([[0, 0]]), done = new Set();
+    for (;;) {
+      let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
+      if (u === null) break; done.add(u);
+      (u === 0 ? contacts.map((c) => [c.id, 6 - (c.closeness || 2) + mc(c)]) : [...(adj.get(u) || [])].map((w) => [w, lc(u, w)])).forEach(([w, c]) => { if (best + c < (dist.get(w) ?? Infinity)) dist.set(w, best + c); });
+    }
+    return dist.get(t);
+  };
+  for (let g = 0; g < 5; g++) {
+    const n = 60; const contacts = Array.from({ length: n }, (_, i) => ({ id: i + 1, closeness: 1 + Math.floor(rnd() * 5) }));
+    const adj = new Map(contacts.map((c) => [c.id, new Set()])); const w = new Map();
+    for (let e = 0; e < 150; e++) { const a = 1 + Math.floor(rnd() * n), b = 1 + Math.floor(rnd() * n); if (a === b) continue; adj.get(a).add(b); adj.get(b).add(a); w.set(Math.min(a, b) + '-' + Math.max(a, b), 1 + rnd() * 2.5); }
+    const lc = (a, b) => w.get(Math.min(a, b) + '-' + Math.max(a, b)); const mc = (c) => (c.id % 7) * 0.2 - 0.4;
+    const tree = K.warmTree(contacts, adj, lc, mc);
+    contacts.forEach((c) => {
+      const p = tree.path(c.id); const one = K.warmPath(contacts, adj, c.id, lc, mc);
+      assert.ok(Math.abs(p.cost - ref(contacts, adj, c.id, lc, mc)) < 1e-9);
+      assert.deepEqual(p.path, one.path);
+      const sum = p.path.slice(1).reduce((s, v, i) => s + (i ? lc(p.path[i], v) : 6 - contacts[v - 1].closeness + mc(contacts[v - 1])), 0);
+      assert.ok(Math.abs(sum - p.cost) < 1e-9, 'el costo es la suma de los pasos');
+    });
+  }
+  assert.equal(K.warmTree([], new Map()).path(5), null);
+});
+
+test('askCosts: favores, intros que dieron fruto o no, e intros de los últimos 30 días', () => {
+  const favors = [1, 2, 3].map(() => ({ contactId: 1, dir: 'recibi' })).concat([{ contactId: 2, dir: 'di' }]);
+  const intros = [
+    { a: 2, b: 3, status: 'dio_fruto', date: '2026-01-01' },
+    { a: 3, b: 4, status: 'no_funciono', date: '2026-01-01' },
+    ...[1, 2, 3, 4].map((n) => ({ a: 5, b: 10 + n, status: 'hecha', date: '2026-11-0' + n })),
+    { a: 6, b: 7, status: 'hecha', date: '2026-09-01' }, { a: 6, b: 8, status: 'descartada', why: 'no_sentido', date: '2026-11-05' },
+  ];
+  const m = K.askCosts(favors, intros, '2026-11-10');
+  assert.equal(m.get(1), K.askCost({ owe: 3 })); assert.ok(m.get(1) > 0);
+  assert.ok(m.get(2) < 0, 'una intro que dio fruto ayuda'); assert.ok(m.get(4) > 0, 'una que no funcionó cuesta');
+  assert.equal(m.get(5), K.askCost({ recent: 4 }));
+  assert.equal(m.has(6), false, 'lo de hace más de 30 días y lo descartado no cuentan como recientes');
+  assert.equal(K.startCost('vieja', 1), 3); assert.equal(K.startCost('vigente', -5), -1); assert.equal(K.startCost(null), K.vigenciaCost('sin_registro'));
+});
+
 test('askCost: deberle favores cuesta; intros que dieron fruto con esa persona, ayudan', () => {
   assert.equal(K.askCost({}), 0); assert.equal(K.askCost({ owe: 1 }), 0);
   assert.ok(K.askCost({ owe: 3 }) > 0); assert.ok(K.askCost({ fruits: 2 }) < 0); assert.ok(K.askCost({ failed: 2 }) > 0);
@@ -241,6 +303,45 @@ test('explorar: elige pocos, de los mejores, sin repetir persona, y el mismo dí
   const ids = x.flatMap((y) => [y.a, y.b]); assert.equal(new Set(ids).size, 4, 'no repite persona');
   assert.deepEqual(K.pickExplore([], 2, 'x'), []); assert.equal(K.pickExplore(items, 1, 'x').length, 1);
   const days = new Set(Array.from({ length: 12 }, (_, d) => JSON.stringify(K.pickExplore(items, 1, '2026-11-' + (10 + d))))); assert.ok(days.size > 1, 'rota con los días');
+});
+
+test('matchPair: cada palabra cuenta una vez por par', () => {
+  const pad = Array.from({ length: 20 }, () => tk('', '', 'viajes'));
+  const A = tk('contador'), both = tk('', 'contador', 'contador'), only = tk('', 'contador'), w = K.tokenWeights([A, both, only, ...pad]);
+  const m2 = K.matchPair(A, both, w), m1 = K.matchPair(A, only, w);
+  assert.equal(m2.score, m1.score, 'buscarlo y además interesarle no suma dos veces'); assert.deepEqual(m2.ai, []);
+  const F = tk('fotografía', '', 'fotografía'), G = tk('', '', 'fotografía'); const mf = K.matchPair(F, G, w);
+  assert.deepEqual(mf.ai, ['fotogr']); assert.deepEqual(mf.shared, [], 'lo que ya cruzó con lo que ofrece no vuelve a contar como interés en común');
+  const H = tk('', '', 'pádel, vinos'), I = tk('', '', 'pádel, vinos'); assert.deepEqual(K.matchPair(H, I, w).shared.sort(), ['padel', 'vino'].sort(), 'los intereses en común solos siguen contando');
+});
+
+test('matchOk: dice lo mismo que matchPair en cada nivel, sin recalcular', () => {
+  const items = RED.map((p) => ({ id: p.id, ...tk(p.o, p.s, p.i, p.sf) })); const w = K.tokenWeights(items);
+  for (const [a, b] of K.candidatePairs(items)) for (const lv of ['estricta', 'normal', 'amplia']) {
+    const m = K.matchPair(items[a - 1], items[b - 1], w, lv); assert.equal(K.matchOk(m, lv), m.ok, `${a}-${b} ${lv}`);
+  }
+  assert.equal(K.matchOk(null), false);
+});
+
+test('learnedWeights: "no funcionó" baja las palabras, a la mitad que "no tiene sentido"', () => {
+  const nope = K.learnedWeights([{ status: 'no_funciono', tokens: ['vino'], date: '2026-11-01' }], '2026-11-01');
+  const bad = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['vino'], date: '2026-11-01' }], '2026-11-01');
+  assert.ok(nope('vino') < 1 && nope('vino') > bad('vino'), `${nope('vino')} entre ${bad('vino')} y 1`);
+  assert.equal(K.learnedWeights([{ status: 'descartada', why: 'no-me-animo', tokens: ['vino'] }])('vino'), 1);
+});
+
+test('pickExplore: con boost, prefiere lo que menos se probó', () => {
+  const items = Array.from({ length: 10 }, (_, k) => ({ a: 2 * k + 1, b: 2 * k + 2, p: 0.3 - k * 0.01, fresh: k >= 8 }));
+  const top = (boost) => new Set(K.pickExplore(items, 8, 's', boost).map((x) => x.a));
+  assert.ok(!top(null).has(17) && !top(null).has(19), 'sin boost, los dos últimos no entran');
+  const b = top((x) => (x.fresh ? 1.5 : 1)); assert.ok(b.has(17) && b.has(19), 'con boost, entran');
+});
+
+test('profileKey: cambia con lo que ofrece o busca, no con mayúsculas, tildes ni espacios', () => {
+  const a = { seeks: 'Proveedor de vinos', canHelp: 'Diseño' };
+  assert.equal(K.profileKey(a), K.profileKey({ seeks: '  proveedor   de VINOS ', canHelp: 'diseno', notes: 'otra cosa' }));
+  assert.notEqual(K.profileKey(a), K.profileKey({ ...a, seeks: '' })); assert.notEqual(K.profileKey(a), K.profileKey({ ...a, canHelp: 'Diseño web' }));
+  assert.equal(typeof K.profileKey(null), 'string');
 });
 
 // ---------- calidad: una red de ejemplo con intros buenas y trampas ----------

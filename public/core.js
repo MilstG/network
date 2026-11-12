@@ -368,35 +368,80 @@
   // linkCost(a, b): costo de pasar por el vínculo a-b (por defecto 2; un vínculo fuerte cuesta menos).
   // meCost(c): costo extra de arrancar por c (por ejemplo, si hace mucho que no hablan: ver vigencia).
   // skip: personas por las que no se puede pasar (para buscar otro camino).
-  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null, skip = null) {
-    const dist = new Map([[0, 0]]), prev = new Map(), done = new Set(); const no = (v) => skip && v !== +targetId && skip.has(v);
-    const neighbors = (v) => (v === 0 ? contacts.filter((c) => !no(c.id)).map((c) => [c.id, 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0)]) : [...(adj.get(v) || [])].filter((w) => !no(w)).map((w) => [w, linkCost ? linkCost(v, w) : 2]));
-    for (;;) {
-      let u = null, best = Infinity; dist.forEach((d, v) => { if (!done.has(v) && d < best) { best = d; u = v; } });
-      if (u === null || u === +targetId) break; done.add(u);
-      neighbors(u).forEach(([w, cost]) => { const nd = best + cost; if (nd < (dist.get(w) ?? Infinity)) { dist.set(w, nd); prev.set(w, u); } });
+  // opt.direct = false: no vale escribirle directo a quien buscás (para encontrar quién te lo presenta aunque escribirle
+  // directo salga más barato).
+  // Dijkstra con un montículo; con costos iguales gana a quien se llegó primero, así el resultado no depende del orden
+  // en que salen del montículo.
+  const firstCost = (c, meCost) => 6 - (c.closeness || 2) + (meCost ? meCost(c) : 0);
+  function dijkstra(contacts, adj, linkCost, meCost, skip, targetId = null, opt = {}) {
+    const t = targetId == null ? null : +targetId; const no = (v) => skip && v !== t && skip.has(v);
+    const dist = new Map([[0, 0]]), prev = new Map(), seq = new Map([[0, 0]]), done = new Set(); let n = 1;
+    const H = [];
+    const less = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+    const push = (x) => { H.push(x); let i = H.length - 1; while (i) { const j = (i - 1) >> 1; if (!less(H[i], H[j])) break; [H[i], H[j]] = [H[j], H[i]]; i = j; } };
+    const pop = () => { const top = H[0]; const last = H.pop(); if (H.length) { H[0] = last; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < H.length && less(H[l], H[m])) m = l; if (r < H.length && less(H[r], H[m])) m = r; if (m === i) break; [H[i], H[m]] = [H[m], H[i]]; i = m; } } return top; };
+    const relax = (u, w, nd) => { if (nd < (dist.get(w) ?? Infinity)) { dist.set(w, nd); prev.set(w, u); if (!seq.has(w)) seq.set(w, n++); push([nd, seq.get(w), w]); } };
+    push([0, 0, 0]);
+    while (H.length) {
+      const [d, , u] = pop(); if (done.has(u) || d > dist.get(u)) continue; done.add(u);
+      if (u === t) break;
+      if (u === 0) contacts.forEach((c) => { if (!no(c.id) && !(opt.direct === false && c.id === t)) relax(0, c.id, d + firstCost(c, meCost)); });
+      else (adj.get(u) || []).forEach((w) => { if (!no(w)) relax(u, w, d + (linkCost ? linkCost(u, w) : 2)); });
     }
-    if (!dist.has(+targetId)) return null;
-    const path = [+targetId]; while (path[0] !== 0) path.unshift(prev.get(path[0]));
-    return { path, cost: dist.get(+targetId) };
+    return { dist, prev };
   }
-  // Hasta k caminos por gente distinta, del más cálido al menos: por si el primero no puede o no contesta.
-  // Cada camino nuevo evita a quienes ya hicieron de puente en los anteriores. El último recurso (escribirle directo,
-  // sin nadie en el medio) aparece una sola vez.
+  // El camino hasta targetId dentro de un árbol ya calculado (ver warmTree), o null.
+  function pathIn(tree, targetId) {
+    const t = +targetId; if (!t || !tree.dist.has(t)) return null;
+    const path = [t]; while (path[0] !== 0) path.unshift(tree.prev.get(path[0]));
+    return { path, cost: tree.dist.get(t) };
+  }
+  function warmPath(contacts, adj, targetId, linkCost = null, meCost = null, skip = null, opt = {}) {
+    return pathIn(dijkstra(contacts, adj, linkCost, meCost, skip, targetId, opt), targetId);
+  }
+  // Todos los caminos más cálidos desde vos de una vez: el origen es siempre el mismo, así que alcanza con calcularlo una
+  // vez por cambio en los datos y después pedirle cada destino con pathIn (o con .path(id)).
+  function warmTree(contacts, adj, linkCost = null, meCost = null) {
+    const tree = dijkstra(contacts, adj, linkCost, meCost, null);
+    return { ...tree, path: (id) => pathIn(tree, id) };
+  }
+  // Hasta k caminos, del más cálido al menos: por si el primero no puede o no contesta. Cada camino que pasa por alguien
+  // arranca por una persona distinta (a quién le pedís la intro) y no vuelve a pasar por quienes ya abrieron un camino
+  // antes; los del medio sí se pueden repetir. Escribirle directo, sin nadie en el medio, aparece una sola vez, y aunque
+  // salga más barato no tapa a quién te lo puede presentar.
   function warmPaths(contacts, adj, targetId, linkCost = null, meCost = null, k = 3) {
-    const out = []; const skip = new Set();
-    while (out.length < k) {
-      const p = warmPath(contacts, adj, targetId, linkCost, meCost, skip); if (!p) break;
-      const mid = p.path.slice(1, -1);
-      if (out.some((q) => q.path.join('-') === p.path.join('-'))) break;
-      out.push(p); if (!mid.length) break; mid.forEach((v) => skip.add(v));
+    const t = +targetId; const c = contacts.find((x) => x.id === t);
+    const out = c ? [{ path: [0, t], cost: firstCost(c, meCost) }] : [];
+    const skip = new Set();
+    for (let i = 0; i < k; i++) {
+      const p = warmPath(contacts, adj, t, linkCost, meCost, skip, { direct: false }); if (!p) break;
+      out.push(p); skip.add(p.path[1]);
     }
-    return out;
+    return out.map((p, i) => [p, i]).sort((a, b) => a[0].cost - b[0].cost || a[1] - b[1]).map((x) => x[0]).slice(0, k);
   }
   // Cuánto cuesta pedirle algo a alguien, además de la cercanía: si ya le debés favores cuesta más; si las intros que
   // pasaron por esa persona dieron fruto, menos. owe: favores que recibiste menos los que diste; fruits/failed: intros.
   // recent: cuántas intros le pediste o le hiciste en los últimos 30 días (la primera no cuesta; después, cada una suma).
   const askCost = ({ owe = 0, fruits = 0, failed = 0, recent = 0 } = {}) => Math.round((Math.min(1, Math.max(0, owe - 1) * 0.35) - Math.min(0.8, fruits * 0.3) + Math.min(0.6, failed * 0.2) + Math.min(0.9, Math.max(0, recent - 1) * 0.3)) * 100) / 100;
+  // askCost de cada persona a partir de los favores y las intros (lo mismo para la app, el copiloto y la red extendida).
+  // today: 'aaaa-mm-dd' para contar las intros de los últimos 30 días. → Map id → costo (solo quien tiene algo)
+  function askCosts(favors, intros, today) {
+    const m = new Map(); const at = (x) => m.get(+x) || m.set(+x, { owe: 0, fruits: 0, failed: 0, recent: 0 }).get(+x);
+    const t = Date.parse(String(today || '').slice(0, 10)) || Date.now();
+    (favors || []).forEach((f) => { if (f && f.contactId != null) at(f.contactId).owe += f.dir === 'recibi' ? 1 : -1; });
+    (intros || []).forEach((i) => {
+      if (!i) return;
+      const k = i.status === 'dio_fruto' ? 'fruits' : i.status === 'no_funciono' || (i.status === 'descartada' && !i.why) ? 'failed' : null;
+      const d = Date.parse(String(i.date || '').slice(0, 10));
+      const recent = !['descartada', 'pospuesta'].includes(i.status) && !isNaN(d) && (t - d) / 864e5 <= 30;
+      [i.a, i.b].forEach((x) => { if (x == null) return; if (k) at(x)[k]++; if (recent) at(x).recent++; });
+    });
+    const out = new Map(); m.forEach((v, id) => { const c = askCost(v); if (c) out.set(id, c); });
+    return out;
+  }
+  // Costo extra de arrancar un camino por alguien: la vigencia del vínculo más lo que cuesta pedirle (askCost).
+  // Nunca baja de -1, así que arrancar por alguien nunca sale gratis.
+  const startCost = (v, ask = 0) => Math.max(-1, vigenciaCost(v) + (+ask || 0));
 
   // ---------- geometría del mapa ----------
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -797,17 +842,24 @@
   // Coincidencias entre dos personas (ta, tb: {o, s, i} = ofrece, busca, le interesa) y si alcanzan para sugerir la intro.
   // Lo que uno ofrece y el otro busca es lo que más pesa; "le interesa" o intereses en común piden al menos 2 coincidencias.
   // ta.sf / tb.sf (opcional): cuánto vale lo que busca cada uno según qué tan al día está (seeksFactor).
+  // ¿Alcanza para sugerir la intro en ese nivel? (lo mismo que matchPair(...).ok, sin volver a calcular las coincidencias)
+  const matchOk = (m, level = 'normal') => { const L = SUG_LEVELS[level] || SUG_LEVELS.normal; return !!m && (m.biz >= L.biz || (m.soft >= L.soft && m.distinct >= L.minSoft)); };
   function matchPair(ta, tb, w, level = 'normal') {
-    const L = SUG_LEVELS[level] || SUG_LEVELS.normal;
     // palabra principal en las dos frases: vale entero; en una sola: 0,6; solo como acompañante en ambas: 0,35
     const isHead = (H, t) => (H ? H.has(t) : true);
     const sum = (arr, H1, H2) => arr.reduce((acc, h) => acc + h.k * ((w(h.a) + w(h.b)) / 2) * (isHead(H1, h.a) && isHead(H2, h.b) ? 1 : isHead(H1, h.a) || isHead(H2, h.b) ? 0.6 : 0.35), 0);
-    const hab = hits(ta.o, tb.s, ta.oh, tb.sh), hba = hits(tb.o, ta.s, tb.oh, ta.sh), hai = hits(ta.o, tb.i, ta.oh, tb.ih), hbi = hits(tb.o, ta.i, tb.oh, ta.ih), hsh = hits(ta.i, tb.i, ta.ih, tb.ih);
+    // cada palabra cuenta una vez por par: si B busca "contador" y además le interesa, lo que ofrece A no suma dos veces;
+    // y un interés de B que ya cruzó con lo que ofrece A no vuelve a contar como interés en común
+    const hab = hits(ta.o, tb.s, ta.oh, tb.sh), hba = hits(tb.o, ta.s, tb.oh, ta.sh);
+    const oA = new Set(hab.map((h) => h.a)), oB = new Set(hba.map((h) => h.a));
+    const hai = hits(ta.o, tb.i, ta.oh, tb.ih).filter((h) => !oA.has(h.a)), hbi = hits(tb.o, ta.i, tb.oh, ta.ih).filter((h) => !oB.has(h.a));
+    const iB = new Set(hai.map((h) => h.b)), iA = new Set(hbi.map((h) => h.b));
+    const hsh = hits(ta.i, tb.i, ta.ih, tb.ih).filter((h) => !iA.has(h.a) && !iB.has(h.b));
     const side = (hs) => hs.map((h) => h.a);
     const ab = side(hab), ba = side(hba), ai = side(hai), bi = side(hbi), shared = side(hsh);
     const biz = 3 * (sum(hab, ta.oh, tb.sh) * (tb.sf ?? 1) + sum(hba, tb.oh, ta.sh) * (ta.sf ?? 1)), help = sum(hai, ta.oh, tb.ih) + sum(hbi, tb.oh, ta.ih), aff = 0.8 * sum(hsh, ta.ih, tb.ih);
     const distinct = new Set([...ab, ...ba, ...ai, ...bi, ...shared]).size;
-    const ok = biz >= L.biz || (help + aff >= L.soft && distinct >= L.minSoft);
+    const ok = matchOk({ biz, soft: help + aff, distinct }, level);
     // lo que se guarda para aprender: las palabras de los dos lados
     const both = [...new Set([hab, hba, hai, hbi, hsh].flat().flatMap((h) => [h.a, h.b]))];
     return { ab, ba, ai, bi, shared, score: biz + help + aff, ok, biz, soft: help + aff, distinct, both, stale: !!((hab.length && (tb.sf ?? 1) < 1) || (hba.length && (ta.sf ?? 1) < 1)) };
@@ -822,12 +874,14 @@
   // que dio fruto. Antes cada descarte multiplicaba ×0,6 todas las palabras del par, para siempre y según el orden.
   // Ahora es una cuenta con suavizado: la culpa de un descarte se reparte entre las palabras del par (1/√n), lo viejo
   // pesa menos (mitad por año) y no depende del orden. Devuelve un factor entre 0,2 y 1,5 (1 = no aprendió nada).
+  // Una intro que se hizo y "no funcionó" también baja esas palabras, a la mitad: puede haber sido por las personas y
+  // no por el cruce (lo mismo que ya cuentan el cruce de rubros y el predictor).
   function learnedWeights(intros, today) {
     const st = new Map();
     (intros || []).forEach((i) => {
-      const good = i.status === 'dio_fruto', bad = i.status === 'descartada' && i.why === 'sin-sentido';
+      const good = i.status === 'dio_fruto', nope = i.status === 'no_funciono', bad = nope || (i.status === 'descartada' && i.why === 'sin-sentido');
       if ((!good && !bad) || !Array.isArray(i.tokens) || !i.tokens.length) return;
-      const k = (good ? valueWeight(i) : 1) * decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
+      const k = (good ? valueWeight(i) : nope ? 0.5 : 1) * decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
       i.tokens.forEach((t) => { const x = st.get(t) || { g: 0, b: 0 }; if (good) x.g += k; else x.b += k; st.set(t, x); });
     });
     const f = new Map();
@@ -835,6 +889,14 @@
     const fn = (t) => f.get(t) || 1;
     fn.entries = [...f.entries()]; // para mostrar qué aprendió
     return fn;
+  }
+
+  // Huella corta de lo que alguien ofrece y busca (lo que escribió quien lo cargó o la persona misma): para saber si
+  // cambió desde que Claude analizó la red. Igual con mayúsculas, tildes o espacios de más.
+  function profileKey(c) {
+    const t = [c && c.seeks, c && c.canHelp].map((x) => norm(x).replace(/\s+/g, ' ').trim()).join('|');
+    let h = 2166136261; for (let k = 0; k < t.length; k++) { h ^= t.charCodeAt(k); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(36);
   }
 
   // ---------- variedad: que una sola persona no ocupe media lista ----------
@@ -956,8 +1018,11 @@
   // Para aprender de lo que hoy no se sugeriría: de los cruces que no llegan al nivel elegido, elige hasta n para mostrar
   // marcados como "para probar". Los mejores de esos, rotando con la fecha (seed), así no son siempre los mismos ni
   // cambian cada vez que abrís la pantalla. items: [{a, b, p}]
-  function pickExplore(items, n = 2, seed = '') {
-    const pool = (items || []).slice().sort((x, y) => y.p - x.p || x.a - y.a || x.b - y.b).slice(0, 8); if (!pool.length) return [];
+  // boost(x) (opcional): cuánto más vale probar ese cruce (por ejemplo, gente con la que todavía no hay intros: es de
+  // lo que menos se sabe).
+  function pickExplore(items, n = 2, seed = '', boost = null) {
+    const v = (x) => x.p * (boost ? boost(x) : 1);
+    const pool = (items || []).slice().sort((x, y) => v(y) - v(x) || x.a - y.a || x.b - y.b).slice(0, 8); if (!pool.length) return [];
     let h = 2166136261; for (const ch of String(seed)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } h >>>= 0;
     const out = []; const used = new Set();
     for (let k = 0; k < pool.length && out.length < n; k++) { const x = pool[(h + k * 3) % pool.length]; if (used.has(x)) continue; if (out.some((y) => y.a === x.a || y.b === x.b || y.a === x.b || y.b === x.a)) continue; used.add(x); out.push(x); }
@@ -1200,5 +1265,5 @@
   // así que nunca salen de la red de quien los cargó (red extendida, agentes, cuentas colectivas, archivo compartido).
   const SAMPLE_TAG = 'ejemplo';
   const isSample = (c) => !!c && Array.isArray(c.tags) && c.tags.includes(SAMPLE_TAG);
-  return { SAMPLE_TAG, isSample, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, askCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { SAMPLE_TAG, isSample, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

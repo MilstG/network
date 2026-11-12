@@ -18,14 +18,15 @@ function reply(j) {
       const last = j.messages[j.messages.length - 1]; const results = Array.isArray(last.content) && last.content.some((c) => c.type === 'tool_result');
       const q = typeof last.content === 'string' ? last.content : last.content.filter((c) => c.type === 'text').map((c) => c.text).join(' '); let out = { content: [{ type: 'text', text: 'Respuesta lenta de prueba.' }], stop_reason: 'end_turn' };
       if (results) out = { content: [{ type: 'text', text: 'Encontré a ' + (JSON.stringify(last.content).match(/Caro Chef/) || ['nadie'])[0] + '. Te dejé listo el contacto y el pendiente.' }], stop_reason: 'end_turn' };
-      else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
+      else if (/anotá/.test(q)) out = { content: [{ type: 'thinking', thinking: '', signature: 'x' }, { type: 'text', text: 'Mensaje listo para Nico: ¡Hola Nico! Un gusto haberte conocido.' }, { type: 'tool_use', id: 't1', name: 'buscar_contactos', input: { consulta: 'cocina' } }, { type: 'tool_use', id: 't2', name: 'crear_contacto', input: { nombre: 'Nico Nuevo', rol: 'sommelier' } }, { type: 'tool_use', id: 't3', name: 'crear_pendiente', input: { titulo: 'Escribirle a Nico', contacto_id: 'a1' } }], stop_reason: 'tool_use' };
       return { out, ms: /lento/.test(q) ? 1500 : 0 };
     }
     let text = 'Brief de prueba.'; const slow = /lento/.test(msg);
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
-    else if (/mejor conector/.test(msg)) text = JSON.stringify({ intros: [], ideas: [], gaps: [] });
+    else if (/mejor conector/.test(msg)) { const zo = +(msg.match(/#(\d+) Zoe Sommelier/) || [])[1], iv = +(msg.match(/#(\d+) Iván Bodega/) || [])[1];
+      text = JSON.stringify({ intros: zo && iv ? [{ a: zo, b: iv, type: 'negocio', reason: 'Zoe trae vinos naturales que la bodega de Iván necesita.', score: 9 }] : [], ideas: [], gaps: [] }); }
     else if (/Armá su ficha de contacto/.test(sys)) { const ana = +(msg.match(/(\d+): Ana Abre/) || [])[1]; text = JSON.stringify(/crucé a Beto/.test(msg) ? { name: 'Beto Local', methods: [{ type: 'email', value: 'beto@local.com' }], canHelp: 'alquileres', closeness: 2 } : { name: 'Juan Pérez', rubros: [{ name: 'Legal', role: 'abogado societario' }], canHelp: 'armar sociedades para startups', city: 'Buenos Aires', country: 'Argentina', methods: [{ type: 'whatsapp', value: '+5491155551234' }, { type: 'email', value: 'juan@estudio.com' }, { type: 'fax', value: '123' }], birthday: '3/4', closeness: 2, introducedById: ana, notes: 'Lo conocí en el cumple de Ana' }); }
     else if (/qué contactos de su red hacen algo/.test(msg)) { const id = +(msg.match(/#(\d+) Caro/) || [])[1]; text = JSON.stringify({ understood: 'gente de cocina', related: ['gastronomía'], matches: [{ id, fit: 'hace', why: 'Es chef y busca socio gastronómico', via: null }, { id: 99999, fit: 'hace', why: 'no existe' }], seekers: [], missing: '' }); }
     else if (/JSON/.test(sys)) text = JSON.stringify({ why: 'x', message: 'Hola, te escribo por lo que hablamos.', toA: 'a', toB: 'b', group: 'g', candidates: [], targetIds: [] });
@@ -70,19 +71,23 @@ const mock = http.createServer((req, res) => {
     }
     if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
     const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
-    calls.push({ kind: 'message', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1 });
+    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1 });
+    // API sobrecargada una vez: el servidor tiene que reintentar solo
+    // se cae después de proponer: el copiloto tiene que devolver lo que alcanzó a armar
+    if (j.tools && /\(cortar\)/.test(JSON.stringify(j.messages || '')) && /tool_result/.test(JSON.stringify(j.messages.at(-1) || ''))) return json({ type: 'error', error: { type: 'api_error', message: 'Internal' } }, 500);
+    if (j.tools && /\(sobrecarga\)/.test(JSON.stringify(j.messages || '')) && !ext.overloaded) { ext.overloaded = 1; return json({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }, 529); }
     const { out, ms } = reply(j); setTimeout(() => json({ ...out, model: j.model, usage: USAGE }), ms);
   });
 });
 
-const hoursOk = (iso) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > 47 && h <= 48; };
+const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CLAUDE_RETRY_MS: '200', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -303,9 +308,35 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.click('[data-act=chatdo][data-k=all]'); await wait(1200);
     { const dd = await data(); const nico = dd.contacts.find((c) => c.name === 'Nico Nuevo'); const tk = nico && dd.tasks.find((t) => t.contactId === nico.id && t.title === 'Escribirle a Nico');
       ok(!!nico && !!tk && await p.locator('.chat-act:has-text("Hecho")').count() === 2, 'al confirmar crea el contacto y el pendiente que dependía de él');
+    ok(await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.answer:has-text("Te dejé listo el contacto")').count() === 1, 'lo que escribió antes de usar una herramienta (un mensaje redactado) también se muestra');
+    { const sys = calls.filter((c) => c.tools).at(-1)?.sys || '';
+      ok(sys.includes('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS') && sys.includes('SUGERENCIAS DE LA APP'), 'el copiloto sabe qué intros ya pasaron y ve las sugerencias de la app'); }
       if (tk) await api('DELETE', '/api/task/' + tk.id); if (nico) await api('DELETE', `/api/contact/${nico.id}?hard=1`); }
     await p.click('[data-act=chatnew]'); await wait(300);
     ok(await p.locator('.msg').count() === 0 && await p.locator('[data-act=chatq]').count() >= 3, '"Nueva" empieza otra conversación');
+    await p.fill('#chat-q', '¿Qué tengo hoy? (sobrecarga)'); await p.click('#fchat button[type=submit]'); await wait(2000);
+    ok(ext.overloaded === 1 && await p.locator('.answer').count() === 1 && await p.locator('.msg.err').count() === 0, 'si la API de Claude está sobrecargada, reintenta sola y contesta');
+    await p.click('[data-act=chatnew]'); await wait(300);
+    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier (cortar)'); await p.click('#fchat button[type=submit]'); await wait(2500);
+    ok(await p.locator('.answer:has-text("Se cortó la conexión con Claude")').count() === 1 && await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.chat-act').count() === 2, 'si Claude se cae después de proponer, quedan el texto y las acciones que ya había armado');
+    await p.click('[data-act=chatnew]'); await wait(300);
+
+    console.log('Sugerencias: lo de Claude que quedó viejo y las intros que llegan sin señales');
+    { const zoe = await api('POST', '/api/contact', { name: 'Zoe Sommelier', closeness: 3, canHelp: 'vinos naturales' });
+      const ivan = await api('POST', '/api/contact', { name: 'Iván Bodega', closeness: 3, seeks: 'proveedor de vinos', seeksAt: days(0) });
+      await api('POST', '/api/ai/match');
+      const card = () => p.locator('.card:has-text("Zoe Sommelier × Iván Bodega")');
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      ok(await card().count() === 1 && /bodega de Iván necesita/.test(await card().innerText()), 'la intro que propuso Claude aparece con su razón');
+      await api('PUT', '/api/contact/' + ivan.id, { ...ivan, seeks: '', seeksAt: days(0) });
+      await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      ok(await card().count() === 0, 'si lo que busca cambió desde que Claude lo leyó, su razón deja de mostrarse (y las reglas ya no la sugieren)');
+      const it = await api('POST', '/api/intro', { a: zoe.id, b: ivan.id, type: 'negocio', reason: 'Desde el copiloto', date: days(0), status: 'propuesta', source: 'copiloto' });
+      ok(!it.sig, 'la intro del copiloto llega sin señales');
+      await p.reload(); await wait(1500);
+      { const got = (await data()).intros.find((i) => i.id === it.id);
+        ok(!!got && got.sig && got.sig.bf === 1 && typeof got.sig.pf === 'number' && Array.isArray(got.tokens), 'la app le completa las señales y las palabras la primera vez que la ve'); }
+      await api('DELETE', `/api/contact/${zoe.id}?hard=1`); await api('DELETE', `/api/contact/${ivan.id}?hard=1`); await api('POST', '/api/ai/match'); }
 
     console.log('Ritmo por persona');
     await p.goto(U + '#/contacto/' + ana.id); await wait(500);
@@ -606,9 +637,11 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       d = await data(); const sm = (d.members || [])[0]; const sj = JSON.stringify(sm);
       ok(s1.status < 300 && sm.people.length === before && !sj.includes('Zulma') && !sj.includes('Empresa De Muestra') && !sj.includes('capital de muestra'), 'los contactos de ejemplo de tu invitada no aparecen en tu red extendida');
       // la app guarda la red extendida y solo la vuelve a pedir si cambió la clave: una clave de antes de esta regla tiene que traerla de nuevo
-      const stale = await api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent('clave-vieja'));
-      const fresh = await api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent(d.membersKey));
-      ok(Array.isArray(stale.members) && stale.members.length === 1 && !('members' in fresh), 'quien tenía guardada la red extendida de antes la recibe de nuevo; si no cambió, no viaja');
+      // la clave cambia de verdad si algo toca esas redes en el medio (el etiquetado automático llega por lotes): se
+      // compara contra la clave que se acaba de recibir y, si cambió entre las dos llamadas, se vuelve a probar
+      const all = (mk) => api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent(mk));
+      let stale, fresh; for (let k = 0; k < 5; k++) { stale = await all('clave-vieja'); fresh = await all(stale.membersKey); if (fresh.membersKey === stale.membersKey) break; await wait(300); }
+      ok(Array.isArray(stale.members) && stale.members.length === 1 && fresh.membersKey === stale.membersKey && !('members' in fresh), 'quien tenía guardada la red extendida de antes la recibe de nuevo; si no cambió, no viaja');
       await msend('DELETE', `/api/contact/${s1.body.id}?hard=1`); }
     await p.reload(); await wait(1500); await p.fill('#xq', 'arquitecta'); await wait(400);
     ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').getAttribute('data-n') === 'Inés Arquitecta', 'y la intro se pide por nombre');
@@ -721,6 +754,33 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
         // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
+      { // nada queda abierto para siempre, la misma búsqueda no se repite y no te ofrecen a quien ya tenés
+        const sql = async (q, args) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); try { return await c.query(q, args); } finally { await c.end(); } };
+        const drop = (need) => sql(`DELETE FROM items WHERE kind='quest' AND data->>'need'=$1`, [need]); // fuera del cupo del mes para lo que sigue
+        const arq = (await proOf()).quests.find((q) => /arquitecta de locales/.test(q.need)); const used = (await proOf()).quota.used;
+        const again = await post('/api/pro/quest', { need: 'una arquitecta para locales gastronómicos' });
+        ok(again.status === 200 && again.body.existing === true && again.body.id === arq.id && (await proOf()).quota.used === used, 'la misma búsqueda con otras palabras, mientras sigue abierta, devuelve esa y no gasta otra');
+        const vito = (await msend('POST', '/api/contact', { name: 'Vito Vitralista', closeness: 4, canHelp: 'vitrales artesanales', methods: [{ type: 'phone', value: '+54 11 4444 7788' }] })).body;
+        await msend('PUT', '/api/pro/settings', { mode: 'ask' });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /vitrales/.test(x.need));
+        ok(!!pre && hoursOk(pre.deadline, 72), 'quien tiene que dar su OK ve el plazo: 72 horas');
+        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,deadline}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        let vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 0 && vq.waiting === false && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
+        await drop('alguien que haga vitrales artesanales'); await msend('PUT', '/api/pro/settings', { mode: 'auto' });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 1 && vq.offers[0].state === 'disponible', 'con el dueño respondiendo solo, hay camino');
+        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,availUntil}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
+        await drop('alguien que haga vitrales artesanales');
+        const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 0 && vq.waiting === false, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
+        await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);

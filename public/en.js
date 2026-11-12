@@ -2581,5 +2581,12 @@
   "Actualizó su ficha": "Updated their profile",
   "{0} actualizó su ficha": "{0} updated their profile",
   "Contá al menos qué hacés o qué buscás": "Say at least what you do or what you're looking for",
+  "confirmada": "confirmed",
+  "Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.": "You already had a similar search open: it's that one, and it didn't use another search.",
+  "Claude tardó demasiado en responder. Probá de nuevo.": "Claude took too long to answer. Try again.",
+  "No pude hablar con Claude. Probá de nuevo en un rato.": "I couldn't reach Claude. Try again in a while.",
+  "Te dejo esto listo para confirmar.": "Here's what I've set up for you to confirm.",
+  "No llegué a una respuesta. Probá con un pedido más concreto.": "I couldn't get to an answer. Try a more specific request.",
+  "Se cortó la conexión con Claude antes de terminar: te dejo lo que alcancé a armar.": "The connection with Claude dropped before it finished: here's what I managed to put together.",
   };
 });
