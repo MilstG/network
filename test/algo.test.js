@@ -293,6 +293,45 @@ test('explorar: elige pocos, de los mejores, sin repetir persona, y el mismo dí
   const days = new Set(Array.from({ length: 12 }, (_, d) => JSON.stringify(K.pickExplore(items, 1, '2026-11-' + (10 + d))))); assert.ok(days.size > 1, 'rota con los días');
 });
 
+test('matchPair: cada palabra cuenta una vez por par', () => {
+  const pad = Array.from({ length: 20 }, () => tk('', '', 'viajes'));
+  const A = tk('contador'), both = tk('', 'contador', 'contador'), only = tk('', 'contador'), w = K.tokenWeights([A, both, only, ...pad]);
+  const m2 = K.matchPair(A, both, w), m1 = K.matchPair(A, only, w);
+  assert.equal(m2.score, m1.score, 'buscarlo y además interesarle no suma dos veces'); assert.deepEqual(m2.ai, []);
+  const F = tk('fotografía', '', 'fotografía'), G = tk('', '', 'fotografía'); const mf = K.matchPair(F, G, w);
+  assert.deepEqual(mf.ai, ['fotogr']); assert.deepEqual(mf.shared, [], 'lo que ya cruzó con lo que ofrece no vuelve a contar como interés en común');
+  const H = tk('', '', 'pádel, vinos'), I = tk('', '', 'pádel, vinos'); assert.deepEqual(K.matchPair(H, I, w).shared.sort(), ['padel', 'vino'].sort(), 'los intereses en común solos siguen contando');
+});
+
+test('matchOk: dice lo mismo que matchPair en cada nivel, sin recalcular', () => {
+  const items = RED.map((p) => ({ id: p.id, ...tk(p.o, p.s, p.i, p.sf) })); const w = K.tokenWeights(items);
+  for (const [a, b] of K.candidatePairs(items)) for (const lv of ['estricta', 'normal', 'amplia']) {
+    const m = K.matchPair(items[a - 1], items[b - 1], w, lv); assert.equal(K.matchOk(m, lv), m.ok, `${a}-${b} ${lv}`);
+  }
+  assert.equal(K.matchOk(null), false);
+});
+
+test('learnedWeights: "no funcionó" baja las palabras, a la mitad que "no tiene sentido"', () => {
+  const nope = K.learnedWeights([{ status: 'no_funciono', tokens: ['vino'], date: '2026-11-01' }], '2026-11-01');
+  const bad = K.learnedWeights([{ status: 'descartada', why: 'sin-sentido', tokens: ['vino'], date: '2026-11-01' }], '2026-11-01');
+  assert.ok(nope('vino') < 1 && nope('vino') > bad('vino'), `${nope('vino')} entre ${bad('vino')} y 1`);
+  assert.equal(K.learnedWeights([{ status: 'descartada', why: 'no-me-animo', tokens: ['vino'] }])('vino'), 1);
+});
+
+test('pickExplore: con boost, prefiere lo que menos se probó', () => {
+  const items = Array.from({ length: 10 }, (_, k) => ({ a: 2 * k + 1, b: 2 * k + 2, p: 0.3 - k * 0.01, fresh: k >= 8 }));
+  const top = (boost) => new Set(K.pickExplore(items, 8, 's', boost).map((x) => x.a));
+  assert.ok(!top(null).has(17) && !top(null).has(19), 'sin boost, los dos últimos no entran');
+  const b = top((x) => (x.fresh ? 1.5 : 1)); assert.ok(b.has(17) && b.has(19), 'con boost, entran');
+});
+
+test('profileKey: cambia con lo que ofrece o busca, no con mayúsculas, tildes ni espacios', () => {
+  const a = { seeks: 'Proveedor de vinos', canHelp: 'Diseño' };
+  assert.equal(K.profileKey(a), K.profileKey({ seeks: '  proveedor   de VINOS ', canHelp: 'diseno', notes: 'otra cosa' }));
+  assert.notEqual(K.profileKey(a), K.profileKey({ ...a, seeks: '' })); assert.notEqual(K.profileKey(a), K.profileKey({ ...a, canHelp: 'Diseño web' }));
+  assert.equal(typeof K.profileKey(null), 'string');
+});
+
 // ---------- calidad: una red de ejemplo con intros buenas y trampas ----------
 // Cada cambio al motor tiene que mantener (o subir) cuántas de las primeras sugerencias son buenas.
 function suggest(people, level = 'normal') {

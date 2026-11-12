@@ -1883,6 +1883,10 @@ async function matchSave(out, d, ctxHash) {
     gaps: out.gaps || [],
     at: new Date().toISOString(), ctxHash,
   };
+  // qué ofrecía y buscaba cada uno cuando Claude lo leyó (una huella, no el texto): si cambia antes del próximo análisis,
+  // la app deja de mostrar esa intro con la razón de Claude y la evalúa con sus reglas
+  const byId = new Map(d.contact.map((c) => [c.id, c]));
+  res.seen = Object.fromEntries([...new Set(res.intros.flatMap((x) => [x.a, x.b]))].filter((id) => byId.has(id)).map((id) => [id, core.profileKey(byId.get(id))]));
   await setSetting('aiMatch', res);
   return res;
 }
@@ -2328,7 +2332,9 @@ async function buildDigest(auto = false) {
   if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true, bg: auto }); } catch (e) { console.error('match', e.message); } }
   const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
   const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
-  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
+  // como en la app: si lo que ofrece o busca alguno cambió desde que Claude lo leyó, su razón ya no vale
+  const cById = new Map(d.contact.map((c) => [c.id, c])); const fresh = (id) => !match?.seen || match.seen[+id] === core.profileKey(cById.get(+id));
+  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b)) && fresh(x.a) && fresh(x.b)).slice(0, 3);
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
   const __ = i18n.to(await langNow());

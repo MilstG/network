@@ -151,6 +151,7 @@ async function reload(full) {
   } else S.data = normData(rest);
   S.sync = { at: syncAt, trash: trashKey, full: partial ? sy.full : Date.now() };
   invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now(), sync: S.sync });
+  backfillSignals();
 }
 async function save(kind, obj) {
   // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
@@ -225,11 +226,25 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
-const introExists = (a, b) => S.data.intros.some((i) => introLive(i) && pairKey(i.a, i.b) === pairKey(a, b));
+// qué pares ya tienen intro (una sola pasada por cambio en los datos, no una por cada par que se evalúa)
+let _ie = null;
+const introExists = (a, b) => (_ie || (_ie = new Set(S.data.intros.filter(introLive).map((i) => pairKey(i.a, i.b))))).has(pairKey(a, b));
+// Lo que propuso Claude, por par. Solo vale mientras lo que ofrecen y buscan los dos siga igual que cuando lo leyó
+// (aiMatch.seen: una huella por persona); si alguno cambió, ese par se evalúa con las reglas hasta el próximo análisis.
+// Los análisis de antes de la huella se comparan con la fecha en que se tocó lo que busca.
+let _aim = null;
+function aiPairs() {
+  if (_aim) return _aim; _aim = new Map(); const m = S.data.aiMatch; if (!m) return _aim;
+  const day = String(m.at || '').slice(0, 10);
+  const fresh = (c) => (m.seen ? m.seen[c.id] === K.profileKey(c) : !c.seeksAt || !day || c.seeksAt <= day);
+  (m.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (a && b && fresh(a) && fresh(b)) _aim.set(pairKey(a.id, b.id), x); });
+  return _aim;
+}
+const aiOf = (a, b) => aiPairs().get(pairKey(a, b)) || null;
 
 let _tok = null;
 function T(c) {
@@ -267,7 +282,7 @@ function whoSolves(need, excludeId) {
 function pairInfo(a, b, level = sugLevel()) {
   if (related(a.id, b.id)) return { score: 0.3, type: 'conocidos', reason: __('Ya se conocen.'), ok: false };
   const m = K.matchPair(T(a), T(b), wordWeight, level); const { ab, ba, ai, bi, shared } = m;
-  const aiS = (S.data.aiMatch?.intros || []).find((x) => pairKey(x.a, x.b) === pairKey(a.id, b.id));
+  const aiS = aiOf(a.id, b.id);
   const aiOk = aiS && (+aiS.score || 6) >= K.SUG_LEVELS[level].ai;
   const score = m.score + (aiOk ? 2 + (+aiS.score || 6) / 5 : 0);
   let type = 'afinidad', reason = '';
@@ -290,7 +305,7 @@ const collective = () => _co || (_co = K.collectiveRate(S.data.settings?.collect
 function pairSignals(a, b, type, pre) {
   const A = C(a), B = C(b); if (!A || !B) return null;
   const m = pre?.m || K.matchPair(T(A), T(B), wordWeight, 'amplia');
-  const aiS = pre ? null : (S.data.aiMatch?.intros || []).find((x) => pairKey(x.a, x.b) === pairKey(A.id, B.id));
+  const aiS = pre ? null : aiOf(A.id, B.id);
   const adj = adjacency(); const nb = adj.get(B.id); const cm = nb ? [...(adj.get(A.id) || [])].filter((x) => nb.has(x)).length : 0;
   const acs = [acceptOf(A.id), acceptOf(B.id)].filter((x) => x != null);
   const sig = { v: 1, biz: r2(m.biz), soft: r2(m.soft), ai: pre ? pre.ai : aiS ? +aiS.score || 6 : 0, cl: ((A.closeness || 2) + (B.closeness || 2)) / 2, fr: (LINK_FRESH[vigOf(A).link] + LINK_FRESH[vigOf(B).link]) / 2, cm,
@@ -324,6 +339,22 @@ let _fm = null;
 const fruit = () => _fm || (_fm = K.fruitModel([...S.data.intros.filter((i) => i.sig), ...ignoredSugs()], { today: today() }));
 let _am = null; // ¿van a decir que sí?: otro modelo, que aprende de quién aceptó y quién no
 const accept = () => _am || (_am = K.acceptModel(S.data.intros.filter((i) => i.sig), { today: today() }));
+// Las intros que no se cargaron desde la app (el copiloto, el conector, el bot de Discord, la red de agentes) llegan sin
+// señales ni palabras, y sin eso el predictor, lo que aprende por palabra y "¿Acierta?" no las ven. La primera vez que
+// la app las ve se completan, si son de los últimos 3 días: así las señales son casi las de ese momento. Se calculan
+// como si esas intros todavía no existieran (si no, se contarían a sí mismas en el cansancio y en quién dijo que sí).
+const BACKFILL_DAYS = 3; const _bf = new Set();
+function backfillSignals() {
+  if (S.offline) return;
+  const todo = S.data.intros.filter((i) => i.id && !i.sig && !_bf.has(i.id) && i.date && daysSince(i.date) <= BACKFILL_DAYS && C(i.a) && C(i.b)).slice(0, 20);
+  if (!todo.length) return; todo.forEach((i) => _bf.add(i.id));
+  const all = S.data.intros; const skip = new Set(todo); let ready = [];
+  try {
+    S.data.intros = all.filter((i) => !skip.has(i)); invalidate();
+    ready = todo.map((i) => { const sig = pairSignals(i.a, i.b, i.type); return sig ? { i, sig: { ...sig, bf: 1 }, tokens: Array.isArray(i.tokens) && i.tokens.length ? i.tokens : pairTokens(i.a, i.b) } : null; }).filter(Boolean);
+  } catch (_) { /* sin señales: quedan como estaban */ } finally { S.data.intros = all; invalidate(); }
+  ready.forEach(({ i, sig, tokens }) => api('PUT', `/api/intro/${i.id}`, { ...i, sig, tokens }).then(() => { Object.assign(i, { sig, tokens }); invalidate(); }).catch(() => {}));
+}
 // Una vez por día anota cuáles sugerencias te mostró (las primeras), con sus señales. Sin esto solo se sabría de las
 // que tocaste; las que ignorás también dicen algo.
 function logShown(list) {
@@ -337,24 +368,27 @@ let _sugs = null; let _ob = null;
 // los cruces de rubros que te dieron fruto suben; los que descartaste, bajan
 const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : ''), today()));
 function computeSuggestions(level) {
-  const cs = S.data.contacts; const out = []; const maybe = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
+  const cs = S.data.contacts; const out = []; const near = []; const seen = new Set(); const L = K.SUG_LEVELS[level]; const AMP = K.SUG_LEVELS.amplia;
   // Las de Claude y las de reglas van en una sola escala. Se ordena por la chance de que acepten y además sirva (p).
   const item = (a, b, type, reason, pre, ai) => { const sig = pairSignals(a.id, b.id, type, pre); const p = Math.round(sig.pf * sig.pa * 1000) / 1000; return { a: a.id, b: b.id, type, reason, sig, pf: sig.pf, pa: sig.pa, p, score: p, ...(ai ? { ai: true } : {}) }; };
-  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push(item(a, b, x.type || 'negocio', x.reason, { m: K.matchPair(T(a), T(b), wordWeight, 'amplia'), ai: +x.score || 6 }, true)); });
+  aiPairs().forEach((x, k) => { const a = C(x.a), b = C(x.b); if (related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(k); out.push(item(a, b, x.type || 'negocio', x.reason, { m: K.matchPair(T(a), T(b), wordWeight, 'amplia'), ai: +x.score || 6 }, true)); });
   // Solo se evalúan los pares que comparten alguna palabra (o un sinónimo) entre ofrece/busca/le interesa
   for (const [ia, ib] of K.candidatePairs(cs.map((c) => ({ id: c.id, ...T(c) })))) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
     const p = pairInfo(a, b, level);
     if (p.ok && p.reason) { out.push(item(a, b, p.type, p.reason, { m: p.m, ai: p.ai })); continue; }
-    // no llega al nivel elegido, pero en "amplia" sí: candidata a "para probar"
-    if (level !== 'amplia' && maybe.length < 400) { const w = pairInfo(a, b, 'amplia'); if (w.ok && w.reason) maybe.push(item(a, b, w.type, w.reason, { m: w.m, ai: w.ai })); }
+    // no llega al nivel elegido, pero en "amplia" sí: candidata a "para probar" (se mira el puntaje, sin recalcular)
+    if (level !== 'amplia' && (K.matchOk(p.m, 'amplia') || (+(aiOf(a.id, b.id) || {}).score || 0) >= AMP.ai)) near.push({ a, b, s: p.m.score });
   }
   // variedad: cada vez que alguien ya apareció, su próxima sugerencia baja (una persona no ocupa media lista)
   const list = K.diversify(out.sort((p, q) => q.p - p.p || pairKey(p.a, p.b).localeCompare(pairKey(q.a, q.b))).slice(0, 300), { key: 'p', max: 40 });
   // explorar: hasta dos cruces que hoy no sugeriría, marcados "para probar" y lejos de los primeros lugares. Sin esto
-  // el predictor solo aprende de lo que ya pone arriba.
-  K.pickExplore(maybe, 2, today()).forEach((x, n) => list.splice(Math.min(list.length, 4 + n * 5), 0, { ...x, explore: true, sig: { ...x.sig, ex: 1 } }));
+  // el predictor solo aprende de lo que ya pone arriba. Se eligen entre los mejores de toda la red (no entre los
+  // primeros que aparecen, que eran siempre de tus contactos más viejos), y suma probar con gente sin intros todavía.
+  const maybe = near.sort((x, y) => y.s - x.s || pairKey(x.a.id, x.b.id).localeCompare(pairKey(y.a.id, y.b.id))).slice(0, 40)
+    .map(({ a, b }) => { const w = pairInfo(a, b, 'amplia'); return w.ok && w.reason ? item(a, b, w.type, w.reason, { m: w.m, ai: w.ai }) : null; }).filter(Boolean);
+  K.pickExplore(maybe, 2, today(), (x) => (x.sig && x.sig.ac == null ? 1.25 : 1)).forEach((x, n) => list.splice(Math.min(list.length, 4 + n * 5), 0, { ...x, explore: true, sig: { ...x.sig, ex: 1 } }));
   return list;
 }
 // Todas (con las de "para probar") para la lista de Conectar; el resto de la app usa solo las firmes.
@@ -1548,7 +1582,7 @@ function vCon() {
   }
   if (f !== 'puntual') {
     const sugs = suggestionsAll().filter((s) => f === 'todas' || s.type === f);
-    logShown(sugs.slice(0, 8));
+    if (f === 'todas') logShown(sugs.slice(0, 8)); // lo que se deja pasar cuenta en la lista de siempre, no en una filtrada
     b += `<div class="sec-row"><div class="section">${__('Deberían conocerse · {0}', sugs.length)}</div>${S.ai ? `<button class="btn sm" data-act="aimatch">${__('{0} Pensar con IA', I.spark)}</button>` : ''}</div>`;
     if (S.data.aiMatch?.at) b += `<div class="tiny muted" style="margin:-4px 0 8px">${__('Claude analizó tu red el {0}.', fmtDate(S.data.aiMatch.at.slice(0, 10)))}</div>`;
     b += sugs.length ? sugs.slice(0, 15).map((s) => { const a = C(s.a), c = C(s.b); const tc = s.type === 'afinidad' ? ['var(--tv-bg)', 'var(--tv)', __('Afinidad')] : s.type === 'puntual' ? ['var(--tt-bg)', 'var(--tt)', __('Puntual')] : ['var(--ta-bg)', 'var(--ta)', __('Negocio')]; return `<div class="card col"><div class="row">${av(a, 'sm')}<span class="dash"></span>${av(c, 'sm')}</div><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="small" style="color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(a.name)} × ${esc(c.name)}</b> — ${esc(s.reason)}</div><div class="col" style="gap:4px;align-items:flex-end"><span class="tag" style="background:${tc[0]};color:${tc[1]}">${tc[2]}</span>${s.ai ? aiBadge : ''}${s.explore ? `<span class="tag">${__('Para probar')}</span>` : ''}</div></div><div class="tiny muted">${__('Chance de que sirva:')} <b style="color:${{ alta: 'var(--green)', media: 'var(--amber)', baja: 'var(--mut)' }[K.fruitBand(s.pf)]}">${__(K.fruitBand(s.pf))}</b> · ${__('¿Aceptarán?')} <b style="color:${{ probable: 'var(--green)', puede: 'var(--amber)', dificil: 'var(--mut)' }[K.acceptBand(s.pa)]}">${{ probable: __('probable'), puede: __('puede ser'), dificil: __('difícil') }[K.acceptBand(s.pa)]}</b>${s.explore ? `<br>${__('De esta no estoy seguro: lo que hagas con ella me enseña.')}` : ''}</div><div class="row"><button class="btn sm amber grow" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">${__('Presentar')}</button><button class="btn sm" data-act="dismiss" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}" aria-label="${__('Descartar')}">${I.x}</button></div></div>`; }).join('')
