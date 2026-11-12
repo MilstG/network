@@ -22,18 +22,27 @@
   const refresh = async () => { await loadPro(true); };
 
   // ---------- lo que te toca decidir ----------
-  const INBOX_TITLE = { pre: __('Tu agente necesita tu OK'), vouch: __('Te piden que respondas por alguien'), hold: __('Te piden una presentación') };
+  // A quién puede elegir el dueño cuando su agente no encontró a nadie (el servidor lo vuelve a comprobar)
+  const offerable = () => S.data.contacts.filter((c) => c.name && !c.private && !c.noOffer && !c.deletedAt && !c.host && !c.memberId && !c.peerNode && !window.RedCore.isSample(c)).sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || a.name.localeCompare(b.name));
+  const normName = (v) => String(v || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const INBOX_TITLE = { pre: __('Tu agente necesita tu OK'), blind: __('¿Conocés a alguien?'), vouch: __('Te piden que respondas por alguien'), hold: __('Te piden una presentación') };
   function inboxCard(x, i) {
     const who = x.kind === 'vouch' ? __('{0} quiere llegar a alguien por vos', esc(x.who)) : __('{0} busca', esc(x.who));
-    return `<button class="banner" style="margin:0 0 8px" data-act="pro-open" data-i="${i}"><b>${INBOX_TITLE[x.kind]}</b><br>${who}: "${esc(x.need)}"${x.deadline ? `<br><span class="tiny">${__('Vence en {0} h', hoursLeft(x.deadline))}</span>` : ''}</button>`;
+    return `<button class="banner" style="margin:0 0 8px" data-act="pro-open" data-i="${i}"><b>${INBOX_TITLE[x.blind ? 'blind' : x.kind]}</b><br>${who}: "${esc(x.need)}"${x.deadline ? `<br><span class="tiny">${__('Vence en {0} h', hoursLeft(x.deadline))}</span>` : ''}</button>`;
   }
   const candRow = (c, pickable, first) => `<label class="card row" style="margin:0 0 6px;cursor:${pickable ? 'pointer' : 'default'}">${pickable ? `<input type="radio" name="pro-cand" value="${c.id}" ${first ? 'checked' : ''} style="width:20px;height:20px;flex:none">` : ''}<span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(c.what || __('Sin rubro cargado'))}</div>${c.note ? `<div class="tiny" style="color:var(--amber)">${__('Ojo: {0}', esc(c.note))}</div>` : ''}${c.unknown ? `<div class="tiny" style="color:var(--amber)">${__('No tenés nada anotado con {0}: presentalo solo si lo conocés.', esc(firstName(c.name)))}</div>` : ''}</span></label>`;
   function sheetInbox(i) {
     const x = (S.pro.inbox || [])[i]; if (!x) return;
     const act = (ok, label, cls = '', extra = '') => `<button class="btn grow ${cls}" data-act="pro-answer" data-q="${x.q}" data-o="${x.o}" data-ok="${ok ? 1 : 0}"${extra}>${label}</button>`;
-    let b = `<h2>${INBOX_TITLE[x.kind]}</h2>`;
+    let b = `<h2>${INBOX_TITLE[x.blind ? 'blind' : x.kind]}</h2>`;
     b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div><div class="tiny muted">${esc(x.reason)}</div></div>`;
-    if (x.kind === 'pre') {
+    if (x.kind === 'pre' && x.blind) {
+      b += `<p class="sub">${__('Tu agente no encontró a nadie con lo que tenés anotado: a mucha gente de tu agenda la tenés solo con nombre y teléfono. Si conocés a alguien que encaje, elegilo.')}</p>
+      <div class="card col"><label for="pro-who">${__('¿A quién presentarías?')}</label><input id="pro-who" list="pro-names" autocomplete="off" placeholder="${__('Un nombre de tu red')}"><datalist id="pro-names">${offerable().map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
+      <label for="pro-what">${__('¿Qué hace? (opcional, queda en su ficha)')}</label><input id="pro-what" maxlength="200" placeholder="${__('Ej: abogada laboral, tiene un estudio')}"></div>
+      <p class="sub">${__('Si elegís a alguien, solo se entera de que hay un camino por vos. No ve nombres. Si decís que no, no se entera de nada.')}</p>
+      <div class="row">${act(false, __('No conozco a nadie'))}${act(true, __('Decirle que hay camino'), 'primary', ' data-blind="1"')}</div>`;
+    } else if (x.kind === 'pre') {
       b += `<div class="section">${__('En tu red encajan · solo lo ves vos')}</div>${x.candidates.map((c) => candRow(c, false)).join('') || `<div class="small muted">${__('Ya no hay nadie que encaje.')}</div>`}
       <p class="sub">${__('Si aceptás, solo se entera de que hay un camino por vos. No ve nombres. Si decís que no, no se entera de nada.')}</p>
       <div class="row">${act(false, __('Ahora no'))}${act(true, __('Decirle que hay camino'), 'primary')}</div>`;
@@ -136,6 +145,11 @@
         case 'pro-answer': {
           const body = { q: +d.q, o: +d.o, ok: d.ok === '1', spam: d.spam === '1' };
           if (d.pick) { const c = document.querySelector('input[name="pro-cand"]:checked'); if (!c) return toast(__('Elegí a quién presentar')); body.candidate = +c.value; }
+          if (d.blind) {
+            const v = normName(document.getElementById('pro-who')?.value); const c = v && offerable().find((x) => normName(x.name) === v);
+            if (!c) return toast(__('Elegí a alguien de tu red'));
+            body.candidate = c.id; body.what = String(document.getElementById('pro-what')?.value || '').trim();
+          }
           el.disabled = true; const r = await api('POST', '/api/pro/answer', body); closeSheet(); await refresh();
           if (r.intro) { await reload().catch(() => {}); toast(__('La intro quedó armada en Conectar'), { label: __('Ver'), fn: () => go('conectar') }); } else toast(body.ok ? __('Listo') : __('Respondido'));
           return;

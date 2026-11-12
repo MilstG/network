@@ -21,6 +21,8 @@ const QUEST_BASE = 3, QUEST_MAX = 10; // búsquedas por mes: base, y tope con lo
 const PAIR_CAP = 20; // consultas por mes de una persona al agente de otra
 const DUP = 0.6; // parecido (Jaccard) a partir del cual dos pedidos cuentan como el mismo
 const FORWARD_MIN = 0.4, AUTO_MIN = 0.35; // confianza mínima para pasar un pedido / para contestar sin preguntar
+// "¿Conocés a alguien?": si en una red casi todo es nombre y teléfono, el agente no puede buscar; le pregunta al dueño.
+const BLIND_BLANKS = 5, BLIND_WEEK = 2; // a partir de cuántos contactos sin datos, y como mucho cuántas veces por semana
 const SALES = /\b(vender(le|les)?|ofrecer(le|les)? (mi|mis|nuestro|nuestra|un|una)|clientes? para (mi|nuestro|nuestra)|compradores? para|promocionar)\b/i;
 
 // ---------- piezas puras (se prueban sin base) ----------
@@ -77,14 +79,17 @@ function namesSomeone(need, contacts) { const nw = new Set(words(need)); return 
 function pinpoints(need, contacts) {
   const nw = new Set(words(need)); if (nw.size < 2) return false; let n = 0;
   for (const c of contacts) {
-    const co = words(c.company); if (!co.length || !co.every((x) => nw.has(x))) continue;
-    const role = new Set(((c.rubros || []).flatMap((r) => words(r && r.role))).filter((x) => !co.includes(x)));
+    const h = core.hintsOf(c); // lo que se deduce de cómo lo agendó (mail de la empresa, "Juan - CFO") también lo señala
+    const co = words(c.company || h.company); if (!co.length || !co.every((x) => nw.has(x))) continue;
+    const role = new Set(([...(c.rubros || []).flatMap((r) => words(r && r.role)), ...words(h.role)]).filter((x) => !co.includes(x)));
     if ([...role].some((x) => nw.has(x)) && ++n > 1) return false;
   }
   return n === 1;
 }
 // Dos pedidos dichos con sinónimos ("abogado" / "legal") son el mismo: se comparan por concepto
 const sameAsk = (a, b) => jaccard(core.canon(a || []), core.canon(b || []));
+// Sin nada de qué hace: ni rubro, ni empresa, ni qué ofrece, ni etiquetas, ni una pista en cómo lo agendaste
+const blankProfile = (c) => { const h = core.hintsOf(c); return !((c.rubros || []).some((r) => r && (r.name || r.role)) || c.canHelp || c.company || (c.ai && ((c.ai.offers || []).length || (c.ai.sectors || []).length)) || h.role || h.company); };
 // A quién podría ofrecer un agente: con nombre, no privado, que no pidió quedar afuera, que no es de ejemplo ni otro nodo
 const offerable = (c) => !!c.name && !c.deletedAt && !c.private && !c.noOffer && !core.isSample(c) && !c.host && !c.memberId && !c.peerNode;
 // Historia real del dueño con esa persona: un encuentro (los mails cuentan, si conectó el correo), una presentación que ya
@@ -193,14 +198,14 @@ module.exports = function makeAgents(d) {
   async function candidates(uid, need, skip = []) {
     return runAs(uid, async () => {
       const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
-      if (namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [] };
+      if (namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [], blank: 0 };
       const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn();
       const ok = cs.filter((c) => offerable(c) && !skip.includes(c.id));
       let hace = []; try { hace = core.whoDoes(need, ok, { places: [...new Set(ok.flatMap((c) => [c.city, c.country]).filter(Boolean))] }).hace; } catch (_) { /* pedido raro: no hay nadie */ }
       const by = new Map(ok.map((c) => [c.id, c]));
       // primero a quien el dueño tiene más cerca y con el vínculo más al día
       const list = hace.map((x) => by.get(+x.id)).filter(Boolean).map((c) => ({ id: c.id, cl: c.closeness || 2, topic: topicOf(c), v: vig(c), ...(known(c, m.n.get(c.id) || 0, intros.get(c.id) || 0) ? {} : { u: true }) }));
-      return { probe: false, list: rankCands(list).slice(0, 6) };
+      return { probe: false, list: rankCands(list).slice(0, 6), blank: ok.filter(blankProfile).length };
     });
   }
   // Los candidatos de una oferta, con nombre: solo para el dueño de esa red. En el orden del agente, y con un aviso si el
@@ -225,6 +230,15 @@ module.exports = function makeAgents(d) {
     let answer = !net.probe && net.list.length > 0;
     if (answer && !dup && noisy(await noiseSecret(), [holder, asker, core.canon(tks).sort().join(' ')], NOISE)) answer = false;
     ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
+    // Nadie encaja con lo anotado, pero casi toda la red es nombre y teléfono: el dato no está, la memoria del dueño sí.
+    // Solo para quien le pide directo (no a dos saltos ni en nombre de otro), de gente por la que responde, pocas veces por
+    // semana y nunca dos veces por el mismo pedido (queda anotado como "no"). Quien busca no se entera de nada salvo que el
+    // dueño elija a alguien.
+    if (!answer && !net.probe && !net.list.length && !dup && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
+      const week = Date.now() - 7 * 864e5;
+      const recent = (ctx.Q || []).filter((q) => Date.parse(q.at) > week).reduce((n, q) => n + (q.offers || []).filter((o) => o.blind && o.holder === holder).length, 0);
+      if (recent < BLIND_WEEK && trustOf(ctx.L.get(holder + '>' + asker), { prior: await priorOf(holder, asker, ctx.P) }) >= FORWARD_MIN) return { holder, via, strength: 'conocido', cands: [], topic: '', state: 'preguntando', blind: true };
+    }
     if (!answer) return null;
     // en quién confía el dueño: en quien pregunta o, a dos saltos, en quien se lo pasa (y ese en quien pregunta)
     const near = via.length ? via[via.length - 1] : asker;
@@ -253,7 +267,7 @@ module.exports = function makeAgents(d) {
   async function createQuest(asker, need0, opts = {}) {
     const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
     if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
-    const ctx = { P: await people(), L: await ledger(), logs: await rowsOf('questlog') }; const Q = await quests();
+    const Q = await quests(); const ctx = { P: await people(), L: await ledger(), logs: await rowsOf('questlog'), Q, behalf: !!opts.behalf };
     if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
     const maxHop = Math.min(2, opts.maxHop || 2); const fresh = await newcomer(asker, ctx);
     const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
@@ -281,7 +295,7 @@ module.exports = function makeAgents(d) {
     const answers = (await Promise.all(slots)).filter(Boolean);
     const offers = answers.flatMap((a) => a.offers); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
-    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: tx('Tu agente necesita tu OK'), body: tx('{0} busca: {1}', o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName, need.slice(0, 90)) }));
+    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: o.blind ? tx('¿Conocés a alguien?') : tx('Tu agente necesita tu OK'), body: tx('{0} busca: {1}', o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName, need.slice(0, 90)) }));
     return quest;
   }
   const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength, state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || null, why: ro.why || '' });
@@ -308,7 +322,7 @@ module.exports = function makeAgents(d) {
       const base = { q: q.id, o: o.id, need: q.need, hops: hop2 ? 2 : 1, deadline: o.deadline || null };
       const near = hop2 ? o.via[o.via.length - 1] : q.from;
       const why = async (n) => reasonOf(ctx.L.get(me + '>' + n), ctx.P.get(n)?.name, { history: await historyWith(uid, n, ctx.P), topic: o.topic });
-      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, kind: 'pre', who: hop2 ? `Un contacto de ${voucher}` : askerName, voucher: hop2 ? voucher : q.behalf ? voucher : '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
+      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, kind: 'pre', ...(o.blind ? { blind: true } : {}), who: hop2 ? `Un contacto de ${voucher}` : askerName, voucher: hop2 ? voucher : q.behalf ? voucher : '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
       else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) out.push({ ...base, kind: 'vouch', who: askerName, reason: await why(q.from) });
       else if (o.state === 'elegida' && o.holder === me && (!hop2 || (o.vouch || {})[o.via[0]])) out.push({ ...base, kind: 'hold', who: askerName, voucher: voucher || '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
     }
@@ -350,6 +364,7 @@ module.exports = function makeAgents(d) {
     const ctx = { P: await people(), L: await ledger() }; const ok = !!body.ok; const hop2 = (o.via || []).length > 0; const askerName = q.behalf || ctx.P.get(q.from)?.name || 'Alguien';
     const first = firstOf(o);
     if (o.holder === me && o.state === 'preguntando') { // ¿le decimos que hay un camino?
+      if (ok && o.blind) await blindPick(uid, q, o, body, ctx); // "¿conocés a alguien?": el dueño elige de toda su red
       o.state = ok ? 'disponible' : 'oculta'; // si no, quien busca no se entera de nada
       if (ok) notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
     } else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) { // responder por quien busca
@@ -367,6 +382,21 @@ module.exports = function makeAgents(d) {
       }
     } else throw fail('Eso ya fue contestado.', 409);
     await save('quest', q.id, q); return { ok: true, state: o.state, intro: o.intro || null };
+  }
+  // A quién eligió el dueño cuando su agente no encontró a nadie: tiene que ser alguien de su red que se pueda ofrecer (no
+  // quien busca ni quien responde por él). Lo que cuenta de qué hace queda en la ficha, si no había nada: la red se completa
+  // sola a medida que se usa. Es "cercano" solo si hay historia y lo tiene cerca y al día; si no, "conocido".
+  async function blindPick(uid, q, o, body, ctx) {
+    const cand = +body.candidate; const what = String(body.what || '').trim().replace(/\s+/g, ' ').slice(0, 200);
+    const skip = []; for (const n of [q.from, ...(o.via || [])]) { const c = await contactFor(uid, n, ctx.P); if (c) skip.push(c); }
+    const c = cand && !skip.includes(cand) ? await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id=$1`, [cand])).rows.map((r) => ({ id: r.id, ...r.data }))[0]) : null;
+    if (!c || !offerable(c)) throw fail('Elegí a quién de tu red presentarías.');
+    await runAs(uid, async () => {
+      if (what && !c.canHelp) { await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1 AND kind='contact'`, [c.id, { canHelp: what }]); c.canHelp = what; }
+      const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn();
+      o.strength = known(c, m.n.get(c.id) || 0, intros.get(c.id) || 0) ? strengthOf([{ cl: c.closeness || 2, v: vig(c) }], !!ctx.P.get(U(uid))?.vig) : 'conocido';
+    });
+    o.cands = [c.id]; o.topic = topicOf(c);
   }
   // Al aceptar, la presentación se arma en la Red de quien presenta y sigue como cualquier intro (mensaje, link para responder, seguimiento)
   async function makeIntro(uid, q, o, cand, ctx) {
@@ -516,4 +546,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

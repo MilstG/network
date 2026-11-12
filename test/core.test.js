@@ -581,3 +581,30 @@ test('isSample: reconoce los contactos de ejemplo por su lista', () => {
   const real = contacts.filter((c) => !K.isSample(c));
   assert.deepEqual(K.collectiveCounts([{ a: 1, b: 2, type: 'negocio', status: 'dio_fruto' }], real), {}, 'una intro con un contacto de ejemplo no suma a las cuentas colectivas');
 });
+
+test('pistas: a qué se dedica alguien que solo tiene nombre y teléfono, por cómo lo agendaste', () => {
+  const h = (name, email) => K.hintsOf({ name, ...(email ? { methods: [{ type: 'email', value: email }] } : {}) });
+  assert.equal(h('Juan Plomero').role, 'plomero');
+  assert.equal(h('Marta (abogada)').role, 'abogada');
+  assert.equal(h('Laura - Mercado Libre').role, 'Mercado Libre');
+  assert.equal(h('Arq. Pérez').role, 'arquitecto');
+  assert.equal(h('Cdora Gómez').role, 'contadora');
+  assert.equal(h('Ana, contadora').role, 'contadora');
+  assert.equal(h('Pedro Herrero').role, '', 'un apellido que también es oficio, con mayúscula, es apellido');
+  assert.equal(h('Pedro herrero').role, 'herrero');
+  assert.equal(h('Gómez, Pedro').role, '', '"Apellido, Nombre" no es una pista');
+  assert.equal(h('María José').role, '');
+  assert.equal(h('Ana López', 'ana@globant.com').company, 'globant', 'el mail de trabajo dice la empresa');
+  assert.equal(h('Caro', 'caro@estudio-lopez.com.ar').company, 'estudio lopez');
+  assert.equal(h('Beto', 'beto@gmail.com').company, '', 'un mail gratuito no dice nada');
+  assert.equal(h('Beto', 'beto@hotmail.com.ar').company, '');
+  // y con eso se encuentra a la gente, sin tocar lo que cargaste
+  const cs = [{ id: 1, name: 'Juan Plomero' }, { id: 2, name: 'Marta (abogada)' }, { id: 3, name: 'Ana López', methods: [{ type: 'email', value: 'ana@globant.com' }] }, { id: 4, name: 'Pedro Herrero' }];
+  const ids = (q) => K.whoDoes(q, cs).hace.map((x) => x.id);
+  assert.deepEqual(ids('necesito un plomero'), [1]);
+  assert.deepEqual(ids('asesoría legal'), [2], 'con sinónimos, como lo demás');
+  assert.deepEqual(ids('alguien de Globant'), [3]);
+  assert.deepEqual(ids('un herrero'), []);
+  assert.equal(K.whoDoes('necesito un plomero', cs).hace[0].hits[0].f, 'pista');
+  assert.equal(cs[0].rubros, undefined, 'el contacto no cambia');
+});

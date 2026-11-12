@@ -254,6 +254,11 @@ Candidates are matched to the need locally (in v0, `core.whoDoes`: synonyms, neg
 closeness minus a penalty for a cold relationship and for stale profile or stale "looking for". At most six are kept.
 **None of this leaves the holder**; it only decides whether there is a path and its strength.
 
+Matching also reads **hints** from how the owner saved a contact, for contacts that are only a name and a phone
+number: a descriptor in the name ("Marta (abogada)", "Laura - Globant", "Juan Plomero", "Arq. Pérez") and the company
+in a work email domain (`ana@globant.com`, never webmail). Hints are derived at match time and never stored. Rule 6
+of [§6.1](#61-refusals-silent-the-holder-returns-nothing) (pinpointing) MUST consider hints too.
+
 ### 6.3 Answer modes
 
 Each owner picks one:
@@ -273,7 +278,28 @@ no meetings are recorded, closeness alone decides). Otherwise `acquaintance`. A 
 whether they are in touch with people gets closeness-only strength. Strength is the only relationship quality that
 leaves a node, and it has two values on purpose.
 
-### 6.5 Forwarding
+### 6.5 Asking the owner when the data can't answer
+
+If no candidate matches, the holder's network may simply be undocumented: imported address books are mostly names and
+phone numbers. Instead of staying silent, the holder MAY create a **blind** offer (`asking`, no candidates) that asks
+its owner "do you know someone?". All of these MUST hold:
+
+- nothing matched and the ask was not refused (§6.1);
+- the ask comes directly from the asker (hop 1, not forwarded and not on someone's behalf);
+- the holder's network has at least **5** offerable contacts with no profile data and no hints;
+- the holder's trust in the asker is ≥ 0.4;
+- the owner got fewer than **2** blind asks in the last 7 days;
+- the ask is not a repeat (§6.1 rule 4). It is logged as unanswered, so rephrasing it never prompts the owner again.
+
+The owner may pick any offerable contact from their whole network (not the asker or the voucher) and optionally say
+what that person does, which is saved to the contact if it had nothing, so the next ask matches without help. Only
+then does the seeker see an offer. Its strength is `acquaintance` unless the picked contact is known, close and fresh.
+If the owner declines, the offer becomes `hidden`, as in any ask.
+
+This trades a little more exposure of the need (the owner reads asks their data couldn't match) for a network that
+fills itself in as it is used.
+
+### 6.6 Forwarding
 
 A hop-1 node MAY forward the ask to its own peers when:
 
@@ -367,7 +393,7 @@ owner.
 |---|---|---|
 | **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; why a holder declined. |
 | **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
-| **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. | The seeker's network; other offers in the quest. |
+| **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. With a blind ask (§6.5), also needs its data couldn't match. | The seeker's network; other offers in the quest. |
 | **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
 | **Other installation** | The need text, the seeker's display name, and coarse answers. | Any contact list, trust value, or relationship date. |
 
@@ -464,6 +490,8 @@ them.
 | Trust prior / unknown link | 0.6 | `score`, `LINK_PRIOR` |
 | Trust half-life | 365 days | `TRUST_HALF_MS` |
 | Candidates kept per holder | 6 | `candidates` |
+| Blind ask: bare contacts needed | 5 | `BLIND_BLANKS` |
+| Blind asks per owner per 7 days | 2 | `BLIND_WEEK` |
 | Need length | 8–300 chars | `createQuest` |
 | Ask log retention | 60 days | `tick` |
 | Remote poll interval | ≥ 60 s | `PRO_SYNC_MS` |
@@ -478,7 +506,9 @@ them.
 | Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `sameAsk`, `noisy`, `SALES` |
 | Candidates (§6.2) | `offerable`, `known`, `eligible`, `candidates`, `rankCands`, `priority` |
 | Modes, strength (§6.3–6.4) | `prefs`, `autoOk`, `strengthOf` |
-| Forwarding (§6.5) | `createQuest` |
+| Hints (§6.2) | `core.hintsOf`, `core.whoDoes` |
+| Blind asks (§6.5) | `blankProfile`, `ask`, `blindPick` |
+| Forwarding (§6.6) | `createQuest` |
 | Consent (§7) | `answer`, `makeIntro`; `/si/:token` and `/api/public/optin/:token` |
 | Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
 | Quotas (§9) | `quotaOf`, `quotaMax`, `newcomer` |

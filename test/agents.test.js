@@ -130,3 +130,13 @@ test('caminos: cada salto de más descuenta, así uno directo le gana a uno de d
   assert.ok(A.offerScore(0.7, [0.9]) > A.offerScore(0.7, [0.3]), 'cuenta cuánto confía el del medio en quien presenta');
   assert.equal(A.offerScore(0.5, [null]), 0.5 * A.HOP * 0.6, 'si no se sabe (otra red), cuenta el punto de partida');
 });
+test('"¿conocés a alguien?": qué cuenta como un contacto sin datos', () => {
+  assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'phone', value: '1155550000' }] }), true, 'solo nombre y teléfono');
+  assert.equal(A.blankProfile({ name: 'Raúl Plomero' }), false, 'una pista en el nombre ya alcanza para buscar');
+  assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'email', value: 'r@acme.com' }] }), false, 'el mail de trabajo dice la empresa');
+  assert.equal(A.blankProfile({ name: 'Raúl', canHelp: 'impuestos' }), false);
+  assert.equal(A.blankProfile({ name: 'Raúl', rubros: [{ name: 'Seguros', role: '' }] }), false);
+  assert.equal(A.blankProfile({ name: 'Raúl', ai: { offers: ['seguros'] } }), false);
+  assert.ok(A.BLIND_BLANKS >= 3 && A.BLIND_WEEK <= 3, 'pocas veces por semana, y solo en redes con varios contactos sin datos');
+  assert.equal(A.pinpoints('el CFO de Globant', [{ name: 'Luis - CFO', methods: [{ type: 'email', value: 'luis@globant.com' }] }]), true, 'una pista también puede señalar a alguien: no se contesta');
+});

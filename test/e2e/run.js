@@ -722,6 +722,36 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const oi = mine.quests.find((q) => /encuadernación/.test(q.need)).offers[0];
         ok(oi && oi.state === 'disponible' && oi.strength === 'conocido', 'con su OK hay camino, como "conocido"');
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qi.id]); await c.end(); } }
+      // agenda de nombre y teléfono: lo que dice el nombre sirve para buscar ("Juan Plomero"), y si nadie encaja, el agente le
+      // pregunta a la dueña si conoce a alguien; lo que cuenta queda en la ficha
+      { const bare = ['Nico Bare', 'Sole Bare', 'Fer Bare', 'Gabi Bare', 'Lu Bare', 'Mati Bare'].map((name, i) => ({ name, methods: [{ type: 'phone', value: '11 4000-00' + (10 + i) }] }));
+        await msend('POST', '/api/contacts/bulk', { contacts: [...bare, { name: 'Juan Plomero', methods: [{ type: 'phone', value: '11 4000-0099' }] }] });
+        const sql = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        await post('/api/pro/quest', { need: 'un plomero de confianza' });
+        let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
+        ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero' && c.unknown), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
+        await post('/api/pro/quest', { need: 'alguien que importe vinos de Mendoza' }); mine = await proOf();
+        const qv = mine.quests.find((q) => /vinos/.test(q.need));
+        inb = (await mget('/api/pro')).body.inbox; const bl = inb.find((x) => x.kind === 'pre' && /vinos/.test(x.need));
+        ok(qv && qv.offers.length === 0 && !!bl && bl.blind === true && bl.candidates.length === 0 && !JSON.stringify(mine.quests).includes('Bare'), 'si nadie encaja y la red es casi toda nombre y teléfono, le pregunta a la dueña si conoce a alguien (quien busca no ve nada)');
+        await mp.goto(U + '#/agentes'); await mp.reload(); await wait(1500);
+        const card = mp.locator('[data-act=pro-open]', { hasText: 'vinos' });
+        ok(await card.count() === 1 && /Conocés a alguien/.test(await card.innerText()), 'en su pantalla aparece como "¿Conocés a alguien?"');
+        await card.click(); await wait(400);
+        await mp.fill('#pro-who', 'Nico Bare'); await mp.fill('#pro-what', 'importa vinos de Mendoza');
+        await mp.locator('[data-act=pro-answer][data-blind="1"]').click(); await wait(1200);
+        mine = await proOf(); const ov = mine.quests.find((q) => /vinos/.test(q.need)).offers[0];
+        const nico = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Nico Bare');
+        ok(ov && ov.state === 'disponible' && ov.strength === 'conocido' && !JSON.stringify(mine.quests).includes('Nico'), 'al elegir a alguien aparece el camino, como "conocido", sin el nombre');
+        ok(nico.canHelp === 'importa vinos de Mendoza', 'lo que contó de qué hace queda en su ficha');
+        // tope: ya le preguntó dos veces esta semana (la de los vinos se borra para liberar el cupo; quedan dos de otra persona)
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'alguien que importe vinos de Mendoza'`);
+        for (const k of [1, 2]) await sql(`INSERT INTO items(kind, data) VALUES ('quest', $1)`, [{ from: 'u999', need: 'tope ' + k, at: new Date().toISOString(), offers: [{ id: 1, holder: 'u' + lm.member, via: [], state: 'oculta', blind: true }] }]);
+        await post('/api/pro/quest', { need: 'una persona que sepa de cetrería' }); inb = (await mget('/api/pro')).body.inbox;
+        ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
+        await sql(`DELETE FROM items WHERE kind='quest' AND (data->>'need' = 'una persona que sepa de cetrería' OR data->>'from' = 'u999')`);
+        await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);

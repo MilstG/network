@@ -1704,7 +1704,7 @@ function vLlegar() {
 
 // ---------------- ¿QUIÉN HACE…? ----------------
 // "¿Qué contactos tengo que hagan X o algo afín?": quién lo hace, quién hace algo parecido, quién lo busca y quién te los presenta
-const WHO_F = { empresa: __('Empresa'), rubro: __('Rubro'), ofrece: __('Ofrece'), sector: __('Sector'), interes: __('Le interesa'), notas: __('Notas'), busca: __('Busca') };
+const WHO_F = { empresa: __('Empresa'), rubro: __('Rubro'), pista: __('Por cómo lo agendaste'), ofrece: __('Ofrece'), sector: __('Sector'), interes: __('Le interesa'), notas: __('Notas'), busca: __('Busca') };
 const FIT = { hace: [__('Lo hace'), 'var(--green)'], afin: [__('Afín'), 'var(--amber)'], conoce: [__('Conoce a alguien'), 'var(--teal)'] };
 const whoPlaces = () => [...placeStats('city'), ...placeStats('country')].map((x) => x[0]);
 const whoSearch = (q) => K.whoDoes(q, S.data.contacts, { relations: S.data.relations, places: whoPlaces() });
