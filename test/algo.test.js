@@ -99,7 +99,7 @@ test('fruitLabel: qué enseña cada intro', () => {
   assert.equal(K.fruitLabel({ status: 'dio_fruto' }).y, 1);
   assert.equal(K.fruitLabel({ status: 'descartada', why: 'sin-sentido' }).y, 0);
   assert.equal(K.fruitLabel({ status: 'descartada', why: 'miedo' }), null);
-  assert.ok(K.fruitLabel({ status: 'descartada' }).w < 1, 'alguno dijo que no: enseña, pero menos');
+  assert.equal(K.fruitLabel({ status: 'descartada' }), null, 'que alguno diga que no lo aprende el modelo de aceptación, no este');
   assert.equal(K.fruitLabel({ status: 'consultando' }), null);
   assert.equal(K.fruitLabel({ status: 'hecha', date: '2026-10-01' }, '2026-11-01'), null, 'recién hecha: todavía no se sabe');
   assert.ok(K.fruitLabel({ status: 'hecha', date: '2026-01-01' }, '2026-11-01').y < 0.5);
@@ -173,6 +173,62 @@ test('agentes: reformular con sinónimos sigue siendo el mismo pedido', () => {
   const a = A.toks('un abogado societario en Madrid'), b = A.toks('asesor legal societario de Madrid');
   assert.ok(A.sameAsk(a, b) >= 0.6, String(A.sameAsk(a, b))); assert.ok(A.jaccard(a, b) < 0.6, 'por palabras sueltas se escapaba');
   assert.ok(A.sameAsk(a, A.toks('diseñadora de marca')) < 0.2);
+});
+
+test('valor: una intro que trajo un cliente enseña más que una sin valor anotado', () => {
+  assert.equal(K.valueWeight({ status: 'dio_fruto' }), 1);
+  assert.ok(K.valueWeight({ value: { kind: 'cliente' } }) > K.valueWeight({ value: { kind: 'otro' } }));
+  assert.ok(K.valueWeight({ value: { kind: 'cliente', amount: 50000 } }) > K.valueWeight({ value: { kind: 'cliente', amount: 100 } }));
+  assert.ok(K.valueWeight({ value: { kind: 'inversion', amount: 1e12 } }) <= 2);
+  assert.ok(K.fruitLabel({ status: 'dio_fruto', value: { kind: 'cliente', amount: 20000 } }).w > K.fruitLabel({ status: 'dio_fruto' }).w);
+  const plain = K.learnedWeights([{ status: 'dio_fruto', tokens: ['x'] }]), big = K.learnedWeights([{ status: 'dio_fruto', tokens: ['x'], value: { kind: 'cliente', amount: 50000 } }]);
+  assert.ok(big('x') > plain('x'));
+});
+
+test('aceptación: quién dijo que sí y quién que no, y un modelo aparte del de fruto', () => {
+  const intros = [{ a: 1, b: 2, status: 'hecha' }, { a: 1, b: 3, status: 'descartada', aOk: true, bOk: false }, { a: 4, b: 3, status: 'consultando', optin: { b: { answer: 'no' } } }, { a: 1, b: 5, status: 'consultando', aAsked: true }];
+  const st = K.acceptStats(intros);
+  assert.deepEqual(st.get(1), { yes: 2, no: 0 }); assert.deepEqual(st.get(3), { yes: 0, no: 2 }); assert.equal(st.get(5), undefined);
+  assert.ok(K.acceptRate(st.get(1)) > 0.67 && K.acceptRate(st.get(3)) < 0.5); assert.equal(K.acceptRate(undefined), null);
+  assert.equal(K.acceptLabel({ status: 'hecha' }).y, 1); assert.equal(K.acceptLabel({ status: 'dio_fruto' }).y, 1);
+  assert.equal(K.acceptLabel({ status: 'consultando', bOk: false }).y, 0); assert.equal(K.acceptLabel({ status: 'descartada' }).y, 0);
+  assert.equal(K.acceptLabel({ status: 'descartada', why: 'sin-sentido' }), null, 'la descartaste vos: no dice nada de si iban a aceptar');
+  assert.equal(K.acceptLabel({ status: 'consultando' }), null);
+  const A = K.acceptModel([]);
+  assert.ok(A.predict({ cl: 3, fr: 0.5, ac: 0.9 }) > A.predict({ cl: 3, fr: 0.5, ac: 0.3 }) + 0.2, 'quien suele decir que no, baja');
+  assert.ok(A.predict({ cl: 3, fr: 0.5 }) > 0.6, 'sin historia, lo normal es que acepten');
+  assert.ok(A.predict({ cl: 3, fr: 0.5, fa: 3 }) < A.predict({ cl: 3, fr: 0.5, fa: 0 }), 'presentarlos mucho en el mes baja la chance');
+  assert.equal(K.acceptBand(0.8), 'probable'); assert.equal(K.acceptBand(0.6), 'puede'); assert.equal(K.acceptBand(0.3), 'dificil');
+});
+
+test('momento y cansancio entran al predictor de fruto', () => {
+  const F = K.fruitModel([]);
+  assert.ok(F.predict({ biz: 4, mo: 1 }) > F.predict({ biz: 4, mo: 0 }));
+  assert.ok(F.predict({ biz: 4, fa: 3 }) < F.predict({ biz: 4, fa: 0 }));
+  assert.equal(F.predict({ biz: 4 }), F.predict({ biz: 4, mo: 0, fa: 0 }), 'las intros guardadas antes (sin esas señales) valen igual que antes');
+  assert.ok(K.askCost({ recent: 4 }) > K.askCost({ recent: 1 })); assert.equal(K.askCost({ recent: 1 }), 0); assert.ok(K.askCost({ recent: 50 }) <= 0.9);
+});
+
+test('calibración: mide si las de chance alta dieron más fruto', () => {
+  const mk = (pf, status, extra = {}) => ({ sig: { pf }, status, date: '2026-10-01', ...extra });
+  const good = [mk(0.8, 'dio_fruto'), mk(0.7, 'dio_fruto'), mk(0.9, 'no_funciono'), mk(0.2, 'no_funciono'), mk(0.3, 'descartada', { why: 'sin-sentido' }), mk(0.5, 'no_funciono'), mk(0.1, 'consultando'), mk(0.9, 'descartada', { why: 'miedo' }), { status: 'dio_fruto' }];
+  const c = K.calibration(good, '2026-11-01');
+  assert.equal(c.n, 6); assert.deepEqual(c.bands.alta, { n: 3, ok: 2 }); assert.deepEqual(c.bands.media, { n: 1, ok: 0 }); assert.deepEqual(c.bands.baja, { n: 2, ok: 0 });
+  assert.equal(c.verdict, 'bien');
+  assert.equal(K.calibration(good.slice(0, 3), '2026-11-01').verdict, null, 'con pocos resultados no opina');
+  const bad = [mk(0.8, 'no_funciono'), mk(0.7, 'no_funciono'), mk(0.9, 'no_funciono'), mk(0.2, 'dio_fruto'), mk(0.3, 'dio_fruto'), mk(0.5, 'no_funciono')];
+  assert.equal(K.calibration(bad, '2026-11-01').verdict, 'mal');
+  assert.equal(K.calibration([mk(0.8, 'hecha', { date: '2026-01-01' })], '2026-11-01').bands.alta.n, 1, 'hecha hace meses sin fruto cuenta como que no dio');
+  assert.equal(K.calibration([mk(0.8, 'hecha')], '2026-11-01').n, 0);
+});
+
+test('explorar: elige pocos, de los mejores, sin repetir persona, y el mismo día da lo mismo', () => {
+  const items = [{ a: 1, b: 2, p: 0.3 }, { a: 1, b: 3, p: 0.29 }, { a: 4, b: 5, p: 0.28 }, { a: 6, b: 7, p: 0.1 }];
+  const x = K.pickExplore(items, 2, '2026-11-12');
+  assert.equal(x.length, 2); assert.deepEqual(x, K.pickExplore(items, 2, '2026-11-12'));
+  const ids = x.flatMap((y) => [y.a, y.b]); assert.equal(new Set(ids).size, 4, 'no repite persona');
+  assert.deepEqual(K.pickExplore([], 2, 'x'), []); assert.equal(K.pickExplore(items, 1, 'x').length, 1);
+  const days = new Set(Array.from({ length: 12 }, (_, d) => JSON.stringify(K.pickExplore(items, 1, '2026-11-' + (10 + d))))); assert.ok(days.size > 1, 'rota con los días');
 });
 
 // ---------- calidad: una red de ejemplo con intros buenas y trampas ----------

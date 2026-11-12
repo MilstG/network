@@ -156,7 +156,7 @@ async function save(kind, obj) {
   // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
   if (kind === 'contact' && 'seeks' in obj) { const old = obj.id ? C(obj.id) : null; if (!old || (old.seeks || '') !== (obj.seeks || '')) obj = { ...obj, seeksAt: today() }; }
   // toda intro nueva guarda lo que se sabía del par en ese momento (señales y palabras): de ahí aprende el predictor
-  if (kind === 'intro' && !obj.id) { try { if (!obj.sig) { const sig = pairSignals(obj.a, obj.b, obj.type); if (sig) obj = { ...obj, sig }; } if (!obj.tokens) obj = { ...obj, tokens: pairTokens(obj.a, obj.b) }; } catch (_) { /* sin señales: la intro se guarda igual */ } }
+  if (kind === 'intro' && !obj.id) { try { if (!obj.sig) { const sig = pairSignals(obj.a, obj.b, obj.type); if (sig) obj = { ...obj, sig: (_sugs || []).some((x) => x.explore && pairKey(x.a, x.b) === pairKey(obj.a, obj.b)) ? { ...sig, ex: 1 } : sig }; } if (!obj.tokens) obj = { ...obj, tokens: pairTokens(obj.a, obj.b) }; } catch (_) { /* sin señales: la intro se guarda igual */ } }
   const r = await (obj.id ? api('PUT', `/api/${kind}/${obj.id}`, obj) : api('POST', `/api/${kind}`, obj)); invalidate(); return r; }
 async function del(kind, id) { await api('DELETE', `/api/${kind}/${id}`); invalidate(); }
 
@@ -225,7 +225,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; }
+function invalidate() { _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -292,13 +292,38 @@ function pairSignals(a, b, type, pre) {
   const m = pre?.m || K.matchPair(T(A), T(B), wordWeight, 'amplia');
   const aiS = pre ? null : (S.data.aiMatch?.intros || []).find((x) => pairKey(x.a, x.b) === pairKey(A.id, B.id));
   const adj = adjacency(); const nb = adj.get(B.id); const cm = nb ? [...(adj.get(A.id) || [])].filter((x) => nb.has(x)).length : 0;
-  return { v: 1, biz: r2(m.biz), soft: r2(m.soft), ai: pre ? pre.ai : aiS ? +aiS.score || 6 : 0, cl: ((A.closeness || 2) + (B.closeness || 2)) / 2, fr: (LINK_FRESH[vigOf(A).link] + LINK_FRESH[vigOf(B).link]) / 2, cm,
-    sg: groupOf(A) === groupOf(B) ? 1 : 0, sc: K.samePlace(A, B) === 'city' ? 1 : 0, ob: outcomeBoost()(groupOf(A), groupOf(B)), co: collective()(K.rubroKey(A), K.rubroKey(B), type || 'negocio') };
+  const acs = [acceptOf(A.id), acceptOf(B.id)].filter((x) => x != null);
+  const sig = { v: 1, biz: r2(m.biz), soft: r2(m.soft), ai: pre ? pre.ai : aiS ? +aiS.score || 6 : 0, cl: ((A.closeness || 2) + (B.closeness || 2)) / 2, fr: (LINK_FRESH[vigOf(A).link] + LINK_FRESH[vigOf(B).link]) / 2, cm,
+    sg: groupOf(A) === groupOf(B) ? 1 : 0, sc: K.samePlace(A, B) === 'city' ? 1 : 0, ob: outcomeBoost()(groupOf(A), groupOf(B)), co: collective()(K.rubroKey(A), K.rubroKey(B), type || 'negocio'),
+    mo: momentOf(A, B, m), fa: Math.max(recentIntros(A.id), recentIntros(B.id)), ac: acs.length ? Math.min(...acs) : null };
+  // la chance que se le dio en este momento: de que sirva (pf) y de que acepten (pa). Queda guardada para medir si acierta.
+  sig.pf = fruit().predict(sig); sig.pa = accept().predict(sig);
+  return sig;
 }
+// El momento: una intro vale más cuando acaba de pasar algo. Lo que busca se cargó o confirmó hace poco (1), hay una
+// novedad reciente de alguno (0,8), viajás pronto a la ciudad de alguno (0,7) o lo conociste hace poco (0,6).
+function momentOf(A, B, m) {
+  const fresh = (c) => c.seeksAt && daysSince(c.seeksAt) <= 30;
+  if ((m.ab.length && fresh(B)) || (m.ba.length && fresh(A))) return 1;
+  if ([A, B].some((c) => (c.events || []).some((e) => e.at && daysSince(e.at) <= 45))) return 0.8;
+  const d0 = today(); const soon = S.data.trips.filter((t) => (t.to || t.from || '') >= d0 && t.from && daysUntil(t.from) <= 21);
+  if (soon.some((t) => [A, B].some((c) => K.samePlace(c, t)))) return 0.7;
+  if ([A, B].some((c) => daysSince(metAt(c)) <= 30)) return 0.6;
+  return 0;
+}
+// Cuántas intros le pediste o le hiciste a alguien en los últimos 30 días (cansancio) y si suele decir que sí
+let _ri = null, _as = null;
+function recentIntros(id) {
+  if (!_ri) { _ri = new Map(); S.data.intros.forEach((i) => { if (['descartada', 'pospuesta'].includes(i.status) || !i.date || daysSince(i.date) > 30) return; [i.a, i.b].forEach((x) => _ri.set(+x, (_ri.get(+x) || 0) + 1)); }); }
+  return _ri.get(+id) || 0;
+}
+const acceptOf = (id) => K.acceptRate((_as || (_as = K.acceptStats(S.data.intros))).get(+id));
 // Sugerencias que viste varios días y dejaste pasar: enseñan un poco (ver logShown)
 const ignoredSugs = () => (S.data.settings?.sugLog || []).filter((x) => x.sig && x.n >= 4 && daysSince(x.d) >= 30 && !S.data.intros.some((i) => pairKey(i.a, i.b) === x.k)).map((x) => ({ sig: x.sig, status: 'ignorada', date: x.l }));
 let _fm = null;
 const fruit = () => _fm || (_fm = K.fruitModel([...S.data.intros.filter((i) => i.sig), ...ignoredSugs()], { today: today() }));
+let _am = null; // ¿van a decir que sí?: otro modelo, que aprende de quién aceptó y quién no
+const accept = () => _am || (_am = K.acceptModel(S.data.intros.filter((i) => i.sig), { today: today() }));
 // Una vez por día anota cuáles sugerencias te mostró (las primeras), con sus señales. Sin esto solo se sabría de las
 // que tocaste; las que ignorás también dicen algo.
 function logShown(list) {
@@ -312,21 +337,30 @@ let _sugs = null; let _ob = null;
 // los cruces de rubros que te dieron fruto suben; los que descartaste, bajan
 const outcomeBoost = () => _ob || (_ob = K.outcomeBoost(S.data.intros, (id) => (C(id) ? groupOf(C(id)) : ''), today()));
 function computeSuggestions(level) {
-  const cs = S.data.contacts; const out = []; const seen = new Set(); const L = K.SUG_LEVELS[level]; const F = fruit();
-  // Las de Claude y las de reglas van en una sola escala: la chance de fruto (p). Antes las de Claude iban siempre arriba.
-  const push = (a, b, type, reason, pre, ai) => { const sig = pairSignals(a.id, b.id, type, pre); out.push({ a: a.id, b: b.id, type, reason, sig, p: F.predict(sig), score: F.predict(sig), ...(ai ? { ai: true } : {}) }); };
-  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); push(a, b, x.type || 'negocio', x.reason, { m: K.matchPair(T(a), T(b), wordWeight, 'amplia'), ai: +x.score || 6 }, true); });
+  const cs = S.data.contacts; const out = []; const maybe = []; const seen = new Set(); const L = K.SUG_LEVELS[level];
+  // Las de Claude y las de reglas van en una sola escala. Se ordena por la chance de que acepten y además sirva (p).
+  const item = (a, b, type, reason, pre, ai) => { const sig = pairSignals(a.id, b.id, type, pre); const p = Math.round(sig.pf * sig.pa * 1000) / 1000; return { a: a.id, b: b.id, type, reason, sig, pf: sig.pf, pa: sig.pa, p, score: p, ...(ai ? { ai: true } : {}) }; };
+  (S.data.aiMatch?.intros || []).forEach((x) => { const a = C(x.a), b = C(x.b); if (!a || !b || related(a.id, b.id) || introExists(a.id, b.id) || (+x.score || 6) < L.ai) return; seen.add(pairKey(a.id, b.id)); out.push(item(a, b, x.type || 'negocio', x.reason, { m: K.matchPair(T(a), T(b), wordWeight, 'amplia'), ai: +x.score || 6 }, true)); });
   // Solo se evalúan los pares que comparten alguna palabra (o un sinónimo) entre ofrece/busca/le interesa
   for (const [ia, ib] of K.candidatePairs(cs.map((c) => ({ id: c.id, ...T(c) })))) {
     const a = C(ia), b = C(ib); const k = pairKey(a.id, b.id);
     if (seen.has(k) || related(a.id, b.id) || introExists(a.id, b.id)) continue;
-    const p = pairInfo(a, b, level); if (!p.ok || !p.reason) continue;
-    push(a, b, p.type, p.reason, { m: p.m, ai: p.ai });
+    const p = pairInfo(a, b, level);
+    if (p.ok && p.reason) { out.push(item(a, b, p.type, p.reason, { m: p.m, ai: p.ai })); continue; }
+    // no llega al nivel elegido, pero en "amplia" sí: candidata a "para probar"
+    if (level !== 'amplia' && maybe.length < 400) { const w = pairInfo(a, b, 'amplia'); if (w.ok && w.reason) maybe.push(item(a, b, w.type, w.reason, { m: w.m, ai: w.ai })); }
   }
   // variedad: cada vez que alguien ya apareció, su próxima sugerencia baja (una persona no ocupa media lista)
-  return K.diversify(out.sort((p, q) => q.p - p.p || pairKey(p.a, p.b).localeCompare(pairKey(q.a, q.b))).slice(0, 300), { key: 'p', max: 40 });
+  const list = K.diversify(out.sort((p, q) => q.p - p.p || pairKey(p.a, p.b).localeCompare(pairKey(q.a, q.b))).slice(0, 300), { key: 'p', max: 40 });
+  // explorar: hasta dos cruces que hoy no sugeriría, marcados "para probar" y lejos de los primeros lugares. Sin esto
+  // el predictor solo aprende de lo que ya pone arriba.
+  K.pickExplore(maybe, 2, today()).forEach((x, n) => list.splice(Math.min(list.length, 4 + n * 5), 0, { ...x, explore: true, sig: { ...x.sig, ex: 1 } }));
+  return list;
 }
-function suggestions() { return _sugs || (_sugs = computeSuggestions(sugLevel())); }
+// Todas (con las de "para probar") para la lista de Conectar; el resto de la app usa solo las firmes.
+function suggestionsAll() { return _sugs || (_sugs = computeSuggestions(sugLevel())); }
+let _sugsMain = null;
+function suggestions() { return _sugsMain || (_sugsMain = suggestionsAll().filter((x) => !x.explore)); }
 
 let _bc = null;
 const betweenness = () => _bc || (_bc = K.betweenness(adjacency()));
@@ -338,9 +372,10 @@ const relMap = () => _rm || (_rm = new Map(S.data.relations.map((r) => [pairKey(
 let _ak = null;
 function askCostOf(id) {
   if (!_ak) {
-    _ak = new Map(); const at = (x) => _ak.get(+x) || _ak.set(+x, { owe: 0, fruits: 0, failed: 0 }).get(+x);
+    _ak = new Map(); const at = (x) => _ak.get(+x) || _ak.set(+x, { owe: 0, fruits: 0, failed: 0, recent: 0 }).get(+x);
     S.data.favors.forEach((f) => { at(f.contactId).owe += f.dir === 'recibi' ? 1 : -1; });
     S.data.intros.forEach((i) => { const k = i.status === 'dio_fruto' ? 'fruits' : i.status === 'no_funciono' || (i.status === 'descartada' && !i.why) ? 'failed' : null; if (k) [i.a, i.b].forEach((x) => { at(x)[k]++; }); });
+    S.data.contacts.forEach((c) => { const n = recentIntros(c.id); if (n) at(c.id).recent = n; });
     _ak.forEach((v, k) => _ak.set(k, K.askCost(v)));
   }
   return _ak.get(+id) || 0;
@@ -910,7 +945,7 @@ function refreshMap() { const box = document.getElementById('mapbox'); if (!box)
 function afterRed() {
   if (mapMode() === 'grafo' && document.getElementById('gsvg')) initGraph();
   const t = document.getElementById('timer');
-  if (t) t.addEventListener('input', () => { stopPlay(); S.timeIdx = +t.value; _sugs = null; refreshMap(); });
+  if (t) t.addEventListener('input', () => { stopPlay(); S.timeIdx = +t.value; _sugs = null; _sugsMain = null; refreshMap(); });
   const sel = document.getElementById('colorby');
   if (sel) sel.addEventListener('change', () => { S.colorBy = sel.value; render(); });
   S.mapAnimated = true;
@@ -924,7 +959,7 @@ function togglePlay() {
   const b = document.querySelector('[data-act=timeplay]'); if (b) { b.innerHTML = I.pause; b.setAttribute('aria-label', __('Pausar')); }
   const step = () => {
     const t = document.getElementById('timer'); if (!t) { stopPlay(); return; }
-    t.value = S.timeIdx; _sugs = null; refreshMap();
+    t.value = S.timeIdx; _sugs = null; _sugsMain = null; refreshMap();
     if (S.timeIdx >= ms.length - 1) { S.timeIdx = null; stopPlay(); refreshMap(); return; }
     S.timeIdx++;
   };
@@ -1517,11 +1552,11 @@ function vCon() {
     b += open.length ? open.map(requestCard).join('') : `<div class="empty">${__('Cuando alguien te pida algo (un pediatra, un contador, un local), cargalo acá y la app busca quién lo resuelve.')}</div>`;
   }
   if (f !== 'puntual') {
-    const sugs = suggestions().filter((s) => f === 'todas' || s.type === f);
+    const sugs = suggestionsAll().filter((s) => f === 'todas' || s.type === f);
     logShown(sugs.slice(0, 8));
     b += `<div class="sec-row"><div class="section">${__('Deberían conocerse · {0}', sugs.length)}</div>${S.ai ? `<button class="btn sm" data-act="aimatch">${__('{0} Pensar con IA', I.spark)}</button>` : ''}</div>`;
     if (S.data.aiMatch?.at) b += `<div class="tiny muted" style="margin:-4px 0 8px">${__('Claude analizó tu red el {0}.', fmtDate(S.data.aiMatch.at.slice(0, 10)))}</div>`;
-    b += sugs.length ? sugs.slice(0, 15).map((s) => { const a = C(s.a), c = C(s.b); const tc = s.type === 'afinidad' ? ['var(--tv-bg)', 'var(--tv)', __('Afinidad')] : s.type === 'puntual' ? ['var(--tt-bg)', 'var(--tt)', __('Puntual')] : ['var(--ta-bg)', 'var(--ta)', __('Negocio')]; return `<div class="card col"><div class="row">${av(a, 'sm')}<span class="dash"></span>${av(c, 'sm')}</div><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="small" style="color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(a.name)} × ${esc(c.name)}</b> — ${esc(s.reason)}</div><div class="col" style="gap:4px;align-items:flex-end"><span class="tag" style="background:${tc[0]};color:${tc[1]}">${tc[2]}</span>${s.ai ? aiBadge : ''}</div></div><div class="tiny muted">${__('Chance de que sirva:')} <b style="color:${{ alta: 'var(--green)', media: 'var(--amber)', baja: 'var(--mut)' }[K.fruitBand(s.p)]}">${__(K.fruitBand(s.p))}</b></div><div class="row"><button class="btn sm amber grow" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">${__('Presentar')}</button><button class="btn sm" data-act="dismiss" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}" aria-label="${__('Descartar')}">${I.x}</button></div></div>`; }).join('')
+    b += sugs.length ? sugs.slice(0, 15).map((s) => { const a = C(s.a), c = C(s.b); const tc = s.type === 'afinidad' ? ['var(--tv-bg)', 'var(--tv)', __('Afinidad')] : s.type === 'puntual' ? ['var(--tt-bg)', 'var(--tt)', __('Puntual')] : ['var(--ta-bg)', 'var(--ta)', __('Negocio')]; return `<div class="card col"><div class="row">${av(a, 'sm')}<span class="dash"></span>${av(c, 'sm')}</div><div class="row" style="justify-content:space-between;align-items:flex-start"><div class="small" style="color:var(--tx2);line-height:1.45"><b style="color:var(--tx)">${esc(a.name)} × ${esc(c.name)}</b> — ${esc(s.reason)}</div><div class="col" style="gap:4px;align-items:flex-end"><span class="tag" style="background:${tc[0]};color:${tc[1]}">${tc[2]}</span>${s.ai ? aiBadge : ''}${s.explore ? `<span class="tag">${__('Para probar')}</span>` : ''}</div></div><div class="tiny muted">${__('Chance de que sirva:')} <b style="color:${{ alta: 'var(--green)', media: 'var(--amber)', baja: 'var(--mut)' }[K.fruitBand(s.pf)]}">${__(K.fruitBand(s.pf))}</b> · ${__('¿Aceptarán?')} <b style="color:${{ probable: 'var(--green)', puede: 'var(--amber)', dificil: 'var(--mut)' }[K.acceptBand(s.pa)]}">${{ probable: __('probable'), puede: __('puede ser'), dificil: __('difícil') }[K.acceptBand(s.pa)]}</b>${s.explore ? `<br>${__('De esta no estoy seguro: lo que hagas con ella me enseña.')}` : ''}</div><div class="row"><button class="btn sm amber grow" data-act="intro" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}">${__('Presentar')}</button><button class="btn sm" data-act="dismiss" data-a="${s.a}" data-b="${s.b}" data-t="${s.type}" data-why="${esc(s.reason)}" aria-label="${__('Descartar')}">${I.x}</button></div></div>`; }).join('')
       : `<div class="empty">${__('Cargá "ofrece", "busca" y "le interesa" en las fichas{0} para que aparezcan sugerencias.', S.ai ? __(', o tocá "Pensar con IA"') : '')}</div>`;
   }
   if (window.RedPro) b += window.RedPro.entryCard();
@@ -2101,7 +2136,7 @@ function vAjustes(g) {
     if (owner) b += `<div class="card row"><span class="grow small">${__('Presupuesto del mes y topes por invitado')}</span><button class="btn sm" data-go="admin">${__('Administración')}</button></div>`;
   }
   if (g === 'conexiones') {
-    b += adminCards('atajos') + adminCards('mcp') + adminCards('links');
+    b += adminCards('integraciones') + adminCards('atajos') + adminCards('mcp') + adminCards('links');
     if (owner) b += extResumen();
     b += peerResumen();
   }
@@ -2965,8 +3000,8 @@ async function loginPasskey() {
 
 // ---------------- ajustes que viven en el servidor (tokens, passkeys, backups) ----------------
 async function loadAdmin() {
-  const [tokens, keys, backups] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] }))]);
-  S.admin = { tokens, keys, backups: backups.list || [], email: backups.email };
+  const [tokens, keys, backups, mail, discord] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] })), api('GET', '/api/mail').catch(() => null), api('GET', '/api/discord').catch(() => null)]);
+  S.admin = { tokens, keys, backups: backups.list || [], email: backups.email, mail, discord };
 }
 // Lo que aprendió de tus descartes y de las intros que dieron fruto (con la palabra legible, no la raíz)
 function stemWord(t) {
@@ -2978,6 +3013,10 @@ function predictorCard() {
   const F = fruit(); const st = S.data.settings || {}; const co = st.collective ? Object.keys(st.collective).length : 0;
   let b = `<div class="section">${__('Chance de que una intro sirva')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Cada sugerencia lleva una chance (alta, media o baja) que sale de todo lo que se sabe del par: qué ofrece y busca cada uno, qué tan cerca y al día los tenés, amigos en común y cómo te fue con cruces parecidos. Cada intro que hacés o descartás guarda esas señales, y de lo que pasa después aprende.')}</div>`;
   b += `<div class="small">${F.n ? `${__('Aprendió de <b>{0}</b> {1}.', F.n, F.n === 1 ? __('intro tuya') : __('intros tuyas'))}` : __('Todavía usa los pesos de fábrica: no hay intros tuyas con resultado.')}</div>`;
+  { // ¿acierta?: de las que ya tienen resultado, cuántas dieron fruto según la chance que se les había dado
+    const cal = K.calibration(S.data.intros, today()); const line = (k, l) => (cal.bands[k].n ? `<div class="row small"><span class="grow">${l}</span><span>${__('{0} de {1} dieron fruto', cal.bands[k].ok, cal.bands[k].n)}</span></div>` : '');
+    b += `<div class="small b" style="margin-top:4px">${__('¿Acierta?')}</div>` + (cal.n ? line('alta', __('Las que marqué alta')) + line('media', __('Las que marqué media')) + line('baja', __('Las que marqué baja')) + `<div class="tiny muted" style="line-height:1.45">${cal.verdict === 'bien' ? __('Va bien: las que marqué alta dieron más fruto que el resto.') : cal.verdict === 'mal' ? __('Todavía no acierta: las que marqué alta no dieron más fruto que el resto. Con más resultados se corrige.') : __('Con pocos resultados todavía no se puede decir si acierta.')}</div>` : `<div class="tiny muted" style="line-height:1.45">${__('Cuando marques cómo terminaron las intros, acá vas a ver si las de chance alta dieron más fruto que las demás.')}</div>`); }
+  { const A = accept(); if (A.n) b += `<div class="small">${__('Para saber si van a aceptar, aprendió de <b>{0}</b> {1}.', A.n, A.n === 1 ? __('respuesta') : __('respuestas'))}</div>`; }
   if (F.learned.length) b += `<div class="tags">${F.learned.slice(0, 6).map((x) => `<span class="tag">${esc(x.label)} <span class="muted">${x.delta > 0 ? __('pesa más') : __('pesa menos')}</span></span>`).join('')}</div>`;
   b += `<label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="sharestats" ${st.shareStats ? 'checked' : ''}><span class="small">${__('Sumar lo que les funciona a otros')}<br><span class="tiny muted" style="line-height:1.45">${__('Compartís y recibís solo cuentas por cruce de rubros (por ejemplo "inversión × software: 3 de 10 dieron fruto"). Nunca nombres, personas ni fechas, y un cruce se comparte recién cuando lo aportan al menos dos personas. Apagado, no sale nada de tu red.')}</span></span></label>`;
   if (st.shareStats) b += `<div class="tiny muted">${co ? __('Hay datos de {0} {1} de rubros.', co, co === 1 ? __('cruce') : __('cruces')) : __('Todavía no hay cruces con datos de dos personas o más.')}</div>`;
@@ -3001,6 +3040,32 @@ function adminCards(which) {
   // Hoy
   if (which === 'daily') return `<div class="section">${__('Aviso del día')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="dailypush" ${st.dailyPush !== false ? 'checked' : ''}><span>${__('Aviso a la mañana con lo que hay para hacer')}<br><span class="tiny muted">${__('Pendientes que vencen, cumpleaños e intros esperando respuesta. Necesita las notificaciones activadas.')}</span></span></label></div>`;
   if (!A) return `<div class="empty" style="margin-top:12px"><span class="spin"></span></div>`;
+  // Gmail / Outlook (solo metadatos) y Discord
+  if (which === 'integraciones') {
+    const M = A.mail; const D = A.discord;
+    { // el servidor vuelve del permiso con ?mail=…: se avisa una vez y se limpia la dirección
+      const q = new URLSearchParams(location.search).get('mail');
+      if (q) { history.replaceState(null, '', location.pathname + location.hash); setTimeout(() => toast({ ok: __('Mail conectado. En unos minutos se anota con quién te escribiste.'), cancelado: __('No se conectó: cancelaste el permiso.'), vencido: __('El pedido se venció. Probá de nuevo.'), 'sin-permiso': __('El proveedor no dio permiso para seguir leyendo. Probá de nuevo.') }[q] || __('No se pudo conectar el mail.')), 300); }
+    }
+    b += `<div class="section">${__('Mail: Gmail u Outlook')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Red mira con quién te escribís y cuándo, y lo anota solo: así sabe con quién estás en contacto sin que registres cada charla. Lee únicamente de quién es cada mail, para quién y la fecha. Nunca el asunto ni el texto: el permiso que pide no lo deja. Los mails a muchas personas no cuentan.')}</div>`;
+    if (!M) b += `<div class="small muted">${__('No se pudo consultar el estado.')}</div>`;
+    else if (M.connected) {
+      const c = M.connected; b += `<div class="small"><b>${esc(c.email)}</b> · ${c.provider === 'gmail' ? 'Gmail' : 'Outlook'}<br><span class="tiny muted">${c.at ? __('Última lectura: {0} · {1} mails mirados', fmtDate(c.at.slice(0, 10)), c.n) : __('Todavía no se leyó nada.')}</span></div>`;
+      if (c.err) b += `<div class="tiny" style="color:var(--amber)">${__('La última lectura falló: {0}. Si sigue, desconectá y volvé a conectar.', esc(c.err))}</div>`;
+      b += `<div class="row"><button class="btn sm grow" data-act="mailsync">${__('Leer ahora')}</button><button class="btn sm danger grow" data-act="maildel">${__('Desconectar')}</button></div>`;
+    } else if (M.providers.gmail || M.providers.outlook) b += `<div class="row">${M.providers.gmail ? `<a class="btn sm grow" href="/api/mail/connect/gmail">${__('Conectar Gmail')}</a>` : ''}${M.providers.outlook ? `<a class="btn sm grow" href="/api/mail/connect/outlook">${__('Conectar Outlook')}</a>` : ''}</div>`;
+    else b += `<div class="tiny muted" style="line-height:1.45">${__('Para usarlo, quien administra el servidor tiene que cargar las credenciales de Google o de Microsoft (está en el README).')}</div>`;
+    b += '</div>';
+    if (D && D.admin) {
+      b += `<div class="section">Discord</div><div class="card col"><div class="small" style="line-height:1.45">${__('Un bot para tu comunidad. Cada miembro cuenta qué ofrece y qué busca con <code>/red perfil</code> y pide una presentación con <code>/red match</code>. El bot le pregunta a la otra persona por privado, y recién si dice que sí se conocen los nombres. Los miembros quedan en tu red (lista "discord") y cada presentación, como una intro.')}</div>`;
+      if (D.configured) b += `<div class="tiny muted">${__('Dirección para "Interactions Endpoint URL":')}</div><div class="row"><code class="grow tiny" style="word-break:break-all">${esc(D.url)}</code><button class="btn sm" data-act="copy" data-v="${esc(D.url)}">${__('Copiar')}</button></div>
+        <div class="row"><button class="btn sm grow" data-act="discordreg">${D.registeredAt ? __('Volver a registrar los comandos') : __('Registrar los comandos')}</button><a class="btn sm grow" href="${esc(D.invite)}" target="_blank" rel="noopener">${__('Sumar el bot a un servidor')}</a></div>
+        <div class="tiny muted">${D.registeredAt ? __('Comandos registrados el {0}.', fmtDate(D.registeredAt.slice(0, 10))) + ' ' : ''}${__('{0} {1} con perfil.', D.members, D.members === 1 ? __('miembro') : __('miembros'))}</div>`;
+      else b += `<div class="tiny muted" style="line-height:1.45">${__('Para usarlo hay que crear una aplicación en Discord y cargar sus datos en el servidor (está en el README).')}</div>`;
+      b += '</div>';
+    }
+    return b;
+  }
   // Atajos
   if (which === 'atajos') { b += `<div class="section">${__('Atajos: Siri y mail')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Anotá cosas en Red sin abrir la app: "Oye Siri, anotá en Red…" o reenviando un mail. Todo cae en la bandeja para procesarlo.')}</div>`;
   if (S.newToken) b += `<div class="card col" style="background:var(--bg);border-color:var(--amber)"><div class="tiny" style="color:var(--amber)">${__('Copiá este token ahora: no se vuelve a mostrar')}</div><div class="row"><code class="grow small" style="word-break:break-all">${esc(S.newToken)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="copy" data-v="${esc(S.newToken)}" aria-label="${__('Copiar token')}">${I.copy}</button></div></div>`;
@@ -3545,7 +3610,7 @@ document.addEventListener('click', async (e) => {
         if (!confirm(__('¿Unir {0} dentro de {1}? {2} se borra y todo su historial pasa a {3}.', x.name, k.name, x.name, k.name))) return;
         await api('POST', '/api/contacts/merge', { keep: +d.keep, drop: +d.drop }); await reload(); toast(__('Contactos unidos')); render(); break;
       }
-      case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; toast(__('Sugerencias: {0}', d.v)); render(); break; }
+      case 'suglevel': { await api('PUT', '/api/settings', { sugLevel: d.v }); S.data.settings.sugLevel = d.v; _sugs = null; _sugsMain = null; toast(__('Sugerencias: {0}', d.v)); render(); break; }
       case 'bridgemin': { await api('PUT', '/api/settings', { bridgeMin: +d.v }); S.data.settings.bridgeMin = +d.v; toast(__('Puente = {0}+ grupos', d.v)); render(); break; }
       case 'extask': { // "¿conocés a alguien que…?": queda pendiente la respuesta y te la pregunto en Hoy
         const c = C(+d.id); if (!c) break; const r = await save('ext', { via: c.id, role: d.q, status: 'pendiente', source: 'pregunta', date: today() }); S.data.exts.push(r);
@@ -3574,6 +3639,9 @@ document.addEventListener('click', async (e) => {
       case 'taskdel': { const t = S.data.tasks.find((x) => x.id === +d.id); await del('task', t.id); S.data.tasks = S.data.tasks.filter((x) => x.id !== t.id); closeSheet(); render(); toast(__('Pendiente borrado'), { fn: async () => { S.data.tasks.push(await save('task', strip(t))); render(); } }); break; }
       case 'eventack': { const c = C(+d.id); const ev = (c.events || []).map((e, n) => (n === +d.n ? { ...e, ack: true } : e)); Object.assign(c, await save('contact', { ...c, events: ev })); render(); break; }
       case 'reqcontact': { const r = S.data.requests.find((x) => x.id === +d.id); const v = r.fromContact || ''; const methods = v ? [{ type: /@/.test(v) ? 'email' : 'whatsapp', value: v }] : []; const c = await save('contact', { name: r.fromName, rubros: [], closeness: 1, methods, ...K.legacyFields(methods), metAt: today(), source: 'link' }); S.data.contacts.push(c); Object.assign(r, await save('request', { ...r, fromId: c.id, fromName: '' })); toast(__('Contacto agregado')); render(); break; }
+      case 'mailsync': { el.disabled = true; const r = await api('POST', '/api/mail/sync'); await loadAdmin(); await reload().catch(() => {}); toast(__('{0} mails mirados, {1} {2} al día', r.messages, r.contacts, r.contacts === 1 ? __('contacto') : __('contactos'))); render(); break; }
+      case 'maildel': { if (!confirm(__('¿Desconectar el mail? Red deja de leerlo. Lo que ya anotó queda.'))) return; await api('DELETE', '/api/mail'); await loadAdmin(); toast(__('Mail desconectado')); render(); break; }
+      case 'discordreg': { el.disabled = true; await api('POST', '/api/discord/register'); await loadAdmin(); toast(__('Comandos registrados en Discord')); render(); break; }
       case 'mcpnew': { const r = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); S.newMcp = r.token; await loadAdmin(); render(); break; }
       case 'toknew': { const r = await api('POST', '/api/tokens', { name: d.v }); S.newToken = r.token; await loadAdmin(); render(); break; }
       case 'tokdel': if (!confirm(__('¿Revocar este token? Los atajos que lo usen dejan de andar.'))) return; await api('DELETE', '/api/tokens/' + d.id); S.newToken = null; S.newMcp = null; await loadAdmin(); render(); break;

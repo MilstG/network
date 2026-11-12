@@ -368,7 +368,8 @@
   }
   // Cuánto cuesta pedirle algo a alguien, además de la cercanía: si ya le debés favores cuesta más; si las intros que
   // pasaron por esa persona dieron fruto, menos. owe: favores que recibiste menos los que diste; fruits/failed: intros.
-  const askCost = ({ owe = 0, fruits = 0, failed = 0 } = {}) => Math.round((Math.min(1, Math.max(0, owe - 1) * 0.35) - Math.min(0.8, fruits * 0.3) + Math.min(0.6, failed * 0.2)) * 100) / 100;
+  // recent: cuántas intros le pediste o le hiciste en los últimos 30 días (la primera no cuesta; después, cada una suma).
+  const askCost = ({ owe = 0, fruits = 0, failed = 0, recent = 0 } = {}) => Math.round((Math.min(1, Math.max(0, owe - 1) * 0.35) - Math.min(0.8, fruits * 0.3) + Math.min(0.6, failed * 0.2) + Math.min(0.9, Math.max(0, recent - 1) * 0.3)) * 100) / 100;
 
   // ---------- geometría del mapa ----------
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -544,7 +545,7 @@
     const m = new Map(); const key = (x, y) => [x || '', y || ''].sort().join('|');
     intros.forEach((i) => {
       const ok = i.status === 'dio_fruto' ? 1 : i.status === 'no_funciono' || (i.status === 'descartada' && (!i.why || i.why === 'sin-sentido')) ? 0 : null; if (ok == null) return;
-      const wt = (i.status === 'descartada' && !i.why ? 0.5 : 1) * decay(today ? daysBetween(i.fruitAt || i.date, today) : 0, 730);
+      const wt = (i.status === 'descartada' && !i.why ? 0.5 : ok ? valueWeight(i) : 1) * decay(today ? daysBetween(i.fruitAt || i.date, today) : 0, 730);
       const k = key(groupOf(i.a), groupOf(i.b)); const x = m.get(k) || { ok: 0, n: 0 }; x.ok += ok * wt; x.n += wt; m.set(k, x); });
     // neutro = 1; se aleja de 1 según la tasa de éxito y cuántas hubo (con 4 o más pesa del todo)
     return (ga, gb) => { const x = m.get(key(ga, gb)); if (!x) return 1; const rate = (x.ok + 1) / (x.n + 2); return Math.round(Math.min(1.4, Math.max(0.7, 1 + (rate - 0.5) * 0.8 * Math.min(1, x.n / 4))) * 100) / 100; };
@@ -788,7 +789,7 @@
     (intros || []).forEach((i) => {
       const good = i.status === 'dio_fruto', bad = i.status === 'descartada' && i.why === 'sin-sentido';
       if ((!good && !bad) || !Array.isArray(i.tokens) || !i.tokens.length) return;
-      const k = decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
+      const k = (good ? valueWeight(i) : 1) * decay(today ? daysBetween(good ? i.fruitAt || i.date : i.date, today) : 0) / Math.sqrt(i.tokens.length);
       i.tokens.forEach((t) => { const x = st.get(t) || { g: 0, b: 0 }; if (good) x.g += k; else x.b += k; st.set(t, x); });
     });
     const f = new Map();
@@ -827,36 +828,103 @@
     ['sc', __('vivir en la misma ciudad'), (s) => (s.sc ? 1 : 0), 0.3],
     ['ob', __('cómo te fue con ese cruce de rubros'), (s) => (Math.min(1.4, Math.max(0.7, +s.ob || 1)) - 1) / 0.4, 0.8],
     ['co', __('lo que les funciona a otros'), (s) => (s.co == null ? 0 : (Math.min(1, Math.max(0, +s.co)) - 0.3) / 0.3), 0.6],
+    ['mo', __('que sea el momento'), (s) => Math.min(1, Math.max(0, +s.mo || 0)), 0.7],
+    ['fa', __('haberlos presentado mucho este mes'), (s) => Math.min(1, (+s.fa || 0) / 3), -0.5],
   ];
+  // ¿Van a decir que sí? Es otra pregunta que "¿va a servir?": hay gente que acepta casi siempre y gente que casi nunca.
+  // ac: cuántas veces dijeron que sí los dos cuando les preguntaste (tasa suavizada, 0-1; null = sin historia).
+  const ACCEPT_FEATS = [
+    ['ac', __('que suelan decir que sí'), (s) => (s.ac == null ? 0 : (Math.min(1, Math.max(0, +s.ac)) - 0.67) / 0.33), 1.4],
+    ['cl', __('qué tan cerca los tenés'), (s) => (Math.min(5, Math.max(1, +s.cl || 2)) - 1) / 4, 0.7],
+    ['fr', __('vínculos al día'), (s) => Math.min(1, Math.max(0, s.fr == null ? 0.4 : +s.fr)), 0.7],
+    ['cm', __('amigos en común'), (s) => Math.min(1, (+s.cm || 0) / 3), 0.5],
+    ['biz', __('lo que uno ofrece y el otro busca'), (s) => Math.min(1, (+s.biz || 0) / 8), 0.5],
+    ['fa', __('haberlos presentado mucho este mes'), (s) => Math.min(1, (+s.fa || 0) / 3), -0.6],
+  ];
+  const ACCEPT_BIAS = 0.2;
   const FRUIT_BIAS = -2.2;
   const fruitVector = (sig) => FRUIT_FEATS.map((f) => f[2](sig || {}));
   const sigmoid = (z) => 1 / (1 + Math.exp(-z));
-  // Qué enseña cada intro: {y: 0-1, w: cuánto pesa} o null si todavía no se sabe.
+  // Una intro que trajo un cliente enseña más que una que quedó en un café: pesa según qué generó y cuánto (1 a 2).
+  const VALUE_BONUS = { cliente: 0.5, inversion: 0.5, socio: 0.5, trabajo: 0.4, negocio: 0.4, proveedor: 0.3 };
+  function valueWeight(i) {
+    const v = i && i.value; if (!v || !v.kind) return 1;
+    return Math.round(Math.min(2, 1 + (VALUE_BONUS[v.kind] ?? 0.2) + Math.min(0.5, Math.log10(1 + Math.max(0, +v.amount || 0)) / 10)) * 100) / 100;
+  }
+  // Qué enseña cada intro sobre si sirve: {y: 0-1, w: cuánto pesa} o null si todavía no se sabe.
+  // Que alguno haya dicho que no ya no entra acá: eso lo aprende el modelo de aceptación (acceptLabel).
   function fruitLabel(i, today) {
     if (!i) return null;
-    if (i.status === 'dio_fruto') return { y: 1, w: 1 };
+    if (i.status === 'dio_fruto') return { y: 1, w: valueWeight(i) };
     if (i.status === 'no_funciono') return { y: 0.1, w: 1 };
-    if (i.status === 'descartada') return i.why === 'sin-sentido' ? { y: 0, w: 1 } : i.why ? null : { y: 0.15, w: 0.6 }; // sin motivo: alguno dijo que no
+    if (i.status === 'descartada') return i.why === 'sin-sentido' ? { y: 0, w: 1 } : null;
     if (i.status === 'hecha') return today && daysBetween(i.date, today) >= 90 ? { y: 0.4, w: 0.5 } : null; // se hizo y no se supo más
     if (i.status === 'ignorada') return { y: 0.2, w: 0.3 }; // la viste varios días y no hiciste nada
     return null;
   }
-  // examples: [{sig, y, w}] (o intros con sig: se etiquetan con fruitLabel). Regresión logística que arranca en los pesos
-  // de fábrica y se aleja de ellos solo cuando hay evidencia (con pocos ejemplos casi no se mueve). Determinista.
-  function fruitModel(examples, { today, strength = 3 } = {}) {
-    const ex = (examples || []).map((e) => { if (!e || !e.sig) return null; const l = e.y != null ? { y: +e.y, w: e.w == null ? 1 : +e.w } : fruitLabel(e, today); return l ? { x: fruitVector(e.sig), y: l.y, w: l.w * decay(today ? daysBetween(e.fruitAt || e.date, today) : 0, 730) } : null; }).filter(Boolean);
-    const w0 = FRUIT_FEATS.map((f) => f[3]); const w = w0.slice(); let b = FRUIT_BIAS; const n = ex.reduce((a, e) => a + e.w, 0);
+  // Lo que dijo cada lado de una intro: 'si', 'no' o null (no se le preguntó o no contestó)
+  const sideSaid = (i, s) => { const o = i.optin && i.optin[s]; return i[s + 'Ok'] === true || (o && o.answer === 'si') ? 'si' : i[s + 'Ok'] === false || (o && o.answer === 'no') ? 'no' : null; };
+  const INTRO_DONE = ['hecha', 'dio_fruto', 'no_funciono'];
+  // Qué enseña cada intro sobre si aceptan: se hizo (1), alguno dijo que no (0), o todavía no se sabe (null)
+  function acceptLabel(i) {
+    if (!i) return null;
+    if (sideSaid(i, 'a') === 'no' || sideSaid(i, 'b') === 'no') return { y: 0, w: 1 };
+    if (INTRO_DONE.includes(i.status)) return { y: 1, w: 1 };
+    if (i.status === 'descartada' && !i.why) return { y: 0, w: 0.7 }; // archivada sin motivo: alguno no quiso
+    return null;
+  }
+  // Cuántas veces dijo que sí y que no cada persona cuando le preguntaste → Map id → {yes, no}
+  function acceptStats(intros) {
+    const m = new Map(); const at = (id) => m.get(+id) || m.set(+id, { yes: 0, no: 0 }).get(+id);
+    (intros || []).forEach((i) => ['a', 'b'].forEach((s) => { const said = sideSaid(i, s) || (INTRO_DONE.includes(i.status) ? 'si' : null); if (said) at(i[s])[said === 'si' ? 'yes' : 'no']++; }));
+    return m;
+  }
+  // Tasa suavizada (sin historia: 0,67). Para un par, la más baja de los dos: alcanza con que uno diga que no.
+  const acceptRate = (x) => (x ? Math.round(((x.yes + 2) / (x.yes + x.no + 3)) * 100) / 100 : null);
+  // Regresión logística que arranca en los pesos de fábrica y se aleja de ellos solo cuando hay evidencia (con pocos
+  // ejemplos casi no se mueve). Determinista. ex: [{x, y, w}]
+  function logit(FEATS, BIAS, ex, strength = 3) {
+    const w0 = FEATS.map((f) => f[3]); const w = w0.slice(); let b = BIAS; const n = ex.reduce((a, e) => a + e.w, 0);
     if (ex.length) for (let it = 0; it < 400; it++) {
-      const g = w.map((v, k) => strength * (v - w0[k])); let gb = strength * (b - FRUIT_BIAS);
+      const g = w.map((v, k) => strength * (v - w0[k])); let gb = strength * (b - BIAS);
       ex.forEach((e) => { const d = (sigmoid(b + e.x.reduce((a, v, k) => a + v * w[k], 0)) - e.y) * e.w; e.x.forEach((v, k) => { g[k] += d * v; }); gb += d; });
       const lr = 0.5 / (n + strength); for (let k = 0; k < w.length; k++) w[k] -= lr * g[k]; b -= lr * gb;
     }
-    const predict = (sig) => { const x = fruitVector(sig); return Math.round(sigmoid(b + x.reduce((a, v, k) => a + v * w[k], 0)) * 1000) / 1000; };
+    const predict = (sig) => { const x = FEATS.map((f) => f[2](sig || {})); return Math.round(sigmoid(b + x.reduce((a, v, k) => a + v * w[k], 0)) * 1000) / 1000; };
     // qué señales pesan más o menos que de fábrica (para mostrar qué aprendió)
-    const learned = FRUIT_FEATS.map((f, k) => ({ key: f[0], label: f[1], w: Math.round(w[k] * 100) / 100, base: f[3], delta: Math.round((w[k] - f[3]) * 100) / 100 })).filter((x) => Math.abs(x.delta) >= 0.05).sort((p, q) => Math.abs(q.delta) - Math.abs(p.delta));
+    const learned = FEATS.map((f, k) => ({ key: f[0], label: f[1], w: Math.round(w[k] * 100) / 100, base: f[3], delta: Math.round((w[k] - f[3]) * 100) / 100 })).filter((x) => Math.abs(x.delta) >= 0.05).sort((p, q) => Math.abs(q.delta) - Math.abs(p.delta));
     return { predict, n: ex.length, weights: w, bias: b, learned };
   }
+  const examplesOf = (FEATS, examples, label, today) => (examples || []).map((e) => { if (!e || !e.sig) return null; const l = e.y != null ? { y: +e.y, w: e.w == null ? 1 : +e.w } : label(e, today); return l ? { x: FEATS.map((f) => f[2](e.sig)), y: l.y, w: l.w * decay(today ? daysBetween(e.fruitAt || e.date, today) : 0, 730) } : null; }).filter(Boolean);
+  // examples: [{sig, y, w}] (o intros con sig: se etiquetan con fruitLabel / acceptLabel).
+  const fruitModel = (examples, { today, strength = 3 } = {}) => logit(FRUIT_FEATS, FRUIT_BIAS, examplesOf(FRUIT_FEATS, examples, fruitLabel, today), strength);
+  const acceptModel = (examples, { today, strength = 3 } = {}) => logit(ACCEPT_FEATS, ACCEPT_BIAS, examplesOf(ACCEPT_FEATS, examples, acceptLabel, today), strength);
   const fruitBand = (p) => (p >= 0.6 ? 'alta' : p >= 0.4 ? 'media' : 'baja');
+  const acceptBand = (p) => (p >= 0.72 ? 'probable' : p >= 0.5 ? 'puede' : 'dificil');
+  // ¿Acierta? De las intros que ya tienen resultado, cuántas dieron fruto según la chance que se les había dado.
+  // Cuenta las que se hicieron o se descartaron por no tener sentido, y mira la chance guardada en ese momento (sig.pf).
+  // → { n, bands: {alta: {n, ok}, media, baja}, verdict: 'bien' | 'mal' | null (todavía no se puede decir) }
+  function calibration(intros, today) {
+    const bands = { alta: { n: 0, ok: 0 }, media: { n: 0, ok: 0 }, baja: { n: 0, ok: 0 } }; let n = 0;
+    (intros || []).forEach((i) => {
+      const pf = i && i.sig && i.sig.pf; if (pf == null) return;
+      const y = i.status === 'dio_fruto' ? 1 : i.status === 'no_funciono' || (i.status === 'descartada' && i.why === 'sin-sentido') || (i.status === 'hecha' && today && daysBetween(i.date, today) >= 90) ? 0 : null; if (y == null) return;
+      const b = bands[fruitBand(+pf)]; b.n++; b.ok += y; n++;
+    });
+    const rate = (b) => (b.n ? b.ok / b.n : null); const hi = rate(bands.alta), lo = bands.baja.n + bands.media.n ? (bands.baja.ok + bands.media.ok) / (bands.baja.n + bands.media.n) : null;
+    const verdict = bands.alta.n >= 3 && bands.baja.n + bands.media.n >= 3 ? (hi > lo ? 'bien' : 'mal') : null;
+    return { n, bands, verdict };
+  }
+  // Para aprender de lo que hoy no se sugeriría: de los cruces que no llegan al nivel elegido, elige hasta n para mostrar
+  // marcados como "para probar". Los mejores de esos, rotando con la fecha (seed), así no son siempre los mismos ni
+  // cambian cada vez que abrís la pantalla. items: [{a, b, p}]
+  function pickExplore(items, n = 2, seed = '') {
+    const pool = (items || []).slice().sort((x, y) => y.p - x.p || x.a - y.a || x.b - y.b).slice(0, 8); if (!pool.length) return [];
+    let h = 2166136261; for (const ch of String(seed)) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); } h >>>= 0;
+    const out = []; const used = new Set();
+    for (let k = 0; k < pool.length && out.length < n; k++) { const x = pool[(h + k * 3) % pool.length]; if (used.has(x)) continue; if (out.some((y) => y.a === x.a || y.b === x.b || y.a === x.b || y.b === x.a)) continue; used.add(x); out.push(x); }
+    return out;
+  }
 
   // ---------- lo que les funciona a otros (capa colectiva) ----------
   // Solo viajan cuentas por cruce de rubros y tipo de intro: nunca personas, nombres ni fechas. Y un cruce se comparte
@@ -1090,5 +1158,5 @@
     };
   }
 
-  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, askCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, askCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
