@@ -856,11 +856,17 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         };
         const B = await join('Bruno Brewer', 'bruno@ejemplo.com');
         ok(/Invitación a la comunidad/.test(B.head) && /Red de agentes/.test(B.head) && /Nadie ve la red de nadie/.test(B.head), 'la página del link explica la comunidad y la red de agentes');
+        ok(/Tu red es tuya/.test(B.head) && /Leí el aviso/.test(B.head) && !/Leí y acepto que/.test(B.head) && !/Sin nombres/.test(B.head), 'y dice que su red es suya: quien administra no la ve');
         ok(await B.pg.evaluate(() => location.hash) === '#/bienvenida' && await B.pg.locator('text=Paso 1 de 2').count() === 1, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
         await B.pg.click('[data-act=pro-welcome-skip]'); await wait(300); await B.pg.click('[data-act=pro-welcome-done]'); await wait(800);
         ok(await B.pg.evaluate(() => location.hash) === '#/hoy' && (await B.call('GET', '/api/me')).body.welcome === false && await B.pg.locator('.tour').count() === 0, '"Ahora no" y "Más tarde" lo dejan en Hoy, y no vuelve a aparecer');
         const carla = (await B.call('POST', '/api/contact', { name: 'Carla Cervecera', closeness: 4, canHelp: 'cerveza artesanal' })).body;
         await B.call('POST', '/api/interaction', { date: new Date().toISOString().slice(0, 10), contactIds: [carla.id], summary: 'birra' });
+        const memOf = async (name) => ((await api('GET', '/api/all')).members || []).find((m) => m.from === name);
+        let bm = await memOf('Bruno Brewer'); let bu = (await api('GET', '/api/admin')).users.find((u) => u.name === 'Bruno Brewer');
+        ok(bm && bm.people.length === 0 && bu.hidden === true && bu.contacts === 0 && (await B.call('GET', '/api/account')).body.netShare === false, 'quien entra con el link de la comunidad no le muestra su red a quien administra (ni cuántos contactos tiene)');
+        ok((await B.call('POST', '/api/account/names', { on: true })).status === 200 && (await memOf('Bruno Brewer')).people.length === 0, 'aunque prenda otras opciones, sin mostrar su red no sale nada');
+        await B.call('POST', '/api/account/names', { on: false });
         const t0 = Date.now(); const Aj = await join('Ana Asker', 'ana.asker@ejemplo.com');
         const reach = await Aj.pg.locator('.sub').first().innerText();
         ok(/les llega a los agentes de \d+ personas de tu comunidad/.test(reach), 'le dice a cuántos agentes les llega su pedido (' + reach.slice(0, 60) + ')');
@@ -870,6 +876,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const binb = (await B.call('GET', '/api/pro')).body.inbox; const bp = binb.find((x) => x.kind === 'pre' && /cerveza/.test(x.need));
         ok(!!bp && bp.hops === 1 && bp.who === 'Ana Asker' && bp.candidates.some((c) => c.name === 'Carla Cervecera'), 'el pedido le llega directo al agente de otro miembro, sin pasar por quien administra');
         await B.call('POST', '/api/pro/answer', { q: bp.q, o: bp.o, ok: true });
+        // si quiere, se la muestra: sin nombres, como con una invitación personal; y la apaga cuando quiere
+        await B.call('POST', '/api/account/share', { on: true }); bm = await memOf('Bruno Brewer');
+        ok(bm && bm.people.some((x) => /cerveza/.test(x.o)) && !JSON.stringify(bm.people).includes('Carla') && (await api('GET', '/api/admin')).users.find((u) => u.name === 'Bruno Brewer').hidden === false, 'si la prende, quien administra ve su red, sin nombres');
+        await B.call('POST', '/api/account/share', { on: false });
+        ok((await memOf('Bruno Brewer')).people.length === 0, 'y si la apaga, deja de verla');
+        ok((await Aj.call('POST', '/api/account/share', { on: true })).status === 200 && (await mget('/api/account')).body.group === false && (await msend('POST', '/api/account/share', { on: false })).status === 400, 'solo lo elige quien entró con el link de la comunidad (con invitación personal se comparte, como dice su aviso)');
+        await Aj.call('POST', '/api/account/share', { on: false });
         const aq = (await Aj.call('GET', '/api/pro')).body.quests.find((q) => /cerveza/.test(q.need));
         ok(aq && aq.offers.some((o) => o.state === 'disponible' && o.by === 'Bruno Brewer' && o.hops === 1) && !JSON.stringify(aq).includes('Carla'), 'con su OK, quien pidió ve el camino por ese miembro, sin el nombre');
         await Aj.pg.click('[data-act=pro-welcome-import]'); await wait(800);
