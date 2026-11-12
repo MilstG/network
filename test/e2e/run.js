@@ -982,6 +982,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
       ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
       await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
+
+    console.log('Agenda importada: a quién completar primero');
+    { const vcf = ['Abel (plomero)|BDAY:1980-01-01', 'Adelina Agenda|', 'Yago Cumple|BDAY:1990-03-04', 'Zulema Favorita|CATEGORIES:myContacts,starred'].map((x, i) => { const [fn, extra] = x.split('|'); return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nTEL:+54 9 11 4000 00${i}0\n${extra ? extra + '\n' : ''}END:VCARD`; }).join('\n');
+      await p.goto(U + '#/importar'); await wait(500);
+      await p.setInputFiles('#imp-file', { name: 'agenda.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await wait(800); await p.click('[data-act=impsave]'); await wait(1200);
+      ok((await data()).contacts.find((c) => c.name === 'Zulema Favorita')?.starred === true, 'el favorito de Google queda marcado al importar');
+      await p.goto(U + '#/cercanos'); await wait(500);
+      const names = (await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))).filter((x) => /^(abel \(plomero|adelina agenda|yago cumple|zulema favorita)/.test(x)).map((x) => x.split(' ')[0]);
+      ok(JSON.stringify(names) === JSON.stringify(['zulema', 'yago', 'adelina', 'abel']), 'Tus más cercanos, recién importada la agenda: favoritos y con cumpleaños primero, los servicios al fondo (no por orden alfabético): ' + names.join(',')); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

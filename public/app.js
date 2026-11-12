@@ -2533,9 +2533,12 @@ const sampleBanner = () => (sampleContacts().length ? `<div class="card row ob-s
 function vCercanos() {
   const o = obState(); const open = S.cercOpen;
   // El orden se fija al entrar, para que la lista no salte mientras completás: primero los cercanos (4+), después con los
-  // que más hablás (cantidad de encuentros y el último), y el resto por cercanía y nombre.
+  // que más hablás (cantidad de encuentros y el último), y el resto por cercanía. Recién importada la agenda, todos
+  // empatan en eso: desempata lo que dice la agenda (favorito, cumpleaños, notas, varios medios; los servicios al fondo,
+  // ver K.agendaScore) y recién después el nombre.
   const talks = new Map(); S.data.interactions.forEach((i) => (i.contactIds || []).forEach((x) => talks.set(+x, (talks.get(+x) || 0) + 1)));
-  if (!S.cercOrder) S.cercOrder = o.cs.slice().sort((a, b) => ((b.closeness || 2) >= 4) - ((a.closeness || 2) >= 4) || (talks.get(b.id) || 0) - (talks.get(a.id) || 0) || (lastContact(b.id) || '').localeCompare(lastContact(a.id) || '') || (b.closeness || 2) - (a.closeness || 2) || a.name.localeCompare(b.name)).map((c) => c.id);
+  if (!S.cercOrder) { const ag = new Map(o.cs.map((c) => [c.id, K.agendaScore(c)]));
+    S.cercOrder = o.cs.slice().sort((a, b) => ((b.closeness || 2) >= 4) - ((a.closeness || 2) >= 4) || (talks.get(b.id) || 0) - (talks.get(a.id) || 0) || (lastContact(b.id) || '').localeCompare(lastContact(a.id) || '') || (b.closeness || 2) - (a.closeness || 2) || ag.get(b.id) - ag.get(a.id) || a.name.localeCompare(b.name)).map((c) => c.id); }
   const pos = new Map(S.cercOrder.map((id, i) => [id, i]));
   const list = o.cs.slice().sort((a, b) => (pos.has(a.id) ? pos.get(a.id) : 1e9) - (pos.has(b.id) ? pos.get(b.id) : 1e9) || a.name.localeCompare(b.name));
   let b = header(__('Tus más cercanos')) + `<h1 style="font-size:22px;line-height:1.2">${__('¿Quiénes son tus {0} más cercanos?', OB_GOAL)}</h1><p class="sub">${__('Elegí con quiénes arrancar y contá en una línea qué hacen y qué buscan, o mandales un link para que lo cuenten ellos. El resto queda guardado y lo completás cuando quieras.')}</p>`;

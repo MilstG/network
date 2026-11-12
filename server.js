@@ -1461,6 +1461,7 @@ const cleanContact = (c) => {
     methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
     city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
     notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
+    ...(c.starred ? { starred: true } : {}), // favorito en Google: sirve para ordenar a quién completar primero
   };
 };
 app.post('/api/contacts/bulk', async (req, res, next) => {
