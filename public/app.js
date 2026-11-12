@@ -177,6 +177,9 @@ const interestsText = (c) => join(c.interests, c.ai?.interests || []);
 const C = (id) => S.data.contacts.find((c) => c.id === +id);
 const cname = (id) => (C(id) ? C(id).name : '¿?');
 const rubrosOf = (c) => (c?.rubros || []).filter((r) => r.name && r.name.trim());
+// rubrosOf arma sectores (mapa, colores, grupos): solo los que tienen rubro. jobsOf suma los que tienen solo un rol
+// (un cargo importado sin empresa): para buscar, mostrar y editar, no para dibujar sectores.
+const jobsOf = (c) => K.jobsOf(c); const jobsText = (c, sep = ', ') => jobsOf(c).map((r) => K.jobLabel(r)).join(sep);
 const PALETTE = ['#F2A541', '#4FB3BF', '#A78BFA', '#7DD87D', '#F47C7C', '#6FA8FF', '#E58AD6', '#D4C35A', '#8FD9C2', '#FF9F6B'];
 let _rs = null;
 function rubroStats() {
@@ -249,7 +252,7 @@ const aiOf = (a, b) => aiPairs().get(pairKey(a, b)) || null;
 let _tok = null;
 function T(c) {
   if (!_tok) _tok = new Map();
-  if (!_tok.has(c.id)) { const O = K.phraseTokens(offersText(c)), Sk = K.phraseTokens(seeksText(c)), In = K.phraseTokens(interestsText(c)); _tok.set(c.id, { o: O.all, oh: O.head, s: Sk.all, sh: Sk.head, sf: K.seeksFactor(vigOf(c)), i: In.all, ih: In.head, hay: tokens([offersText(c), rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) }); }
+  if (!_tok.has(c.id)) { const O = K.phraseTokens(offersText(c)), Sk = K.phraseTokens(seeksText(c)), In = K.phraseTokens(interestsText(c)); _tok.set(c.id, { o: O.all, oh: O.head, s: Sk.all, sh: Sk.head, sf: K.seeksFactor(vigOf(c)), i: In.all, ih: In.head, hay: tokens([offersText(c), jobsOf(c).map((r) => (r.name || '') + ' ' + (r.role || '')).join(' '), (c.ai?.sectors || []).join(' '), c.notes].join(' ')) }); }
   return _tok.get(c.id);
 }
 
@@ -747,7 +750,7 @@ function fingerprints(c) { return [...new Set([...K.phonesOf(c).map((p) => K.dig
 async function shareFile(scope) {
   if (!window.crypto?.subtle) { toast(__('Este navegador no puede armar el archivo (hace falta https)')); return; }
   const cs = S.data.contacts.filter((c) => !c.private && !K.isSample(c) && (scope === 'todos' || (c.closeness || 2) >= 3)); // los de ejemplo no son gente de verdad: no se comparten
-  const people = await Promise.all(cs.map(async (c) => ({ n: c.name, co: c.company || '', r: rubrosOf(c).map((r) => r.name).join(', '), ro: rubrosOf(c).map((r) => r.role).filter(Boolean).join(', '), o: String(c.canHelp || '').slice(0, 200), ci: c.city || '', cl: c.closeness || 2, h: await Promise.all(fingerprints(c).map(shaHex)) })));
+  const people = await Promise.all(cs.map(async (c) => ({ n: c.name, co: c.company || '', r: rubrosOf(c).map((r) => r.name).join(', '), ro: jobsOf(c).map((r) => r.role).filter(Boolean).join(', '), o: String(c.canHelp || '').slice(0, 200), ci: c.city || '', cl: c.closeness || 2, h: await Promise.all(fingerprints(c).map(shaHex)) })));
   const from = S.data.settings?.myName || __('Mi red');
   const blob = new Blob([JSON.stringify({ v: 1, kind: 'red-share', from, at: today(), people })], { type: 'application/json' });
   const name = `red-${norm(from).replace(/[^a-z0-9]+/g, '-') || 'compartida'}-${today()}.json`;
@@ -1223,7 +1226,7 @@ function vMundo(id) {
   const sug = suggestions().find((x) => x.a === c.id || x.b === c.id);
   let b = `<div class="row" style="justify-content:space-between;margin-bottom:4px"><button class="icon-btn" data-act="back" aria-label="${__('Volver')}">${I.back}</button><span class="small muted">${__('El mundo de {0}', esc(firstName(c.name)))}</span><span style="width:44px"></span></div>`;
   b += `<div class="mapwrap">${s}</svg></div>`;
-  b += `<div class="card col" style="gap:12px"><div class="row">${av(c, 'lg')}<div class="grow"><div class="b" style="font-size:18px">${esc(c.name)}</div><div class="tiny muted">${esc(rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(' · ') || __('Sin rubro'))}</div><div class="tiny" style="color:${tl === 'cold' ? 'var(--frost)' : tl === 'warm' ? 'var(--amber)' : 'var(--mut)'}">${TEMP[tl]}${lc ? (' ' + __('· hablaron hace') + ' ') + daysSince(lc) + (' ' + __('días')) : ''}</div></div></div>
+  b += `<div class="card col" style="gap:12px"><div class="row">${av(c, 'lg')}<div class="grow"><div class="b" style="font-size:18px">${esc(c.name)}</div><div class="tiny muted">${esc(jobsText(c, ' · ') || __('Sin rubro'))}</div><div class="tiny" style="color:${tl === 'cold' ? 'var(--frost)' : tl === 'warm' ? 'var(--amber)' : 'var(--mut)'}">${TEMP[tl]}${lc ? (' ' + __('· hablaron hace') + ' ') + daysSince(lc) + (' ' + __('días')) : ''}</div></div></div>
     <div class="statrow" style="grid-template-columns:repeat(3,1fr);margin:0"><div class="card stat" style="background:var(--bg)"><div class="big">${nb.length}</div><div class="tiny muted">${__('conoce de tu red')}</div></div><div class="card stat" style="background:var(--bg)"><div class="big">${twoTotal}</div><div class="tiny muted">${__('a un salto')}</div></div><div class="card stat" style="background:var(--bg)"><div class="big" style="color:var(--amber)">${groupsJoined.size}</div><div class="tiny muted">${__('grupos que une')}</div></div></div>
     ${sug ? `<div class="card row" style="background:var(--bg);margin:0"><span class="dot" style="background:var(--amber)"></span><span class="grow small" style="color:var(--tx2);line-height:1.4"><b style="color:var(--tx)">${esc(cname(sug.a === c.id ? sug.b : sug.a))}</b>: ${esc(sug.reason)}</span><button class="btn sm amber" data-act="intro" data-a="${sug.a}" data-b="${sug.b}" data-t="${sug.type}" data-why="${esc(sug.reason)}">${__('Presentar')}</button></div>` : ''}
     ${extsOf(c.id).length ? `<div><div class="tiny muted" style="margin-bottom:6px">${__('Conoce afuera de tu red')}</div><div class="tags">${extsOf(c.id).map((e) => `<span class="person clickable" data-act="extedit" data-id="${e.id}" style="border-style:dashed">${esc(extTitle(e))}${e.relation ? ` <span class="muted">· ${esc(e.relation)}</span>` : ''}</span>`).join('')}</div></div>` : ''}
@@ -1747,7 +1750,7 @@ const hitsText = (hits) => hits.map((h) => `<b style="color:var(--tx)">${esc(WHO
 // Una persona con lo que hace y lo que rodea a la relación: cómo están, quién te la presentó, favores, qué busca, a quién conoce
 function whoCard(c, { hits = [], why = '', fit = '', via = null, knows = [], like = null, ai = false, q = '' } = {}) {
   const [tl, tc] = tempLabel(temperature(c)); const lc = lastContact(c.id); const fb = favorBalance(c.id);
-  const meta = [rubrosOf(c).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '), K.placeOf(c)].filter(Boolean).join(' · ');
+  const meta = [jobsText(c), K.placeOf(c)].filter(Boolean).join(' · ');
   const seeks = seeksText(c); const intro = C(c.introducedBy);
   const facts = [
     CLOSE[(c.closeness || 2) - 1],
@@ -1857,7 +1860,7 @@ function vSearch() {
 const incomplete = (c) => !rubrosOf(c).length || (!c.canHelp && !c.seeks && !c.interests);
 function drawResults() {
   const t = norm(S.searchQ || ''); const sf = S.searchF || 'todos', so = S.searchO || 'az';
-  let list = S.data.contacts.filter((c) => !t || norm([c.name, rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), offersText(c), seeksText(c), interestsText(c), c.notes, K.methodsOf(c).map((m) => m.value).join(' '), (c.tags || []).join(' '), c.city, c.country, c.company, c.pastCompanies].join(' ')).includes(t) || (K.digits(t).length >= 6 && K.phonesOf(c).some((p) => p.includes(K.digits(t)))));
+  let list = S.data.contacts.filter((c) => !t || norm([c.name, jobsOf(c).map((r) => (r.name || '') + ' ' + (r.role || '')).join(' '), offersText(c), seeksText(c), interestsText(c), c.notes, K.methodsOf(c).map((m) => m.value).join(' '), (c.tags || []).join(' '), c.city, c.country, c.company, c.pastCompanies].join(' ')).includes(t) || (K.digits(t).length >= 6 && K.phonesOf(c).some((p) => p.includes(K.digits(t)))));
   if (sf === 'frios') list = list.filter((c) => (temperature(c) ?? 0) >= 1);
   if (sf === 'cercanos') list = list.filter((c) => (c.closeness || 2) >= 4);
   if (sf === 'incompletos') list = list.filter(incomplete);
@@ -1869,7 +1872,7 @@ function drawResults() {
   if (S.sel) { const vis = new Set(S.lastList); [...S.sel].forEach((id) => { if (!vis.has(id)) S.sel.delete(id); }); } // no actuar sobre contactos que no se ven
   document.getElementById('rcount').textContent = __('{0} contacto{1}', list.length, list.length === 1 ? '' : 's');
   const ask = t.length >= 3 && S.data.contacts.length ? `<button class="banner" data-act="wq" data-v="${esc(S.searchQ.trim())}">${__('¿Quién hace “{0}” o algo afín? →', esc(S.searchQ.trim()))}</button>` : '';
-  document.getElementById('results').innerHTML = ask + (list.map((c) => { const [tl, tc] = tempLabel(temperature(c)); const d = lastContact(c.id); const on = S.sel?.has(c.id); return `<div class="card row clickable${on ? ' sel' : ''}" ${S.sel ? `data-act="selt" data-id="${c.id}" role="checkbox" aria-checked="${!!on}"` : `data-go="contacto/${c.id}"`}>${S.sel ? `<span class="selbox" aria-hidden="true">${on ? I.check : ''}</span>` : ''}${av(c)}<div class="grow"><div class="b">${esc(c.name)}${c.private ? ` <span class="muted" title="${__('Privado')}">${I.lock}</span>` : ''}</div><div class="tiny muted">${esc([rubrosOf(c).map((r) => r.name).join(' · '), c.city || c.country, CLOSE[(c.closeness || 2) - 1]].filter(Boolean).join(' · '))}</div></div><div style="text-align:right;flex:none"><div class="tiny" style="color:${tc}">${tl}</div><div class="tiny muted">${d ? __('hace {0}d', daysSince(d)) : ''}</div></div></div>`; }).join('')
+  document.getElementById('results').innerHTML = ask + (list.map((c) => { const [tl, tc] = tempLabel(temperature(c)); const d = lastContact(c.id); const on = S.sel?.has(c.id); return `<div class="card row clickable${on ? ' sel' : ''}" ${S.sel ? `data-act="selt" data-id="${c.id}" role="checkbox" aria-checked="${!!on}"` : `data-go="contacto/${c.id}"`}>${S.sel ? `<span class="selbox" aria-hidden="true">${on ? I.check : ''}</span>` : ''}${av(c)}<div class="grow"><div class="b">${esc(c.name)}${c.private ? ` <span class="muted" title="${__('Privado')}">${I.lock}</span>` : ''}</div><div class="tiny muted">${esc([rubrosOf(c).map((r) => r.name).join(' · ') || jobsText(c, ' · '), c.city || c.country, CLOSE[(c.closeness || 2) - 1]].filter(Boolean).join(' · '))}</div></div><div style="text-align:right;flex:none"><div class="tiny" style="color:${tc}">${tl}</div><div class="tiny muted">${d ? __('hace {0}d', daysSince(d)) : ''}</div></div></div>`; }).join('')
     || (S.data.contacts.length ? `<div class="empty">${__('Sin resultados.{0}', t ? ` <button class="btn sm" style="margin-top:10px" data-act="newfromsearch">${__('Crear "{0}"', esc(S.searchQ))}</button>` : '')}</div>` : `<div class="empty">${__('Todavía no cargaste contactos.')}<div class="row" style="justify-content:center;margin-top:10px;flex-wrap:wrap"><button class="btn sm primary" data-go="importar">${__('Importar agenda')}</button><button class="btn sm" data-act="s-newcontact">${__('Cargar a mano')}</button></div></div>`));
   const bar = document.getElementById('selbar');
   if (bar && S.sel) {
@@ -1895,7 +1898,7 @@ function vContact(id) {
   const add = (act, l, tip) => `<button class="person clickable add-chip" data-act="${act}" data-id="${c.id}" title="${esc(tip)}">+ ${l}</button>`;
   const empties = [!knows.length && !sugs.length && add('addrel', __('Vínculo'), __('A quién de tu red conoce')), !exts.length && add('extadd', __('Conocido de afuera'), __('A quién conoce que te pueda servir: un escribano, un proveedor…')), !(fb.list.length || fb.introsGiven) && add('addfavor', __('Favor'), __('Algo que le diste o te dio')), !tasks.length && add('newtask', __('Pendiente'), __('Algo que quedaste en hacer')), !tasks.length && add('newremind', __('Recordatorio'), __('Un aviso para una fecha')), !(c.events || []).length && add('newevent', __('Novedad'), __('Cambios de trabajo, mudanzas, hijos: buenas excusas para escribir'))].filter(Boolean);
   let b = `<div class="row" style="justify-content:space-between;margin-bottom:14px"><button class="icon-btn" data-act="back" aria-label="${__('Volver')}">${I.back}</button><div class="row" style="gap:8px">${S.ai && !c.private ? `<button class="btn sm" data-act="brief" data-id="${c.id}">${__('{0} Brief', I.spark)}</button>` : ''}<button class="btn sm" data-go="mundo/${c.id}">${__('Su mundo')}</button><button class="btn sm" data-go="editar/${c.id}">${__('Editar')}</button></div></div>
-  <div class="row" style="gap:14px;align-items:flex-start">${av(c, 'lg')}<div class="grow"><h1 style="font-size:24px;margin:0">${esc(c.name)}</h1>${lockBadge(c)}${quickActions(c)}<div class="tags" style="margin-top:8px">${rubrosOf(c).map((r, i) => `<span class="tag" style="border:1px solid ${rubroColor(r.name)};background:transparent;color:${rubroColor(r.name)}">${esc(r.name)}${r.role ? ' · ' + esc(r.role) : ''}${i === 0 && rubrosOf(c).length > 1 ? (' ' + __('· principal')) : ''}</span>`).join('')}</div>
+  <div class="row" style="gap:14px;align-items:flex-start">${av(c, 'lg')}<div class="grow"><h1 style="font-size:24px;margin:0">${esc(c.name)}</h1>${lockBadge(c)}${quickActions(c)}<div class="tags" style="margin-top:8px">${rubrosOf(c).map((r, i) => `<span class="tag" style="border:1px solid ${rubroColor(r.name)};background:transparent;color:${rubroColor(r.name)}">${esc(r.name)}${r.role ? ' · ' + esc(r.role) : ''}${i === 0 && rubrosOf(c).length > 1 ? (' ' + __('· principal')) : ''}</span>`).join('')}${jobsOf(c).filter((r) => !(r.name || '').trim()).map((r) => `<span class="tag">${esc(r.role)}</span>`).join('')}</div>
   ${c.company || c.pastCompanies ? `<div class="tiny" style="margin-top:6px;color:var(--tx2)">${c.company ? `${__('En')} <button class="clickable" style="background:none;border:none;padding:0;color:var(--teal);font:inherit" data-act="wq" data-v="${esc(c.company)}" aria-label="${__('Quién más está en {0}', esc(c.company))}">${esc(c.company)}</button>` : ''}${c.pastCompanies ? __('{0}antes: {1}', c.company ? ' · ' : '', esc(c.pastCompanies)) : ''}</div>` : ''}
   ${(c.tags || []).length ? `<div class="tags" style="margin-top:6px">${c.tags.map((t) => `<button class="tag clickable" style="border:none" data-act="tagsearch" data-v="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
   ${K.placeOf(c) ? `<div class="tiny" style="margin-top:6px"><button class="clickable" style="background:none;border:none;padding:0;color:var(--tx2);display:inline-flex;gap:4px;align-items:center;font:inherit" data-act="placesearch" data-v="${esc(c.city || c.country)}" aria-label="${__('Ver quién más está en {0}', esc(c.city || c.country))}">${I.pin}${esc(K.placeOf(c))}</button></div>` : ''}
@@ -2084,7 +2087,7 @@ function vImport() {
     const n = L.filter((x) => x.on).length;
     b += `<div class="sec-row"><div class="section">${__('{0} encontrados · {1} para importar', L.length, n)}</div><button class="btn sm" data-act="impall">${n === L.length ? __('Ninguno') : __('Todos')}</button></div>
     <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div></div>
-    <div class="list-check" style="max-height:none">${L.map((x, i) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${i}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc([x.rubros?.[0] ? x.rubros[0].name + (x.rubros[0].role ? ' · ' + x.rubros[0].role : '') : '', x.methods.slice(0, 2).map((m) => m.value).join(' · ')].filter(Boolean).join(' · '))}</span>${x.dup ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}</span>` : ''}</span></label>`).join('')}</div>
+    <div class="list-check" style="max-height:none">${L.map((x, i) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${i}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc([x.rubros?.[0] ? K.jobLabel(x.rubros[0]) : '', x.methods.slice(0, 2).map((m) => m.value).join(' · ')].filter(Boolean).join(' · '))}</span>${x.dup ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}</span>` : ''}</span></label>`).join('')}</div>
     <button class="btn primary full" style="margin-top:12px" data-act="impsave" ${n ? '' : 'disabled'}>${__('Importar {0} contacto{1}', n, n === 1 ? '' : 's')}</button>`;
   }
   return shell(b, 'form');
@@ -2243,7 +2246,7 @@ function cpick(id, { multi = false, value = [], exclude = [], none = '', suggest
   return `<div class="cpick${open ? ' open keep' : ''}" data-cp="${id}"><input type="hidden" id="${id}" value="${sel.join(',')}"><div class="cp-sel"></div><input class="cp-q" id="${id}-q" type="search" autocomplete="off" enterkeyhint="done" role="combobox" aria-expanded="${open}" aria-controls="${id}-list" aria-label="${esc(label || __('Buscar persona'))}" placeholder="${esc(placeholder || (multi ? __('Buscá por nombre, rubro o ciudad') : __('Buscar por nombre, rubro o ciudad')))}"><div class="cp-list" id="${id}-list" role="listbox"></div></div>`;
 }
 const cpVal = (id) => (document.getElementById(id)?.value || '').split(',').map(Number).filter(Boolean);
-const cpHay = (c) => norm([c.name, rubrosOf(c).map((r) => r.name + ' ' + (r.role || '')).join(' '), c.city, c.country, (c.tags || []).join(' ')].join(' '));
+const cpHay = (c) => norm([c.name, jobsOf(c).map((r) => (r.name || '') + ' ' + (r.role || '')).join(' '), c.city, c.country, (c.tags || []).join(' ')].join(' '));
 function cpDraw(box) {
   const id = box.dataset.cp; const st = CP[id]; if (!st) return;
   const hid = document.getElementById(id); const sel = cpVal(id); const qi = box.querySelector('.cp-q'); const q = norm(qi.value).trim();
@@ -2571,7 +2574,7 @@ function vCercanos() {
   if (!list.length) return shell(b + `<div class="empty">${__('Todavía no cargaste a nadie.')}<div class="row" style="justify-content:center;margin-top:10px;flex-wrap:wrap"><button class="btn sm primary" data-go="importar">${__('Importar contactos')}</button><button class="btn sm" data-act="s-newcontact">${__('Cargar a mano')}</button></div></div>`, 'form');
   if (list.length > 8) b += `<label for="cerc-q">${__('Buscar en tu agenda')}</label><input id="cerc-q" type="search" autocomplete="off" placeholder="${__('Nombre o empresa')}">`;
   b += `${talks.size ? `<div class="section">${__('Con los que más hablás')}</div>` : ''}<div class="col" id="cerc-list" style="margin-top:12px">${list.map((c, i) => {
-    const sub = [rubrosOf(c)[0] ? rubrosOf(c)[0].name + (rubrosOf(c)[0].role ? ' · ' + rubrosOf(c)[0].role : '') : c.company || '', c.canHelp ? 'ofrece ' + c.canHelp : '', c.seeks ? 'busca ' + c.seeks : ''].filter(Boolean).join(' · ');
+    const sub = [jobsOf(c)[0] ? K.jobLabel(jobsOf(c)[0]) : c.company || '', c.canHelp ? 'ofrece ' + c.canHelp : '', c.seeks ? 'busca ' + c.seeks : ''].filter(Boolean).join(' · ');
     const dn = `data-name="${esc(norm(c.name + ' ' + (c.company || '')))}"`; const hide = i >= 30 && c.id !== open ? ' hidden' : '';
     if (c.id === open) return `<form id="fcerc" data-id="${c.id}" class="card sel cerc${hide}" ${dn} style="margin:0"><div class="row">${av(c, 'sm')}<span class="grow b">${esc(c.name)}</span><button type="button" class="btn sm" data-act="cercpick" data-id="">${__('Cerrar')}</button></div>
       <label for="cq-help">${__('Qué hace u ofrece')}</label><input id="cq-help" value="${esc(c.canHelp || '')}" placeholder="${__('Ej: chef, hace catering')}">
@@ -2766,7 +2769,7 @@ function sheetProfile(c) {
   const noRub = !rubrosOf(c).length; const ai = S.ai && !c.private;
   openSheet(`<h2>${esc(c.name)}</h2><p class="sub">${ai ? __('Contalo como te salga y Claude lo ordena, o completalo directo.') : __('Con esto aparece en sugerencias y pedidos.')}</p><form id="fprof" data-id="${c.id}">
   ${ai ? `<textarea id="voice" style="min-height:80px" placeholder="${__('Ej: «es contadora, trabaja con pymes, busca clientes nuevos y le encanta el pádel»')}" aria-label="${__('Contá a qué se dedica')}"></textarea><div class="row" style="margin-top:6px"><button type="button" class="btn sm mic" id="micbtn" data-act="mic">${I.mic}<span>${__('Dictar')}</span></button><button type="button" class="btn sm" data-act="profai" data-id="${c.id}">${__('{0} Ordenar con Claude', I.spark)}</button></div>` : ''}
-  ${noRub ? `<div class="grid2"><div><label for="pf-rub">${__('Rubro')}</label><input id="pf-rub" list="rubros-pf" placeholder="${__('Ej: Contabilidad')}"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">${__('Rol')}</label><input id="pf-role" placeholder="${__('Ej: contadora')}"></div></div>` : ''}
+  ${noRub ? `<div class="grid2"><div><label for="pf-rub">${__('Rubro')}</label><input id="pf-rub" list="rubros-pf" placeholder="${__('Ej: Contabilidad')}"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">${__('Rol')}</label><input id="pf-role" placeholder="${__('Ej: contadora')}" value="${esc(jobsOf(c)[0]?.role || '')}"></div></div>` : ''}
   ${!c.city || !c.country ? placeInputs(c, 'pf') : ''}
   <label for="pf-help">${__('Ofrece / puede ayudar con')}</label><input id="pf-help" value="${esc(c.canHelp || '')}" placeholder="${__('Ej: impuestos, sociedades')}">
   <label for="pf-seeks">${__('Ahora busca')}</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="${__('Ej: clientes nuevos')}">
@@ -3309,7 +3312,7 @@ function fillProfile(r) {
   const set = (id, v) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = appendText(el2.value.trim(), v); };
   set('pf-help', r.canHelp); set('pf-seeks', r.seeks); set('pf-int', r.interests);
   [['pf-city', r.city], ['pf-country', r.country]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v && !el2.value) el2.value = v; });
-  const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; document.getElementById('pf-role').value = r.role || ''; }
+  const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; const pr = document.getElementById('pf-role'); pr.value = r.role || pr.value; }
 }
 function fillReconnect(r) { if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; }
 function fillIntro(r) { [['ia-a', r.toA], ['ia-b', r.toB], ['ia-g', r.group]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = v; }); }
@@ -3758,7 +3761,7 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fc') {
       const id = +f.dataset.id || null; const old = id ? C(id) : {};
       { const nm = document.getElementById('f-name'); const bad = !nm.value.trim(); document.getElementById('f-name-err').classList.toggle('hidden', !bad); nm.classList.toggle('bad', bad); nm.setAttribute('aria-invalid', bad); if (bad) { nm.focus(); nm.scrollIntoView({ block: 'center' }); return; } }
-      const rubros = [...document.querySelectorAll('#rubs .rub-row')].map((r) => ({ name: r.querySelector('.rb-n').value.trim(), role: r.querySelector('.rb-r').value.trim() })).filter((r) => r.name);
+      const rubros = [...document.querySelectorAll('#rubs .rub-row')].map((r) => ({ name: r.querySelector('.rb-n').value.trim(), role: r.querySelector('.rb-r').value.trim() })).filter((r) => r.name || r.role); // un rol sin rubro también vale
       const on = document.querySelector('#f-close button.on'); const v = (x) => document.getElementById(x).value.trim();
       const methods = [...document.querySelectorAll('#methods .m-row')].map((r) => ({ type: r.querySelector('.m-t').value, value: r.querySelector('.m-v').value.trim(), ...(r.querySelector('.m-v').dataset.label ? { label: r.querySelector('.m-v').dataset.label } : {}) })).filter((m) => m.value);
       const bday = K.parseBirthday(v('f-bday')); if (bday === null) { toast(__('Cumpleaños: usá dd/mm o dd/mm/aaaa')); document.getElementById('f-more').open = true; document.getElementById('f-bday').focus(); return; }
@@ -3830,7 +3833,8 @@ document.addEventListener('submit', async (e) => {
     }
     if (f.id === 'fprof') {
       const c = C(+f.dataset.id); if (!c) return; const v = (x) => (document.getElementById(x)?.value || '').trim();
-      const rub = v('pf-rub'); const rubros = rub ? [{ name: rub, role: v('pf-role') }, ...(c.rubros || [])] : c.rubros || [];
+      const rub = v('pf-rub'); const rest = jobsOf(c).filter((r, i) => !(i === 0 && !r.name)); // si tenía solo un rol, el rubro nuevo lo completa
+      const role = v('pf-role'); const rubros = rub ? [{ name: rub, role }, ...rest] : document.getElementById('pf-role') ? [...(role ? [{ name: '', role }] : []), ...rest] : c.rubros || [];
       Object.assign(c, await save('contact', { ...c, rubros, ...(document.getElementById('pf-city') ? { city: v('pf-city'), country: v('pf-country') } : {}), canHelp: v('pf-help'), seeks: v('pf-seeks'), interests: v('pf-int'), profileAskedAt: today(), ...(v('pf-seeks') ? { reviewedAt: today() } : {}) }));
       closeSheet(); toast(__('Perfil completo')); render(); return;
     }
