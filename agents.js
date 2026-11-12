@@ -278,7 +278,7 @@ module.exports = function makeAgents(d) {
   const candidateCards = (uid, ids) => runAs(uid, async () => {
     const rows = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt')`, [ids.map(Number)])).rows.filter((r) => !r.data.private && !r.data.noOffer);
     const vig = await vigIn(await metIn()); const at = (id) => ids.map(Number).indexOf(id);
-    return rows.sort((a, b) => at(a.id) - at(b.id)).map((r) => ({ id: r.id, name: r.data.name, what: [(r.data.rubros || []).filter((x) => x && x.name).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: staleNote(vig({ id: r.id, ...r.data })) }));
+    return rows.sort((a, b) => at(a.id) - at(b.id)).map((r) => ({ id: r.id, name: r.data.name, what: [core.jobsOf(r.data).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: staleNote(vig({ id: r.id, ...r.data })) }));
   });
 
   // --- preguntarle al agente de alguien de esta instalación ---

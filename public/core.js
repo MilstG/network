@@ -139,6 +139,10 @@
     const bytes = []; for (let i = 0; i < v.length; i++) { if (v[i] === '=' && /^[0-9A-F]{2}$/i.test(v.substr(i + 1, 2))) { bytes.push(parseInt(v.substr(i + 1, 2), 16)); i += 2; } else bytes.push(v.charCodeAt(i) & 255); }
     try { return new TextDecoder(charset || 'utf-8').decode(new Uint8Array(bytes)); } catch (_) { return new TextDecoder('utf-8').decode(new Uint8Array(bytes)); }
   }
+  // Rubros con algo adentro: un rubro (sector) o, aunque sea, un rol. Un cargo sin empresa ("CFO" en un vCard o CSV
+  // importado) queda como { name: '', role: 'CFO' }: no arma un sector en el mapa, pero se busca, se muestra y se edita.
+  const jobsOf = (c) => (Array.isArray(c && c.rubros) ? c.rubros : []).filter((r) => r && (String(r.name || '').trim() || String(r.role || '').trim()));
+  const jobLabel = (r, sep = ' · ') => [String(r.name || '').trim(), String(r.role || '').trim()].filter(Boolean).join(sep);
   const vUnesc = (s) => String(s || '').replace(/\\n/gi, ' ').replace(/\\([,;\\])/g, '$1').trim();
   function parseVcf(text) {
     const out = []; let cur = null;
@@ -159,13 +163,13 @@
         const v = vUnesc(val); const t = /linkedin/i.test(v + params) ? 'linkedin' : /instagram/i.test(v + params) ? 'instagram' : /t\.me|telegram/i.test(v + params) ? 'telegram' : /twitter|x\.com/i.test(v + params) ? 'x' : 'web';
         cur.methods.push({ type: t, value: v });
       }
-      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { cur.rubros.push({ name: o, role: '' }); cur.company = o; } }
+      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { if (cur.rubros[0] && !cur.rubros[0].name) cur.rubros[0].name = o; else cur.rubros.push({ name: o, role: '' }); cur.company = o; } } // TITLE puede venir antes que ORG
       else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
       else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
       else if (key === 'ADR' && !cur.city && !cur.country) { const a = val.split(';').map(vUnesc); cur.city = (a[3] || '').trim(); cur.country = (a[6] || '').trim(); }
       else if (key === 'NOTE') cur.notes = vUnesc(val);
     });
-    return out.map((c) => ({ ...c, rubros: c.rubros.filter((r) => r.name) }));
+    return out.map((c) => ({ ...c, rubros: jobsOf(c) }));
   }
   function csvRows(text) {
     const rows = []; let row = [], f = '', q = false; const s = String(text || '').replace(/^\uFEFF/, '');
@@ -200,7 +204,7 @@
       get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
       get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org ? [{ name: org, role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
+      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org || title ? [{ name: org || '', role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' };
     }).filter((c) => c.name);
   }
 
@@ -1023,8 +1027,9 @@
     const name = String(c.name || '').trim(); const parts = name.split(/\s+/);
     const last = parts.length > 1 ? parts.slice(-1)[0] : ''; const first = parts.length > 1 ? parts.slice(0, -1).join(' ') : name;
     const L = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:' + e(name), `N:${e(last)};${e(first)};;;`];
-    const r = (c.rubros || []).find((x) => x && x.name);
-    if (c.company || r) { L.push('ORG:' + e(c.company || r.name)); if (r && r.role) L.push('TITLE:' + e(r.role)); }
+    const r = (c.rubros || []).find((x) => x && x.name) || jobsOf(c)[0];
+    if (c.company || (r && r.name)) L.push('ORG:' + e(c.company || r.name));
+    if (r && r.role) L.push('TITLE:' + e(r.role));
     methodsOf(c).forEach((m) => {
       if (m.type === 'phone' || m.type === 'whatsapp') L.push(`TEL;TYPE=${m.type === 'whatsapp' ? 'CELL' : 'VOICE'}:${e(m.value)}`);
       else if (m.type === 'email') L.push('EMAIL;TYPE=INTERNET:' + e(m.value));
@@ -1120,7 +1125,7 @@
   function whoText(c) {
     const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', ');
     return {
-      rubro: (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', '),
+      rubro: jobsOf(c).map((r) => jobLabel(r)).join(', '),
       ofrece: j(c.canHelp, ai.offers || []), sector: j(ai.sectors || []), interes: j(c.interests, ai.interests || []),
       notas: j(c.notes, (c.events || []).map((e) => e && e.text)), busca: j(c.seeks, ai.seeks || []),
       empresa: j(c.company, c.pastCompanies), // dónde trabaja y dónde trabajó: "¿quién me mete en X?"
@@ -1214,7 +1219,7 @@
     const rk = (r) => norm(r.name).trim();
     const methods = mergeMethods(methodsOf(old), n.methods || []);
     return {
-      ...old, rubros: [...(old.rubros || []).filter((r) => r && r.name), ...(n.rubros || []).filter((r) => !(old.rubros || []).some((o) => o && o.name && rk(o) === rk(r)))],
+      ...old, rubros: [...jobsOf(old), ...(n.rubros || []).filter((r) => !(old.rubros || []).some((o) => o && o.name && rk(o) === rk(r)))],
       canHelp: add(old.canHelp, n.canHelp), seeks: add(old.seeks, n.seeks), interests: add(old.interests, n.interests),
       notes: [old.notes, n.notes].filter(Boolean).join(old.notes && n.notes ? '\n' : ''),
       city: old.city || n.city || '', country: old.country || n.country || '', birthday: old.birthday || n.birthday || '',
@@ -1276,5 +1281,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, voiceContact, mergeVoice, whoQuery, whoDoes, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
