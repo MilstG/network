@@ -80,7 +80,7 @@ const mock = http.createServer((req, res) => {
   });
 });
 
-const hoursOk = (iso) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > 47 && h <= 48; };
+const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
@@ -496,6 +496,24 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
 
+    console.log('Importar: el cargo sin empresa no se pierde');
+    const imp = async (name, mimeType, text) => { await p.goto(U + '#/importar'); await p.reload(); await wait(600); await p.setInputFiles('#imp-file', { name, mimeType, buffer: Buffer.from(text) }); await wait(500); };
+    await imp('lia.vcf', 'text/vcard', 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lía Sola\r\nEMAIL:lia@sola-e2e.com\r\nTITLE:CFO\r\nEND:VCARD\r\n');
+    ok(await p.locator('.imp-on').count() === 1 && await p.locator('.list-check:has-text("CFO")').count() === 1, 'vCard: la vista previa muestra el cargo');
+    await p.click('[data-act=impsave]'); await wait(900);
+    await imp('tito.csv', 'text/csv', 'First Name,Last Name,E-mail Address,Company,Job Title\nTito,Compras,tito@compras-e2e.com,,Jefe de compras\n');
+    await p.click('[data-act=impsave]'); await wait(900);
+    d = await data(); const lia = d.contacts.find((c) => c.name === 'Lía Sola'), tito = d.contacts.find((c) => c.name === 'Tito Compras');
+    ok(lia && JSON.stringify(lia.rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'vCard: guarda el cargo como rol, sin rubro');
+    ok(tito && JSON.stringify(tito.rubros) === JSON.stringify([{ name: '', role: 'Jefe de compras' }]) && tito.company === '', 'CSV: guarda el cargo aunque no haya empresa');
+    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'un cfo'); await p.press('#w-q', 'Enter'); await wait(500);
+    ok(await p.locator('.card:has-text("Lía Sola")').count() >= 1, '¿Quién hace…? la encuentra por el cargo');
+    await p.goto(U + '#/contacto/' + lia.id); await wait(500);
+    ok(await p.locator('.tag:has-text("CFO")').count() === 1, 'la ficha muestra el cargo');
+    await p.goto(U + '#/editar/' + lia.id); await wait(500); await p.click('#fc button[type=submit]'); await wait(800);
+    d = await data(); ok(JSON.stringify(d.contacts.find((c) => c.id === lia.id).rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'editar y guardar no le borra el cargo');
+    await api('DELETE', `/api/contact/${lia.id}?hard=1`); await api('DELETE', `/api/contact/${tito.id}?hard=1`); // no cambian las cuentas del resto de la prueba
+
     console.log('Contacto automático y empresas');
     await api('PUT', '/api/contact/' + ana.id, { ...(await data()).contacts.find((c) => c.id === ana.id), methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }, { type: 'email', value: 'ana@abre.com' }] });
     await api('PUT', '/api/settings', { myEmails: ['yo@mio.com'] }); const tk = (await api('POST', '/api/tokens', { name: 'mail' })).token;
@@ -748,6 +766,33 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
         // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
+      { // nada queda abierto para siempre, la misma búsqueda no se repite y no te ofrecen a quien ya tenés
+        const sql = async (q, args) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); try { return await c.query(q, args); } finally { await c.end(); } };
+        const drop = (need) => sql(`DELETE FROM items WHERE kind='quest' AND data->>'need'=$1`, [need]); // fuera del cupo del mes para lo que sigue
+        const arq = (await proOf()).quests.find((q) => /arquitecta de locales/.test(q.need)); const used = (await proOf()).quota.used;
+        const again = await post('/api/pro/quest', { need: 'una arquitecta para locales gastronómicos' });
+        ok(again.status === 200 && again.body.existing === true && again.body.id === arq.id && (await proOf()).quota.used === used, 'la misma búsqueda con otras palabras, mientras sigue abierta, devuelve esa y no gasta otra');
+        const vito = (await msend('POST', '/api/contact', { name: 'Vito Vitralista', closeness: 4, canHelp: 'vitrales artesanales', methods: [{ type: 'phone', value: '+54 11 4444 7788' }] })).body;
+        await msend('PUT', '/api/pro/settings', { mode: 'ask' });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /vitrales/.test(x.need));
+        ok(!!pre && hoursOk(pre.deadline, 72), 'quien tiene que dar su OK ve el plazo: 72 horas');
+        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,deadline}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        let vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 0 && vq.waiting === false && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
+        await drop('alguien que haga vitrales artesanales'); await msend('PUT', '/api/pro/settings', { mode: 'auto' });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 1 && vq.offers[0].state === 'disponible', 'con el dueño respondiendo solo, hay camino');
+        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,availUntil}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
+        await drop('alguien que haga vitrales artesanales');
+        const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 0 && vq.waiting === false, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
+        await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);

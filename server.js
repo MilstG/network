@@ -554,8 +554,8 @@ async function memberNetwork(uid) {
       ints.forEach((r) => { const d = String(r.data.date || '').slice(0, 10); (r.data.contactIds || []).forEach((x) => { if (d && (!last.has(+x) || d > last.get(+x))) last.set(+x, d); }); });
     }
     const people = shown.map((c) => {
-      const rub = (c.rubros || []).filter((r) => r && r.name);
-      const p = { ...(names ? { n: String(c.name).slice(0, 120) } : {}), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
+      const rub = core.jobsOf(c);
+      const p = { ...(names ? { n: String(c.name).slice(0, 120) } : {}), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).filter(Boolean).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
       if (vig) p.vg = core.vigencia(c, { today, last: last.get(c.id), cadence: core.cadenceOf(c, cads) }).link;
       return p;
     });
@@ -1325,14 +1325,14 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: () => localDate(), sha256, assertPublicUrl: (u) => assertPublicUrl(u) });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
-app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id }; }));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
@@ -1454,15 +1454,7 @@ app.put('/api/settings', async (req, res, next) => {
 });
 
 // ---------- importar, unir duplicados, vínculos en lote, backup ----------
-const cleanContact = (c) => {
-  const methods = core.methodsOf({ methods: Array.isArray(c.methods) ? c.methods.map((m) => ({ type: String(m.type || ''), value: String(m.value || '').slice(0, 300), label: String(m.label || '').slice(0, 40) })) : undefined, phone: c.phone, email: c.email });
-  return {
-    name: String(c.name || '').trim().slice(0, 200), rubros: (c.rubros || []).filter((r) => r && r.name).slice(0, 8).map((r) => ({ name: String(r.name).slice(0, 80), role: String(r.role || '').slice(0, 80) })),
-    methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
-    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
-    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
-  };
-};
+const cleanContact = (c) => lib.cleanImported(c, localDate());
 app.post('/api/contacts/bulk', async (req, res, next) => {
   const list = (req.body.contacts || []).slice(0, 3000).map(cleanContact).filter((c) => c.name);
   const client = await pool.connect();
@@ -1741,7 +1733,7 @@ const SYS_BASE = 'Sos el copiloto de un superconector: alguien que conecta gente
 function profile(c, names) {
   const ai = c.ai || {};
   const parts = [`#${c.id} ${c.name}`];
-  const rub = (c.rubros || []).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
+  const rub = core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', ');
   if (rub) parts.push('rubros: ' + rub);
   const place = core.placeOf(c); if (place) parts.push('vive en ' + place);
   parts.push('cercanía ' + (c.closeness || 2) + '/5');
@@ -1782,7 +1774,7 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
 // la ficha completa, solo de quienes tienen que ver con la consulta. Mucho más liviano que mandar todas las fichas.
 function brief1(c) {
   const ai = c.ai || {}; const parts = [`#${c.id} ${c.name}`];
-  const rub = (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', '); if (rub) parts.push(rub);
+  const rub = core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', '); if (rub) parts.push(rub);
   const place = core.placeOf(c); if (place) parts.push(place);
   parts.push('c' + (c.closeness || 2));
   if ((ai.offers || []).length) parts.push('ofrece: ' + ai.offers.slice(0, 4).join(', ')); else if (c.canHelp) parts.push('ofrece: ' + String(c.canHelp).slice(0, 60));
@@ -1846,7 +1838,7 @@ const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.nam
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
 // bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
 const TAG_SYS = SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.';
-const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
+const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ' (' + r.role + ')' : '') : r.role)).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
 ${list}
 
 Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`; };
@@ -1930,7 +1922,7 @@ app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMa
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
 async function parseInstructions() {
   const { contact } = await aiData();
-  const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+  const list = contact.map((c) => `${c.id}: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => r.name || r.role).join(', ') + ')' : ''}`).join('\n');
   return `Hoy es ${localDate()} (${new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date())}).
 Contactos existentes (id: nombre (rubros)):
 ${list || '(ninguno)'}
@@ -1977,7 +1969,7 @@ app.post('/api/ai/contact', async (req, res, next) => {
     const text = String(req.body.text || '').slice(0, 6000);
     if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
     const { contact } = await aiData();
-    const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+    const list = contact.map((c) => `${c.id}: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => r.name || r.role).join(', ') + ')' : ''}`).join('\n');
     const out = await claudeJson(SYS_BASE + ' El usuario te dicta (por voz, así que puede haber errores de transcripción, números dichos en palabras o datos desordenados) a una persona que acaba de conocer. Armá su ficha de contacto.', `Hoy es ${localDate()}.
 Lo que dictó:
 """${text}"""
@@ -2220,7 +2212,7 @@ app.post('/api/ai/profile', async (req, res, next) => {
     const { contact } = await loadAll(); const c = contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
     if (c.private) throw PRIVATE_ERR();
     const out = await claudeJson(SYS_BASE + ' Ordenás lo que el usuario cuenta de un contacto para completar su perfil.',
-      `Contacto: ${c.name}${(c.rubros || []).length ? ' (' + c.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', ') + ')' : ''}
+      `Contacto: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => core.jobLabel(r)).join(', ') + ')' : ''}
 Lo que cuenta el usuario: «${text}»
 
 Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","city":"ciudad donde vive si se dice","country":"país si se dice o se deduce de la ciudad","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600, { fast: true, effort: 'low' });

@@ -2586,6 +2586,7 @@
   "Tus motivos al descartar ({0})": "Your reasons for dismissing ({0})",
   "Motivo borrado": "Reason deleted",
   "confirmada": "confirmed",
+  "Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.": "You already had a similar search open: it's that one, and it didn't use another search.",
   "Claude tardó demasiado en responder. Probá de nuevo.": "Claude took too long to answer. Try again.",
   "No pude hablar con Claude. Probá de nuevo en un rato.": "I couldn't reach Claude. Try again in a while.",
   "Te dejo esto listo para confirmar.": "Here's what I've set up for you to confirm.",
