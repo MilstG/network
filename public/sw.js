@@ -1,5 +1,5 @@
 /* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
-const VERSION = 'red-v38';
+const VERSION = 'red-v39';
 const SHELL = ['/', '/i18n.js', '/en.js', '/app.js', '/core.js', '/ext.js', '/pro.js', '/tour.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
 const FONTS = 'red-fonts';
 const SHARE = 'red-share';
@@ -46,11 +46,30 @@ self.addEventListener('fetch', (e) => {
   }).catch(async () => (await caches.match(req, { ignoreSearch: req.mode === 'navigate' })) || (req.mode === 'navigate' ? caches.match('/') : Response.error())));
 });
 
+// Avisos. Los de la red de agentes pueden traer dos botones (sí / no) para contestar sin abrir la app: act dice qué
+// mandar al tocar cada uno. Donde el sistema no muestra botones (iPhone), tocar el aviso abre ese pedido.
+const ICON = { icon: '/icon-192.png', badge: '/icon-192.png' };
 self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data.json(); } catch (_) { d = { title: 'Red', body: e.data && e.data.text() }; }
-  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, data: { url: d.url || '/' } }));
+  const actions = d.act && Array.isArray(d.actions) ? d.actions.slice(0, 2) : [];
+  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', ...ICON, tag: d.tag, actions, data: { url: d.url || '/', tag: d.tag, act: actions.length ? d.act : null } }));
 });
+const openUrl = (url) => clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); });
+// Contestar desde el aviso: con la sesión de la app, como si se tocara el botón adentro. Después queda un aviso que dice
+// qué pasó; si no se pudo (ya estaba contestado, sin conexión), lo dice y al tocarlo se abre el pedido.
+async function answerFromNotification(a, data) {
+  try {
+    const r = await fetch('/api/pro/answer', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.body) });
+    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '');
+    await self.registration.showNotification(a.title || 'Red', { body: a.text || '', ...ICON, tag: data.tag, data: { url: a.url || '/#/agentes' } });
+    (await clients.matchAll({ type: 'window', includeUncontrolled: true })).forEach((w) => w.postMessage({ type: 'pro-answered' }));
+  } catch (err) {
+    await self.registration.showNotification('Red', { body: err.message || (data.act && data.act.fail) || '', ...ICON, tag: data.tag, data: { url: data.url || '/#/agentes' } });
+  }
+}
 self.addEventListener('notificationclick', (e) => {
-  e.notification.close(); const url = (e.notification.data && e.notification.data.url) || '/';
-  e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); }));
+  e.notification.close(); const data = e.notification.data || {};
+  const a = e.action && data.act && data.act[e.action];
+  if (a && a.body) { e.waitUntil(answerFromNotification(a, data)); return; }
+  e.waitUntil(openUrl(data.url || '/'));
 });

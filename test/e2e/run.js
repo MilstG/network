@@ -752,6 +752,44 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
         await sql(`DELETE FROM items WHERE kind='quest' AND (data->>'need' = 'una persona que sepa de cetrería' OR data->>'from' = 'u999')`);
         await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
+      // decidir desde el aviso: el service worker contesta con los botones del aviso (lo mismo que arma el servidor), y
+      // tocar un aviso sin botones abre ese pedido directo
+      { const i18n = require('../../public/i18n.js'); const A = require('../../agents.js');
+        const es = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && x.constructor && x.constructor.name === 'Tx' ? i18n.resolve(x, 'es') : x)));
+        const sql = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        await msend('PUT', '/api/pro/settings', { mode: 'ask' });
+        const pablo = (await msend('POST', '/api/contact', { name: 'Pablo Panadero', closeness: 4, canHelp: 'panadería de masa madre' })).body;
+        await msend('POST', '/api/interaction', { date: new Date().toISOString().slice(0, 10), contactIds: [pablo.id], summary: 'café' });
+        await post('/api/pro/quest', { need: 'alguien de panadería de masa madre' });
+        await mp.goto(U + '#/agentes'); await mp.reload(); await wait(1200);
+        const sw = mctx.serviceWorkers()[0] || await mctx.waitForEvent('serviceworker');
+        // Chromium sin pantalla no deja mostrar avisos: se anota lo que el service worker mostraría (lo demás es de verdad)
+        const tap = (a, data) => sw.evaluate(async ([a2, d2]) => {
+          const shown = []; const reg = self.registration; reg.showNotification = (title, o) => { shown.push({ title, body: o.body, url: o.data && o.data.url }); return Promise.resolve(); };
+          try { await answerFromNotification(a2, d2); } finally { delete reg.showNotification; } return shown;
+        }, [a, data]);
+        let inb = (await mget('/api/pro')).body.inbox; const pre = inb.find((x) => x.kind === 'pre' && /masa madre/.test(x.need));
+        const qx = { id: pre.q, need: pre.need }, ox = { id: pre.o };
+        const pp = es(A.decisionPayload({ kind: 'pre', q: qx, o: ox, who: pre.who, cands: pre.candidates }));
+        ok(pp.actions && pp.actions[0].title === 'Hay camino' && /Encaja: Pablo/.test(pp.body), 'el aviso de "¿hay camino?" trae los botones y a quién de tu red encaja');
+        let shown = await tap(pp.act.yes, { tag: pp.tag, url: pp.url, act: pp.act }); mine = await proOf();
+        const qm = mine.quests.find((q) => /masa madre/.test(q.need));
+        ok(qm && qm.offers[0] && qm.offers[0].state === 'disponible' && shown.some((n) => n.title === 'Listo' && /hay un camino por vos/.test(n.body)), 'con un toque en "Hay camino" quien busca ve el camino, y el aviso dice que quedó hecho');
+        shown = await tap(pp.act.yes, { tag: pp.tag, url: pp.url, act: pp.act });
+        ok(shown.some((n) => /ya fue contestado/.test(n.body) && n.url === pp.url), 'si ya estaba contestado, el aviso lo dice y al tocarlo abre el pedido');
+        await post(`/api/pro/quest/${qm.id}/pick`, { o: qm.offers[0].id });
+        // sin botones (iPhone): tocar el aviso abre ese pedido
+        inb = (await mget('/api/pro')).body.inbox; const hold = inb.find((x) => x.kind === 'hold' && /masa madre/.test(x.need));
+        await mp.goto(U + `#/agentes/${hold.q}/${hold.o}`); await mp.reload(); await wait(1500);
+        ok(await mp.locator('#sheet h2', { hasText: 'Te piden una presentación' }).count() === 1 && await mp.evaluate(() => location.hash) === '#/agentes', 'tocar el aviso abre ese pedido directo, y la dirección vuelve a la de siempre');
+        await mp.keyboard.press('Escape'); await mp.goto(U + '#/hoy'); await wait(300);
+        const hp = es(A.decisionPayload({ kind: 'hold', q: { id: hold.q, need: hold.need }, o: { id: hold.o }, who: hold.who, cands: hold.candidates }));
+        ok(hp.actions && hp.actions[0].title === 'Presentar a Pablo', 'el aviso de presentar propone a quien eligió el agente');
+        shown = await tap(hp.act.yes, { tag: hp.tag, url: hp.url, act: hp.act });
+        const intro = (await mget('/api/all')).body.intros.find((i) => i.b === pablo.id && i.source === 'agentes');
+        ok(!!intro && intro.status === 'consultando' && shown.some((n) => /La intro con Pablo quedó armada/.test(n.body) && n.url === '/#/conectar'), 'con un toque en "Presentar a Pablo" la intro queda armada, y el aviso lleva a Conectar para mandar el mensaje');
+        await sql(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qm.id]);
+        await msend('PUT', '/api/pro/settings', { mode: 'auto' }); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);

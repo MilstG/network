@@ -140,3 +140,36 @@ test('"¿conocés a alguien?": qué cuenta como un contacto sin datos', () => {
   assert.ok(A.BLIND_BLANKS >= 3 && A.BLIND_WEEK <= 3, 'pocas veces por semana, y solo en redes con varios contactos sin datos');
   assert.equal(A.pinpoints('el CFO de Globant', [{ name: 'Luis - CFO', methods: [{ type: 'email', value: 'luis@globant.com' }] }]), true, 'una pista también puede señalar a alguien: no se contesta');
 });
+test('avisos con botones: sí y no de un toque cuando no hay nada que advertir', () => {
+  const i18n = require('../public/i18n.js'); i18n.load('en', require('../public/en.js'));
+  const es = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && x.constructor && x.constructor.name === 'Tx' ? i18n.resolve(x, 'es') : x)));
+  const en = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && x.constructor && x.constructor.name === 'Tx' ? i18n.resolve(x, 'en') : x)));
+  const q = { id: 7, need: 'un contador para una pyme' }; const o = { id: 2 };
+  const ana = { id: 31, name: 'Ana Pérez', note: '' }, iris = { id: 32, name: 'Iris Importada', unknown: true }, olga = { id: 33, name: 'Olga Ruiz', note: 'hace más de un año que no hablan' };
+  // ¿hay camino?
+  const pre = es(A.decisionPayload({ kind: 'pre', q, o, who: 'Gus', cands: [ana, iris] }));
+  assert.equal(pre.url, '/#/agentes/7/2', 'tocar el aviso abre ese pedido');
+  assert.equal(pre.tag, 'pro-7-2');
+  assert.match(pre.body, /Gus busca: un contador para una pyme · Encaja: Ana y 1 más/);
+  assert.deepEqual(pre.actions.map((a) => a.title), ['Hay camino', 'Ahora no']);
+  assert.deepEqual(pre.act.yes.body, { q: 7, o: 2, ok: true }); assert.deepEqual(pre.act.no.body, { q: 7, o: 2, ok: false });
+  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o, who: 'Gus', cands: [iris] })).actions, undefined, 'si nadie tiene historia, que lo vea antes');
+  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o: { id: 2, blind: true }, who: 'Gus' })).actions, undefined, '"¿conocés a alguien?" necesita elegir a alguien');
+  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o: { id: 2, blind: true }, who: 'Gus' })).title, '¿Conocés a alguien?');
+  // responder por alguien (a dos saltos)
+  const vouch = es(A.decisionPayload({ kind: 'vouch', q, o, who: 'Gus Milstein' }));
+  assert.deepEqual(vouch.actions.map((a) => a.title), ['Responder por Gus', 'Prefiero no']);
+  // presentar: al primero que eligió el agente, salvo que haya algo que advertir
+  const hold = es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [ana, olga] }));
+  assert.deepEqual(hold.actions.map((a) => a.title), ['Presentar a Ana', 'No encaja']);
+  assert.deepEqual(hold.act.yes.body, { q: 7, o: 2, ok: true, candidate: 31 });
+  assert.equal(hold.act.yes.url, '/#/conectar', 'después hay que mandarle el mensaje: el aviso de "listo" lleva a Conectar');
+  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [olga, ana] })).actions, undefined, 'vínculo frío: que lo vea antes');
+  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [iris] })).actions, undefined, 'sin nada anotado: que lo vea antes');
+  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [] })).actions, undefined);
+  assert.match(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', voucher: 'Laura', cands: [ana] })).body, /Laura responde por Gus/);
+  // en el idioma de quien lo recibe, también los botones y lo que queda después
+  const hen = en(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [ana] }));
+  assert.deepEqual(hen.actions.map((a) => a.title), ['Introduce Ana', 'Not a fit']);
+  assert.match(hen.act.yes.text, /The intro with Ana is set up/);
+});

@@ -182,6 +182,11 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 5. El tercero decide por sí mismo desde ese link. Recién cuando dice que sí se revela su nombre.
 6. Después, quien buscó y la persona presentada dicen si sirvió. Eso es lo que hace que el mapa aprenda.
 
+**Decidir desde el aviso**
+- Lo que te toca decidir te llega como aviso con dos botones, para contestar sin abrir la app: **Hay camino** / **Ahora no** cuando alguien busca algo que tu red tiene (el aviso dice a quién de tu red encaja), **Responder por…** / **Prefiero no** cuando te piden que respondas por alguien, y **Presentar a…** / **No encaja** cuando eligieron el camino que pasa por vos (propone a quien el agente puso primero). Después queda un aviso que dice qué pasó; al presentar, tocarlo te lleva a Conectar para mandarle el mensaje a la persona.
+- Si antes conviene que veas algo, el aviso no trae botones: cuando a quien encaja no le tenés nada anotado, cuando hace más de un año que no hablan o sus datos pueden estar viejos, y en *¿Conocés a alguien?* (hay que elegir a la persona). Tocarlo abre ese pedido directo, no la pantalla general.
+- En iPhone los avisos web no traen botones: tocarlo también abre ese pedido directo. Si ya estaba contestado (desde otro dispositivo, por ejemplo), el aviso lo dice.
+
 **Tu agente, tus reglas**
 - Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.

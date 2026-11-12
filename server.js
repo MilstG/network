@@ -2363,7 +2363,9 @@ async function vapid() { // una sola clave para toda la instalación
 }
 async function pushAll(payload0) {
   const lang = (await getSetting('lang').catch(() => null)) || 'es'; // el de quien recibe el aviso, no el de quien lo provocó
-  const payload = { ...payload0 }; for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(i18n.resolve(payload[k], lang)).slice(0, k === 'title' ? 100 : 220);
+  // todo lo que viaja en el aviso (también los botones y lo que se muestra después de tocarlos), en su idioma
+  const deep = (v) => (Array.isArray(v) ? v.map(deep) : lib.isPlainObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : i18n.resolve(v, lang));
+  const payload = deep({ ...payload0 }); for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(payload[k]).slice(0, k === 'title' ? 100 : 220);
   await vapid();
   const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`);
   for (const r of rows) {

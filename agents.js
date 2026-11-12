@@ -129,6 +129,30 @@ function staleNote(v) {
 const topicOf = (c) =>core.norm(((c && c.rubros) || []).filter((r) => r && r.name).map((r) => r.name)[0] || '').slice(0, 40);
 // Tema de un pedido, entre los temas en los que ya hay historial
 function topicFor(need, topics) { const nw = new Set(toks(need)); let best = '', n = 0; (topics || []).forEach((t) => { const k = toks(t).filter((x) => nw.has(x)).length; if (k > n) { n = k; best = t; } }); return best; }
+// ---------- avisos con botones ----------
+// El aviso de algo que le toca decidir a alguien, con "sí" y "no" de un toque desde el aviso cuando no hay nada que
+// advertir (Android y compu; en iPhone los avisos web no traen botones). Si antes conviene ver algo —alguien sin nada
+// anotado, un vínculo frío— o hay que elegir a alguien ("¿conocés a alguien?"), el aviso no trae botones: al tocarlo se
+// abre ese pedido. act.yes / act.no: qué se manda a /api/pro/answer y qué aviso queda después.
+// kind: 'pre' | 'vouch' | 'hold'; who: quien busca (o "Un contacto de…"); cands: candidateCards, en el orden del agente.
+function decisionPayload({ kind, q, o, who, voucher = '', cands = [] }) {
+  const first = (s) => String(s || '').split(/\s+/)[0]; const need = String(q.need || '').slice(0, 90);
+  const base = { url: `/#/agentes/${q.id}/${o.id}`, tag: `pro-${q.id}-${o.id}` };
+  const send = (ok, text, extra = {}, url) => ({ body: { q: q.id, o: o.id, ok, ...extra }, title: tx('Listo'), text, ...(url ? { url } : {}) });
+  const buttons = (yes, no, onYes, onNo) => ({ actions: [{ action: 'yes', title: yes }, { action: 'no', title: no }], act: { yes: onYes, no: onNo, fail: tx('No pude responder desde el aviso. Tocá para abrirlo.') } });
+  if (kind === 'pre') {
+    if (o.blind) return { ...base, title: tx('¿Conocés a alguien?'), body: tx('{0} busca: {1}', who, need) };
+    const fit = !cands.length ? '' : cands.length > 1 ? tx('{0} y {1} más', first(cands[0].name), cands.length - 1) : first(cands[0].name);
+    const out = { ...base, title: tx('Tu agente necesita tu OK'), body: fit ? tx('{0} busca: {1} · Encaja: {2}', who, need, fit) : tx('{0} busca: {1}', who, need) };
+    if (!cands.some((c) => !c.unknown)) return out; // con nadie con historia, que lo vea antes
+    return { ...out, ...buttons(tx('Hay camino'), tx('Ahora no'), send(true, tx('Le avisé que hay un camino por vos. No ve nombres.')), send(false, tx('No se entera de nada.'))) };
+  }
+  if (kind === 'vouch') return { ...base, title: tx('{0} te pide que respondas por él', who), body: tx('Para llegar a: {0}', need), ...buttons(tx('Responder por {0}', first(who)), tx('Prefiero no'), send(true, tx('Le pasé el pedido a quien presenta.')), send(false, tx('El pedido no sigue. Nadie queda mal.'))) };
+  const top = cands[0];
+  const out = { ...base, title: voucher ? tx('Te piden una presentación') : tx('{0} te pide una presentación', who), body: voucher ? tx('{0} responde por {1}: {2}', voucher, who, need) : tx('{0} · tenés 48 horas', need) };
+  if (!top || top.unknown || top.note) return out; // sin nada anotado o con un aviso (vínculo frío, datos viejos): que lo vea antes
+  return { ...out, ...buttons(tx('Presentar a {0}', first(top.name)), tx('No encaja'), send(true, tx('La intro con {0} quedó armada. Tocá para mandarle el mensaje.', first(top.name)), { candidate: top.id }, '/#/conectar'), send(false, tx('Le avisé que esta vez no encaja.'))) };
+}
 const VISIBLE = new Set(['disponible', 'elegida', 'aceptada', 'hecha', 'fruto', 'sin_fruto', 'rechazada', 'vencida']);
 
 // ---------- motor ----------
@@ -168,6 +192,11 @@ module.exports = function makeAgents(d) {
     return out;
   }
   const notify = (node, payload) => { if (!isRemote(node)) runAs(uidOf(node), () => pushAll({ url: '/#/agentes', ...payload })).catch(() => {}); };
+  // Aviso de algo que `node` tiene que decidir, con botones cuando se puede (decisionPayload)
+  const notifyDecision = (node, kind, q, o, who, voucher = '') => {
+    if (isRemote(node)) return;
+    (async () => notify(node, decisionPayload({ kind, q, o, who, voucher, cands: kind === 'vouch' || o.blind ? [] : await candidateCards(uidOf(node), o.cands || []) })))().catch((e) => console.error('red de agentes: aviso', e.message));
+  };
 
   // --- la red de cada uno, vista por su propio agente ---
   // El contacto que representa a otro nodo dentro de la red de `uid` (o null)
@@ -295,7 +324,7 @@ module.exports = function makeAgents(d) {
     const answers = (await Promise.all(slots)).filter(Boolean);
     const offers = answers.flatMap((a) => a.offers); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
-    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notify(o.holder, { title: o.blind ? tx('¿Conocés a alguien?') : tx('Tu agente necesita tu OK'), body: tx('{0} busca: {1}', o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName, need.slice(0, 90)) }));
+    quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => notifyDecision(o.holder, 'pre', quest, o, o.via.length ? 'Un contacto de ' + (ctx.P.get(o.via[0])?.name || 'tu gente') : askerName));
     return quest;
   }
   const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength, state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || null, why: ro.why || '' });
@@ -353,7 +382,7 @@ module.exports = function makeAgents(d) {
     else { o.state = 'elegida'; o.deadline = new Date(Date.now() + HOLD_MS).toISOString(); o.vouch = {}; }
     o.pickedAt = new Date().toISOString(); await save('quest', q.id, q);
     const askerName = q.behalf || P.get(asker)?.name || 'Alguien';
-    if (!o.remote) notify(o.via.length ? o.via[0] : o.holder, o.via.length ? { title: tx('{0} te pide que respondas por él', askerName), body: tx('Para llegar a: {0}', q.need.slice(0, 90)) } : { title: tx('{0} te pide una presentación', askerName), body: tx('{0} · tenés 48 horas', q.need.slice(0, 90)) });
+    if (!o.remote) { if (o.via.length) notifyDecision(o.via[0], 'vouch', q, o, askerName); else notifyDecision(o.holder, 'hold', q, o, askerName); }
     const { rank, ...out } = publicOffer(o, q, { P, L: await ledger() }, isRemote(asker)); return out;
   }
 
@@ -368,7 +397,7 @@ module.exports = function makeAgents(d) {
       o.state = ok ? 'disponible' : 'oculta'; // si no, quien busca no se entera de nada
       if (ok) notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
     } else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) { // responder por quien busca
-      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; notify(o.holder, { title: tx('Te piden una presentación'), body: tx('{0} responde por {1}: {2}', ctx.P.get(me)?.name, askerName, q.need.slice(0, 80)) }); }
+      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; notifyDecision(o.holder, 'hold', q, o, askerName, ctx.P.get(me)?.name || ''); }
       else { o.state = 'rechazada'; o.why = 'Quien te conectaba prefirió no pasar el pedido.'; }
     } else if (o.state === 'elegida' && o.holder === me) { // presentar (o no)
       if (ok) {
@@ -546,4 +575,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { decisionPayload, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

@@ -20,6 +20,17 @@
     if (route()[0] === 'agentes' || route()[0] === 'hoy') render();
   }
   const refresh = async () => { await loadPro(true); };
+  // contestado desde un aviso: la pantalla se pone al día
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', (e) => { if (e.data && e.data.type === 'pro-answered' && on()) loadPro(true); });
+  // Un aviso sin botones (o en iPhone) abre ese pedido directo: #/agentes/<búsqueda>/<camino>. Se abre una vez y la
+  // dirección vuelve a #/agentes; si ya estaba contestado, lo dice.
+  function openDeep() {
+    const r = route(); if (r[0] !== 'agentes' || !r[2]) return; const q = +r[1], o = +r[2];
+    history.replaceState(null, '', '#/agentes');
+    const find = () => (S.pro.inbox || []).findIndex((x) => x.q === q && x.o === o);
+    const i = find(); if (i >= 0) return sheetInbox(i);
+    loadPro(true).then(() => { const j = find(); if (j >= 0) sheetInbox(j); else toast(__('Ese pedido ya está contestado.')); });
+  }
 
   // ---------- lo que te toca decidir ----------
   // A quién puede elegir el dueño cuando su agente no encontró a nadie (el servidor lo vuelve a comprobar)
@@ -115,6 +126,7 @@
     if (P.inbox.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length)}</div>` + P.inbox.map(inboxCard).join('');
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');
     b += settingsBlock(P);
+    if (route()[2]) setTimeout(openDeep, 0);
     b += `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`;
     return shell(b, 'agentes').replace('class="fab"', 'class="fab hidden"');
   }
