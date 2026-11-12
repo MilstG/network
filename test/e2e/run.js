@@ -33,9 +33,33 @@ function reply(j) {
 }
 // Lo que le llegó al Claude simulado (para ver qué modelo se usó, si hubo cache, si fue por lotes)
 const calls = []; const batches = new Map(); const USAGE = { input_tokens: 2000, output_tokens: 500 };
+// Google y Discord simulados: qué se les pidió y qué mensajes "mandó" el bot
+const crypto = require('crypto');
+const dcKeys = crypto.generateKeyPairSync('ed25519'); const DC_PUB = dcKeys.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+const ext = { gmail: [], dms: [], commands: null, token: [] }; const T0 = Date.now() - 60e3;
+const GMAIL = { m1: { from: 'Yo <yo@red.com>', to: 'Mara <mara@correo-e2e.com>', ago: 0 }, m2: { from: 'mara@correo-e2e.com', to: 'yo@red.com', ago: 1 }, m3: { from: 'news@tienda.com', to: 'yo@red.com', ago: 2 } };
+function extMock(req, b, json) {
+  const u = req.url;
+  if (u.startsWith('/oauth/token')) { ext.token.push(b); return json({ access_token: 'at', refresh_token: 'rt-' + ext.token.length, expires_in: 3600 }), true; }
+  if (u.startsWith('/gmail/')) {
+    ext.gmail.push(u);
+    if (/\/profile/.test(u)) return json({ emailAddress: 'Yo@Red.com' }), true;
+    const one = u.match(/\/messages\/(m\d)\?/);
+    if (one) { const m = GMAIL[one[1]]; return json({ id: one[1], internalDate: String(T0 - m.ago * 864e5), labelIds: ['INBOX'], payload: { headers: [{ name: 'From', value: m.from }, { name: 'To', value: m.to }] } }), true; }
+    return json({ messages: Object.keys(GMAIL).map((id) => ({ id })) }), true;
+  }
+  if (u.startsWith('/dc/')) {
+    if (/\/users\/@me\/channels/.test(u)) return json({ id: 'ch-' + JSON.parse(b).recipient_id }), true;
+    const ch = u.match(/\/channels\/ch-(\d+)\/messages/); if (ch) { ext.dms.push({ to: ch[1], ...JSON.parse(b) }); return json({ id: 'msg' }), true; }
+    if (/\/applications\/app1\/commands/.test(u) && req.method === 'PUT') { ext.commands = JSON.parse(b); return json(ext.commands), true; }
+    return json({ message: 'no existe' }, 404), true;
+  }
+  return false;
+}
 const mock = http.createServer((req, res) => {
   let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => {
     const json = (o, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(o)); };
+    if (extMock(req, b, json)) return;
     const bm = req.url.match(/\/v1\/messages\/batches(?:\/([^/]+))?(\/results)?$/);
     if (bm && req.method === 'POST') { const id = 'batch_' + (batches.size + 1); batches.set(id, JSON.parse(b).requests); calls.push({ kind: 'batch', n: batches.get(id).length }); return json({ id, processing_status: 'in_progress' }); }
     if (bm && bm[2]) { // resultados: una línea por pedido. Las etiquetas por lote sí traen algo, para ver que se aplican
@@ -58,7 +82,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -893,6 +917,51 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(await en.evaluate(() => document.querySelector('meta[name=description]').content.includes('Your network')), 'la descripción de la página también');
       const pub = await open('en-GB'); await pub.goto(U + 'no-ofrecer'); await pub.waitForTimeout(600);
       ok(/Stop suggesting me/.test(await text(pub)) && !/propongan/.test(await text(pub)), 'las páginas públicas también salen en inglés'); }
+
+    console.log('Mail: Gmail, solo metadatos');
+    { const wait2 = (ms) => new Promise((r) => setTimeout(r, ms)); const nav = (u) => fetch(U + u, { headers: { cookie }, redirect: 'manual' });
+      const st = await api('GET', '/api/mail'); ok(st.providers.gmail && !st.providers.outlook && !st.connected, 'ofrece Gmail (configurado) y no Outlook (sin credenciales)');
+      const loc = new URL((await nav('api/mail/connect/gmail')).headers.get('location'));
+      ok(loc.searchParams.get('scope') === 'https://www.googleapis.com/auth/gmail.metadata' && loc.searchParams.get('access_type') === 'offline' && /\/api\/mail\/callback$/.test(loc.searchParams.get('redirect_uri')), 'pide solo el permiso de metadatos');
+      ok(/mail=vencido/.test((await nav('api/mail/callback?code=x&state=inventado')).headers.get('location')), 'un pedido de conexión que no salió de acá no conecta nada');
+      const juan = await api('POST', '/api/contact', { name: 'Mara Correo', closeness: 2, methods: [{ type: 'email', value: 'mara@correo-e2e.com' }] });
+      ok(/mail=ok/.test((await nav('api/mail/callback?code=abc&state=' + loc.searchParams.get('state'))).headers.get('location')), 'vuelve conectado');
+      await wait2(1500);
+      let rows = (await api('GET', '/api/all')).interactions.filter((i) => i.source === 'gmail');
+      ok(rows.length === 1 && rows[0].contactIds.length === 1 && rows[0].contactIds[0] === juan.id && rows[0].count === 2 && [days(-1), days(0)].includes(rows[0].date), 'anota una fila por contacto y por mes: con quién te escribiste y cuándo');
+      ok(ext.gmail.filter((u) => /\/messages\/m/.test(u)).every((u) => /format=metadata/.test(u)) && !ext.gmail.some((u) => /subject|format=(full|raw)/i.test(u)), 'nunca pide el asunto ni el texto de un mail');
+      const again = await api('POST', '/api/mail/sync'); rows = (await api('GET', '/api/all')).interactions.filter((i) => i.source === 'gmail');
+      ok(again.messages === 0 && rows.length === 1 && rows[0].count === 2, 'leer de nuevo no vuelve a contar los mismos mails');
+      const conn = (await api('GET', '/api/mail')).connected; ok(conn && conn.email === 'yo@red.com' && conn.provider === 'gmail' && !('token' in conn), 'el estado muestra la cuenta, nunca el permiso guardado');
+      ok(!JSON.stringify((await api('GET', '/api/all')).settings).includes('rt-'), 'el permiso guardado no viaja a la app');
+      await p.goto(U + '#/ajustes/conexiones'); await p.waitForTimeout(1200); ok(/yo@red\.com/.test(await p.locator('.section:has-text("Gmail") + .card').innerText()), 'Ajustes muestra el mail conectado');
+      await api('DELETE', '/api/mail'); ok(!(await api('GET', '/api/mail')).connected && (await api('GET', '/api/all')).interactions.some((i) => i.source === 'gmail'), 'desconectar borra el permiso y deja lo ya anotado'); }
+
+    console.log('Discord: bot de la comunidad');
+    { const send = async (body, signed = true) => { const ts = String(Math.floor(Date.now() / 1000)); const raw = JSON.stringify(body); const r = await fetch(U + 'api/public/discord/interactions', { method: 'POST', headers: { 'content-type': 'application/json', ...(signed ? { 'x-signature-ed25519': crypto.sign(null, Buffer.from(ts + raw), dcKeys.privateKey).toString('hex'), 'x-signature-timestamp': ts } : {}) }, body: raw }); return { status: r.status, j: await r.json() }; };
+      const cmd = (uid, name, sub, opts = {}) => send({ type: 2, guild_id: 'g1', locale: 'es-ES', member: { user: { id: uid, username: name.toLowerCase(), global_name: name } }, data: { name: 'red', options: [{ type: 1, name: sub, options: Object.entries(opts).map(([k, v]) => ({ type: 3, name: k, value: v })) }] } });
+      const click = (uid, custom_id) => send({ type: 3, locale: 'es-ES', user: { id: uid, username: 'x' }, data: { custom_id } });
+      ok((await send({ type: 1 }, false)).status === 401, 'sin la firma de Discord no contesta');
+      ok((await send({ type: 1 })).j.type === 1, 'contesta el saludo de Discord');
+      ok(/Primero contame/.test((await cmd('111', 'Uno', 'match')).j.data.content), 'sin perfil no hay con quién cruzar');
+      const p1 = await cmd('111', 'Uno Diseño', 'perfil', { ofrezco: 'diseño de marca', busco: 'abogado societario' }); await cmd('222', 'Dos Legal', 'perfil', { ofrezco: 'asesoría legal, contratos' });
+      let cs = (await api('GET', '/api/all')).contacts.filter((c) => c.discordId);
+      ok(p1.j.data.flags === 64 && cs.length === 2 && cs.every((c) => (c.tags || []).includes('discord') && c.discordGuild === 'g1'), 'cada perfil queda como contacto en la lista "discord", y la respuesta la ve solo quien la pidió');
+      const m = await cmd('111', 'Uno Diseño', 'match'); const btn = m.j.data.components[0].components[0];
+      ok(/legal/.test(m.j.data.content) && !/Dos Legal/.test(m.j.data.content) && /^red:ask:\d+:\d+$/.test(btn.custom_id), 'propone por qué encajan, sin decir quién es');
+      ok(/no es tuyo/.test((await click('999', btn.custom_id)).j.data.content), 'otra persona no puede usar ese botón');
+      const asked = await click('111', btn.custom_id); const dm = ext.dms.find((d) => d.to === '222');
+      ok(asked.j.type === 7 && dm && !/Uno/.test(dm.content) && /^red:yes:\d+$/.test(dm.components[0].components[0].custom_id), 'le pregunta a la otra persona por privado, sin el nombre de quien pidió');
+      let intro = (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord');
+      ok(intro && intro.status === 'consultando' && intro.aOk === true, 'la presentación queda como intro en curso');
+      ok(/no es tuyo/.test((await click('111', dm.components[0].components[0].custom_id)).j.data.content), 'quien pidió no puede contestar por la otra persona');
+      const yes = await click('222', dm.components[0].components[0].custom_id); await new Promise((r) => setTimeout(r, 400));
+      intro = (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord');
+      ok(/<@111>/.test(yes.j.data.content) && ext.dms.some((d) => d.to === '111' && /<@222>/.test(d.content)) && intro.status === 'hecha' && intro.bOk === true, 'cuando dice que sí, los dos reciben el nombre del otro y la intro queda hecha');
+      ok(/Ya le pregunté|no encuentro|única/.test((await cmd('111', 'Uno Diseño', 'match')).j.data.content), 'no vuelve a proponer a la misma persona');
+      await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
+      ok(ext.commands && ext.commands[0].name === 'red' && info.configured && info.members === 2 && /api\/public\/discord\/interactions$/.test(info.url), 'registra el comando /red y muestra la dirección para Discord');
+      await cmd('111', 'Uno Diseño', 'baja'); ok((await api('GET', '/api/all')).contacts.filter((c) => c.discordId).length === 1, 'la baja saca su perfil'); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

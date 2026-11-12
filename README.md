@@ -54,6 +54,11 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Pedidos abiertos:** quién lo resuelve, directo o a un salto. Con IA, además, te explica por qué.
 - **Intros sugeridas:** por reglas y por Claude. Al descartar una te pregunta **¿por qué no?**: *ya se conocen* (queda el vínculo), *no tiene sentido* (aprende y sugiere menos cruces de ese tipo), *no es el momento* (vuelve en un mes) o *no me animo*. Las intros que dan fruto también le enseñan qué funciona.
 - **Chance de que sirva:** cada sugerencia lleva una chance (alta, media o baja) y la lista se ordena por eso. Sale de un predictor que junta en una sola escala lo que se sabe del par: qué ofrece y busca cada uno, la lectura de Claude, qué tan cerca y al día los tenés, amigos en común, si viven en la misma ciudad y cómo te fue con cruces de rubros parecidos. Cada intro que hacés o descartás guarda esas señales tal como estaban, y de lo que pasa después (dio fruto, no funcionó, no tenía sentido, alguno dijo que no) el predictor aprende qué pesa en tu red. Con pocas intros casi no se mueve de los pesos de fábrica. También anota, una vez por día, qué sugerencias te mostró: las que ves varios días y dejás pasar enseñan un poco. En Ajustes → Cómo sugiere la app ves de cuántas intros aprendió y qué señales pesan más o menos.
+- **¿Aceptarán?:** al lado de la chance de que sirva, cada sugerencia dice si es probable que los dos digan que sí. Es otra cuenta: sale de cuántas veces dijo que sí cada persona cuando le preguntaste, de qué tan al día tenés el vínculo y de cuántas intros les hiciste este mes. La lista se ordena por las dos cosas juntas.
+- **El momento y el cansancio:** una intro sube si lo que busca la persona se cargó o confirmó hace poco, si hay una novedad reciente de alguno, si viajás pronto a su ciudad o si lo conociste hace poco. Baja si a esa persona ya le pediste o le hiciste varias intros en los últimos 30 días (y por lo mismo, cuesta más pasar por ella en *Llegar a alguien*).
+- **Aprende del valor:** una intro que trajo un cliente o una inversión, y más si anotaste un monto, enseña más que una sin valor anotado.
+- **Para probar:** en Conectar, hasta dos sugerencias que hoy no llegarían al nivel elegido aparecen marcadas *Para probar*, lejos de los primeros lugares. Lo que hagas con ellas le enseña al predictor sobre cruces que, si no, nunca vería. Cambian con los días y no aparecen en Hoy ni en el mapa.
+- **¿Acierta?:** en Ajustes → Cómo sugiere la app, de las intros que ya tienen resultado ves cuántas dieron fruto según la chance que se les había dado (alta, media, baja) y si las de chance alta rindieron más que el resto.
 - **Cómo cruza:** entiende sinónimos (uno ofrece "abogado societario", otro busca "asesoría legal"), ignora lo negado ("ya no busca socio") y le baja el peso a lo que alguien busca si hace meses que no se confirma (te avisa en la sugerencia). Una misma persona no ocupa media lista: cada vez que ya apareció, su próxima sugerencia baja.
 - **Lo que aprende de tus descartes:** *no tiene sentido* baja las palabras de ese cruce (la culpa se reparte entre ellas) y el cruce de rubros; *no me animo* y *ya se conocen* no dicen nada del cruce y no bajan nada. Lo viejo pesa menos: a un año, la mitad.
 - **Lo que les funciona a otros (opcional, apagado por defecto):** en Ajustes → Cómo sugiere la app podés sumarte a compartir y recibir cuentas por cruce de rubros y tipo de intro ("inversión × software: 3 de 10 dieron fruto") entre quienes usan esta instalación. Viajan solo cuentas: nunca personas, nombres ni fechas; los contactos privados no cuentan; un cruce aparece recién cuando lo aportan al menos dos personas; y solo recibe quien también aporta.
@@ -101,6 +106,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Atajo de Siri:** "Oye Siri, anotá en Red…" manda lo que dictás a la bandeja (Ajustes → Atajos y conexiones tiene el paso a paso y el token).
 - **Compartir desde cualquier app (iPhone):** un Atajo en la hoja de compartir manda chats, mails o links a la bandeja (Ajustes → Atajos y conexiones tiene el paso a paso).
 - **Mail reenviado:** con un servicio de mail entrante (Postmark, SendGrid, Mailgun o Cloudflare) apuntado a `/api/hook/email?token=…`, cada mail cae en la bandeja.
+- **Gmail u Outlook:** conectás tu cuenta (Ajustes → Atajos y conexiones) y Red anota sola con quién te escribís: una fila por contacto y por mes, con la fecha del último mail y cuántos fueron. Así la vigencia de cada vínculo se mantiene al día sin registrar cada charla. Lee solo de quién es cada mail, para quién y la fecha; nunca el asunto ni el texto (el permiso que pide no lo permite). Los mails a más de 10 personas no cuentan. Se actualiza cada 6 horas o con **Leer ahora**. Al desconectar se borra el permiso guardado y queda lo ya anotado. Ver *Gmail y Outlook* más abajo.
+- **Discord:** un bot para tu comunidad: los miembros cargan qué ofrecen y qué buscan, y el bot los presenta con doble opt-in por privado. Ver *Discord* más abajo.
 - **Foto:** una tarjeta personal, una nota a mano o una captura; Claude arma el contacto, los pendientes y lo demás para que lo revises.
 - **Novedades de vida:** cambios de trabajo, mudanzas, hijos… Claude las detecta en lo que contás y te las propone como excusa para escribir.
 - **Link para pedidos:** un link público para que cualquiera te pida una intro; el pedido cae en Conectar (Ajustes → Atajos y conexiones).
@@ -222,6 +229,43 @@ Qué puede hacer: las mismas herramientas que el copiloto. Leer (buscar contacto
 Qué no ve: los contactos privados, ni teléfonos ni mails de nadie, y tus notas solo si las compartís con Claude (Ajustes → IA y privacidad).
 
 La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca desde el mismo lugar. Los tokens de los atajos de Siri y mail no sirven para esto (solo pueden dejar cosas en la bandeja), y cada invitado conecta su propia red con su propio token.
+
+## Gmail y Outlook
+
+Cada persona conecta su propia cuenta desde Ajustes → Atajos y conexiones. Para que aparezcan los botones, quien administra el servidor carga las credenciales de una aplicación propia:
+
+**Gmail**
+1. En Google Cloud Console creá un proyecto, activá la **Gmail API** y armá la pantalla de consentimiento.
+2. Creá una credencial **OAuth client ID** de tipo *Web application* con esta dirección de redirección: `https://TU-DOMINIO/api/mail/callback`.
+3. Cargá en el servidor `GOOGLE_CLIENT_ID` y `GOOGLE_CLIENT_SECRET`.
+- El permiso que se pide es `gmail.metadata` (encabezados, sin contenido). Google lo trata como permiso restringido: mientras la aplicación esté en modo de prueba solo funciona para los usuarios de prueba que cargues, y publicarla para cualquiera requiere la verificación de Google. Conviene revisar las condiciones vigentes antes de abrirlo a otros.
+
+**Outlook / Microsoft 365**
+1. En Microsoft Entra (Azure) registrá una aplicación con la dirección de redirección `https://TU-DOMINIO/api/mail/callback` (plataforma *Web*).
+2. En permisos delegados de Microsoft Graph agregá `Mail.ReadBasic`, `User.Read` y `offline_access`.
+3. Creá un secreto de cliente y cargá `MS_CLIENT_ID` y `MS_CLIENT_SECRET`.
+
+Si la app corre detrás de un dominio propio, `APP_ORIGIN` (por ejemplo `https://red.midominio.com`) fija la dirección de redirección. El permiso guardado va cifrado en la base cuando hay `DATA_KEY`, y nunca viaja a la app. Lo que se anota: `interaction` con `source` `gmail` u `outlook`, una por contacto y por mes.
+
+## Discord
+
+Un bot para una comunidad. Lo usa quien administra Red: los miembros quedan como contactos suyos.
+
+**Qué hacen los miembros**
+- `/red perfil` — cargan qué ofrecen, qué buscan y qué les interesa. La respuesta la ve solo quien escribe.
+- `/red match` — el bot propone a alguien de la comunidad diciendo por qué encajan, sin decir quién es. Con **Sí, preguntale** le escribe a la otra persona por privado, también sin nombre. Si dice que sí, los dos reciben el nombre del otro; si dice que no, nadie se entera de quién era. **Otra persona** pide otra sugerencia.
+- `/red baja` — borra su perfil. `/red ayuda` — cómo funciona.
+
+**Qué queda en tu Red**
+- Cada miembro con perfil es un contacto en la lista `discord`. El bot solo cruza miembros entre sí: nunca propone al resto de tu red.
+- Cada presentación es una intro (en curso, hecha o descartada si dijo que no), así que entra al seguimiento de "¿dio fruto?" y le enseña al predictor.
+
+**Cómo se configura**
+1. En el [portal de desarrolladores de Discord](https://discord.com/developers/applications) creá una aplicación y, en *Bot*, generá el token.
+2. Cargá en el servidor `DISCORD_APP_ID` (Application ID), `DISCORD_PUBLIC_KEY` (Public Key) y `DISCORD_BOT_TOKEN`. Opcional: `DISCORD_GUILD_IDS` (ids de servidores separados por coma) para que el bot conteste solo ahí.
+3. En Ajustes → Atajos y conexiones → Discord copiá la dirección y pegala en *Interactions Endpoint URL* de la aplicación. Discord la comprueba al guardar: cada pedido llega firmado y Red rechaza los que no lo están.
+4. Tocá **Registrar los comandos** y después **Sumar el bot a un servidor**.
+- Para que el bot pueda escribir por privado, los miembros tienen que compartir un servidor con él y tener los mensajes privados abiertos; si no, avisa a quien pidió y no pasa nada más.
 
 ## Deploy en Railway
 

@@ -18,6 +18,7 @@ const nodemailer = require('nodemailer');
 const lib = require('./lib');
 const tools = require('./tools');
 const makeAgents = require('./agents');
+const makeIntegrations = require('./integrations');
 const { core } = lib;
 
 const PORT = process.env.PORT || 3000;
@@ -152,7 +153,8 @@ app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwar
 // Cuerpos JSON: chicos para lo público, grandes solo para restaurar y mails con adjuntos
 const jsonTiny = express.json({ limit: '100kb' }), jsonCapture = express.json({ limit: '2mb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
 const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
-app.use((req, res, next) => (req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
+const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord firma el cuerpo tal cual llega: hay que verificarlo sin interpretar
+app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 // Idioma del pedido, y los errores en ese idioma
 app.use((req, res, next) => {
@@ -290,6 +292,8 @@ app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), as
     res.json({ ok: true, id: it.id, message: 'Anotado en Red' });
   } catch (e) { next(e); }
 }));
+// Discord (bot de la comunidad): pública, firmada por Discord. Ver integrations.js
+app.post('/api/public/discord/interactions', (req, res) => (integrations ? integrations.discordHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
@@ -654,6 +658,7 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
 
 // ---------- Red PRO: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
 let agents; // se arma más abajo, cuando existen las funciones que necesita
+let integrations; // ídem (Gmail / Outlook y Discord)
 const fedAuth = (handler) => async (req, res) => {
   try {
     if (limited(req, 'fed', 600, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
@@ -1188,6 +1193,8 @@ function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { d
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
 agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: () => localDate(), sha256, assertPublicUrl: (u) => assertPublicUrl(u) });
+// Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
+integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
@@ -1290,7 +1297,7 @@ async function collectiveStats() {
 }
 // Señales de una sugerencia que manda el cliente: solo números, redondeados y acotados
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
-const cleanSig = (g) => { if (!g || typeof g !== 'object') return null; const out = {}; for (const k of ['v', 'biz', 'soft', 'ai', 'cl', 'fr', 'cm', 'sg', 'sc', 'ob', 'co']) { if (g[k] == null) { if (k === 'co') out.co = null; continue; } const n = +g[k]; if (Number.isFinite(n)) out[k] = Math.round(Math.min(1000, Math.max(-1000, n)) * 100) / 100; } return out; };
+const cleanSig = (g) => { if (!g || typeof g !== 'object') return null; const out = {}; for (const k of ['v', 'biz', 'soft', 'ai', 'cl', 'fr', 'cm', 'sg', 'sc', 'ob', 'co', 'mo', 'fa', 'ac', 'pf', 'pa', 'ex']) { if (g[k] == null) { if (k === 'co' || k === 'ac') out[k] = null; continue; } const n = +g[k]; if (Number.isFinite(n)) out[k] = Math.round(Math.min(1000, Math.max(-1000, n)) * 100) / 100; } return out; };
 
 app.put('/api/settings', async (req, res, next) => {
   try {
@@ -2357,6 +2364,7 @@ async function tick() {
   try {
     const ts = tstate();
     if (Date.now() - ts.lastCal > 30 * 60e3) { ts.lastCal = Date.now(); await calendarPollOnce().catch((e) => console.error('cal', e.message)); }
+    await integrations.mailTick();
     await briefPush().catch((e) => console.error('brief push', e.message));
     await timedReminders().catch((e) => console.error('recordatorios', e.message));
     const now = lib.localClock();
