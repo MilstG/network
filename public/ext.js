@@ -25,14 +25,15 @@ const SHARED_FIELDS = __('empresa, rubro, qué ofrece, ciudad y cuán bien la co
 // y por qué te puede interesar: calza con un pedido abierto, con una idea, con lo que busca alguien cercano, cubre un
 // rubro que no tenés o la conocen varios.
 function extIndex() {
-  const key = [S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length, S.data.interactions.length].join('|');
+  // S.ver cambia con cada cambio en los datos (editar lo que busca alguien, su rubro…), no solo cuando cambia cuántos hay
+  const key = [S.ver || 0, S.data.membersKey || members().length, S.peerIdx?.key || '', S.data.requests.map((r) => r.id + (r.status || '') + String(r.need || '').length).join(','), S.data.ideas.map((i) => i.id + ':' + (i.needs || []).length).join(','), S.data.contacts.length, S.data.interactions.length].join('|');
   if (S.extIdx?.key === key && S.extIdx.src === S.data.members) return S.extIdx; // si llegó otra copia de las redes, se rearma
   const byG = new Map(); const list = []; S.extP = null; // el índice cambió: lo elegido en el mapa ya no vale
   members().forEach((m) => (m.people || []).forEach((p, i) => {
     let e = p.g != null ? byG.get(p.g) : null; // g: la misma persona en la red de varios invitados (lo cruza el servidor)
     if (!e) { e = { n: p.n || '', co: p.co || '', r: p.r || '', ro: p.ro || '', o: p.o || '', ci: p.ci || '', cl: 0, via: [], mine: null, pct: 0, maybe: null, seed: [], ks: [], why: [], score: 0 }; list.push(e); }
     if (p.g != null) byG.set(p.g, e);
-    if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2, vg: p.vg || null }); // vg: si el invitado está en contacto con esa persona (si lo aceptó)
+    if (!e.via.some((v) => v.m === m)) e.via.push({ m, cl: p.cl || 2, vg: p.vg || null, k: p.k || null }); // vg: si el invitado está en contacto con esa persona (si lo aceptó); k: su clave para pedirle la intro
     e.cl = Math.max(e.cl, p.cl || 2);
     ['n', 'co', 'r', 'ro', 'o', 'ci'].forEach((f) => { if (!e[f] && p[f]) e[f] = p[f]; });
     const mine = p.m || S.peerIdx?.mineOf?.get(m.id + ':' + i); if (mine && C(mine)) { e.mine = mine; if (p.c) e.pct = Math.max(e.pct, p.c); else e.sure = true; } // sin c: lo confirma un teléfono, un mail o vos
@@ -49,9 +50,10 @@ function extIndex() {
   S.data.requests.filter((r) => r.status !== 'resuelto').slice(0, 40).forEach((r) => tag(r.need, `${r.fromId && C(r.fromId) ? __('Por el pedido de ') + firstName(cname(r.fromId)) : __('Por tu pedido')}: ${short(r.need)}`, 'pedido', 5));
   S.data.ideas.forEach((i) => (i.needs || []).filter((n) => n && n.label && !n.contactId).forEach((n) => tag(n.label, __('Por tu idea «{0}»: {1}', short(i.title), short(n.label)), 'pedido', 4)));
   S.data.contacts.filter((c) => !c.private && (c.closeness || 2) >= 3 && String(c.seeks || '').trim()).slice(0, 80).forEach((c) => tag(c.seeks, __('{0} busca: {1}', firstName(c.name), short(c.seeks)), 'pedido', 2.5, 3));
-  const myRubros = new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => norm(r.name).trim())));
+  // un rubro es un hueco si no tenés a nadie de ese rubro ni de uno equivalente ("Abogacía" y "Legal" son el mismo)
+  const myRubros = [...new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => String(r.name || '').trim())).filter(Boolean))];
   fresh.forEach((e) => {
-    const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.has(norm(x)));
+    const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.some((m) => K.sameRubro(x, m)));
     if (gap) { e.why.push({ kind: 'hueco', text: __('{0}: no tenés a nadie de ese rubro', gap) }); e.score += 2; }
     if (e.via.length > 1) { e.why.push({ kind: 'varios', text: __('La conocen {0}', e.via.map((v) => firstName(v.m.from)).join(' y ')) }); e.score += 3; }
     e.score += Math.max(0, 12 - Math.min(...e.via.map(viaCost))) / 6; // cuanto más barato llegar, más interesa
@@ -85,8 +87,16 @@ function sameLine(e) {
     <div class="row" style="gap:6px;margin-top:4px"><button class="btn sm" data-act="xsame" data-ks="${ks}" data-id="${e.maybe.id}">${__('Es la misma')}</button>${no}</div>`;
   return '';
 }
+// En qué está el pedido de intro que hiciste por esta persona (el último), si hay uno
+const askOf = (e) => (S.data.extAsks?.mine || []).filter((a) => e.ks.includes(a.k)).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
+function askLine(a) {
+  if (!a) return '';
+  const t = { pendiente: __('Se lo pediste a {0}: falta que conteste.', esc(firstName(a.to))), aceptada: __('{0} aceptó: le está preguntando a la persona.', esc(firstName(a.to))),
+    hecha: __('{0} te presentó a {1}.', esc(firstName(a.to)), `<b>${esc(a.revealed)}</b>`), rechazada: esc(a.why || __('No se hizo.')), vencida: esc(a.why || __('Venció.')) }[a.state];
+  return t ? `<div class="tiny" style="color:${a.state === 'hecha' ? 'var(--green)' : 'var(--amber)'}">${t}</div>` : '';
+}
 function extRow(e) {
-  const best = bestVia(e); const bl = memberLink(best.m);
+  const best = bestVia(e); const bl = memberLink(best.m); const ask = askOf(e);
   const k = extIndex().list.indexOf(e);
   return `<div class="card row" style="align-items:flex-start"><div class="grow small" style="min-width:0"><b>${esc(peerTitle(e))}</b>
     <div class="tiny muted">${esc(peerSub(e) || (e.n ? __('Sin datos de a qué se dedica') : e.ro || e.r || e.co ? '' : __('Sin datos de a qué se dedica')))}</div>
@@ -94,8 +104,8 @@ function extRow(e) {
     ${bl === 'tibia' || bl === 'vieja' ? `<div class="tiny muted">${__('Con {0}: {1}', esc(firstName(best.m.from)), esc(K.VIG_LINK_LABEL[bl]))}</div>` : ''}
     ${e.why.slice(0, 2).map((w) => `<div class="tiny" style="color:var(--teal)">${esc(w.text)}</div>`).join('')}
     ${e.o ? `<div class="tiny muted">${__('Ofrece: {0}', esc(e.o))}</div>` : ''}
-    ${sameLine(e)}</div>
-    ${e.mine ? `<button class="btn sm" data-go="contacto/${e.mine}">${__('Ver ficha')}</button>` : `<button class="btn sm" data-act="peerask" data-peer="${best.m.id}" data-n="${esc(peerDesc(e))}"${e.n ? '' : ' data-anon="1"'} data-k="${k}">${__('Pedir intro')}</button>`}</div>`;
+    ${sameLine(e)}${askLine(ask)}</div>
+    ${e.mine ? `<button class="btn sm" data-go="contacto/${e.mine}">${__('Ver ficha')}</button>` : ask && ['pendiente', 'aceptada'].includes(ask.state) ? `<span class="tag">${__('Pedida')}</span>` : `<button class="btn sm" data-act="peerask" data-peer="${best.m.id}" data-n="${esc(peerDesc(e))}"${e.n ? '' : ' data-anon="1"'} data-k="${k}" data-pk="${esc(best.k || '')}">${__('Pedir intro')}</button>`}</div>`;
 }
 function drawExt() {
   const box = document.getElementById('xres'); if (!box) return;
