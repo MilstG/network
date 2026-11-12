@@ -46,7 +46,14 @@ button:disabled{opacity:.6}
   var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   function done(answer) {
-    m.innerHTML = '<div class="done"><h1>' + (answer === 'si' ? __('¡Genial!') : __('Entendido')) + '</h1><p>' + (answer === 'si' ? __('Ya le avisé. En breve los presento.') : __('Gracias por avisar. Queda acá.')) + '</p></div>';
+    m.innerHTML = '<div class="done"><h1>' + (answer === 'si' ? __('¡Genial!') : __('Entendido')) + '</h1><p>' + (answer === 'si' ? __('Ya le avisé. En breve los presento.') : __('Gracias por avisar. Queda acá.')) + '</p></div>'
+      + `<div class="card"><div class="who" style="font-size:17px">${__('¿Querés contar vos qué hacés y qué buscás?')}</div><div class="why">${__('Así las próximas presentaciones te sirven más. Te lleva un minuto.')}</div><div class="btns"><button class="no" id="ficha">${__('Completar mi ficha')}</button></div></div>`;
+    var f = document.getElementById('ficha');
+    f.addEventListener('click', function () {
+      f.disabled = true;
+      fetch('/api/public/optin/' + encodeURIComponent(token) + '/ficha', { method: 'POST' }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); return j; }); })
+        .then(function (j) { location.href = j.path; }).catch(function () { f.disabled = false; });
+    });
   }
   fetch('/api/public/optin/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no existe')); return j; }); }).then(function (d) {
     var from = d.from ? esc(d.from) : __('Te');

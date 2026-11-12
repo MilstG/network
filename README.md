@@ -117,6 +117,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Ajustes → Tu cuenta).
 - **Contacto por voz:** "Conocí a Juan Pérez en el cumple de Ana, es abogado societario, arma sociedades para startups, vive en Palermo, su WhatsApp es…". Lo dictás (o escribís) y Claude arma la ficha y la **guarda sola**: nombre, rubro y rol, qué ofrece, qué busca, qué le interesa, ciudad y país, teléfono, WhatsApp, mail y redes (entiende números dichos en palabras y "juan arroba gmail punto com"), cumpleaños, cercanía, quién te lo presentó (y los vincula) y dónde se conocieron. Te abre la ficha con un **Deshacer** por si algo salió mal. Si ya lo tenías cargado, te pregunta si sumar los datos (sin pisar nada) o crear otra persona. Está en Hoy (**Contacto**), en el **+** y en el formulario de contacto nuevo, y como acceso directo de la app instalada.
 - **Registrar encuentro:** dictás, escribís o pegás un chat. Claude lo convierte en contactos, vínculos, pedidos, favores e ideas, y lo revisás antes de guardar. A mano: cuándo (Hoy, Ayer o una fecha), con quién y qué quedó pendiente, con fechas rápidas (Mañana, El viernes, En una semana) para que quede con aviso.
+- **Que lo cuente la persona:** desde la ficha, *Que {nombre} complete su ficha* le manda un link para que cuente ella misma qué hace y qué busca. Ver *Reclamá tu ficha* más abajo.
 - **Repaso semanal:** 5 minutos para confirmar qué sigue buscando tu gente ("¿Paula sigue buscando socio?"), así las sugerencias no se basan en datos viejos.
 - **Cerrar el círculo:** cuando una intro da fruto, Hoy te propone contarle y agradecerle a quien te presentó a esa persona.
 - **Pedidos sin novedad:** un pedido abierto hace más de 2 semanas aparece en Hoy para preguntar si sigue en pie (con el mensaje listo) o cerrarlo.
@@ -215,6 +216,30 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino`.
 
 Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
+
+## Reclamá tu ficha
+
+Lo que busca cada persona envejece, y es el dato que más pesa en las sugerencias. Acá lo mantiene al día la propia persona.
+
+**Cómo llega el link**
+- Desde la ficha de un contacto, **Que {nombre} complete su ficha**: un mensaje listo para WhatsApp con un link `/ficha/…`. El mismo link sirve siempre (vuelve cuando cambie algo); **Cambiar el link** lo renueva y el anterior deja de andar.
+- Desde el link de una intro (`/si/…`): después de responder, la persona puede tocar **Completar mi ficha**.
+
+**Qué ve y qué carga la persona**
+- Qué hace, qué busca ahora, qué le interesa, ciudad y país. Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes.
+- Puede tildar *No quiero que me propongan presentaciones* (lo mismo que `/no-ofrecer`) y **Borrar lo que cargué**.
+
+**Qué pasa en tu red**
+- Lo que carga reemplaza esos campos en su ficha; lo que tenías queda guardado. "Ahora busca" vacío quiere decir "no busco nada". Lo que busca y el perfil quedan al día (vigencia), entra en las sugerencias y Claude lo vuelve a etiquetar.
+- Te llega un aviso y queda como novedad ("Contó que ahora busca…"), una buena excusa para escribirle.
+- En la ficha se ve *✓ Lo contó {nombre} el…*, con **No usar lo que carga** para volver a lo tuyo (y **Volver a usarlo**).
+
+**En otras redes de la misma instalación**
+- Si la persona lo permite (viene tildado), lo que carga también les llega a las redes de esta instalación (tuya y de tus invitados) que la tienen con el mismo teléfono o mail, incluso a quien la agende después (una pasada por día). Solo por teléfono o mail, nunca por el nombre.
+- A la persona no se le dice quiénes ni cuántos la tienen; a esas redes no se les dice por quién llegó. Lo compartido se guarda con el teléfono y el mail como huellas (SHA-256), no en claro.
+- Si borra lo que cargó, se borra en todas las redes y vuelve lo que cada una tenía anotado.
+
+**Lo que hay que saber:** quien tenga el link puede escribir en esa ficha, como con los links de intros. Si se reenvía a otra persona, **Cambiar el link** lo corta, y en cada red **No usar lo que carga** lo deja sin efecto.
 
 ## Tu red desde Claude (MCP)
 
