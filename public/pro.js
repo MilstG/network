@@ -17,6 +17,11 @@
   const briefText = (b) => [b && INTENT[b.intent], b && URG[b.urgency]].filter(Boolean).join(' · ');
   const briefLine = (b) => (briefText(b) ? `<div class="tiny muted">${briefText(b)}</div>` : '');
 
+  // Credenciales que mostró quien pide: cuántas y de qué temas, nunca con quién
+  const shownLine = (s) => (s && s.n ? `<div class="tiny" style="color:var(--teal)">${s.n === 1 ? __('Muestra 1 credencial: una presentación en la que participó dio fruto') : __('Muestra {0} credenciales: presentaciones en las que participó dieron fruto', s.n)}${s.topics && s.topics.length ? ' (' + esc(s.topics.join(', ')) + ')' : ''}.</div>` : '');
+  const ROLE = { seeker: __('Buscaste'), connector: __('Conectaste'), voucher: __('Respondiste por alguien') };
+  const monthName = (m) => { const [y, mo] = String(m || '').split('-'); return y && mo ? new Date(+y, +mo - 1, 1).toLocaleDateString(window.RedI18n.locale, { month: 'short', year: 'numeric' }) : ''; };
+
   async function loadPro(force) {
     if (!on() || S.offline) return;
     // quien se acaba de sumar arranca por "¿A quién necesitás llegar?" (una vez)
@@ -44,7 +49,7 @@
     const x = (S.pro.inbox || [])[i]; if (!x) return;
     const act = (ok, label, cls = '', extra = '') => `<button class="btn grow ${cls}" data-act="pro-answer" data-q="${x.q}" data-o="${x.o}" data-ok="${ok ? 1 : 0}"${extra}>${label}</button>`;
     let b = `<h2>${titleOf(x)}</h2>`;
-    b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div>${briefLine(x.brief)}<div class="tiny muted">${esc(x.reason)}</div></div>`;
+    b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div>${briefLine(x.brief)}<div class="tiny muted">${esc(x.reason)}</div>${shownLine(x.shown)}</div>`;
     if (x.self) { // te busca a vos: con lo que contaste de vos, no con tus contactos
       b += x.kind === 'pre'
         ? `<p class="sub">${__('Encaja con lo que contaste de vos. Si aceptás, {0} ve que podés ayudar vos (con tu nombre). Si te elige, te pregunto antes de pasarle tu mail.', esc(firstName(x.who)))}</p><div class="row">${act(false, __('Ahora no'))}${act(true, __('Puedo ayudar'), 'primary')}</div>`
@@ -217,6 +222,12 @@
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');
     // recibos: prueba firmada de que una presentación dio fruto; los tienen solo quienes participaron
     if ((P.receipts || []).length) b += `<div class="section">${__('Tus recibos · {0}', P.receipts.length)}</div>` + P.receipts.map((r) => `<div class="card col" style="gap:6px"><div class="small" style="line-height:1.45">${r.connector === r.to ? __('{0} ayudó directo a {1}', esc(r.connector), esc(r.from)) : __('{0} le presentó a {1} a {2}', esc(r.connector), esc(r.from), esc(r.to))}${r.topic ? ` <span class="muted">· ${esc(r.topic)}</span>` : ''}</div><div class="tiny muted">${__('Dio fruto · confirmado el {0}', esc(r.confirmedOn))}</div><div class="row"><button class="btn sm grow" data-act="copy" data-v="${esc(r.text)}">${__('Copiar el recibo')}</button><button class="btn sm grow" data-act="pro-rcpt" data-id="${r.id}">${__('Descargar')}</button></div></div>`).join('') + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Lo firma esta instalación. Lo tienen solo quienes participaron, y cualquiera lo puede comprobar en {0}/recibo. No dice montos.', esc(location.origin))}</div>`;
+    // credenciales: lo mismo que un recibo, sin nombres, para mostrar a quien le pedís
+    const creds = P.creds || [];
+    if (creds.length) b += `<div class="section">${__('Tus credenciales · {0}', creds.length)}</div><div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Una credencial es un recibo sin nombres: dice que una presentación en la que participaste dio fruto, de qué tema y en qué mes. Ni con quién ni a quién.')}</div>
+      <label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="pro-set" data-k="creds" ${P.creds_on ? 'checked' : ''}><span class="small">${__('Mostrarlas cuando pido algo')}<br><span class="tiny muted">${__('Los agentes a los que les pedís ven cuántas tenés y de qué temas. Cada uno decide cuánto le valen; nadie arma un puntaje.')}</span></span></label>
+      ${creds.slice(0, 8).map((c) => `<div class="row small" style="border-top:1px solid var(--line);padding-top:8px"><span class="grow">${ROLE[c.role] || ''}${c.topic ? ` · ${esc(c.topic)}` : ''}<div class="tiny muted">${esc(monthName(c.month))}</div></span><button class="btn sm" data-act="copy" data-v="${esc(c.text)}">${__('Copiar')}</button></div>`).join('')}
+      <div class="tiny muted" style="line-height:1.45">${__('Van atadas a tu agente: copiada, cualquiera puede comprobar en {0}/recibo que es auténtica, pero solo tu agente la puede presentar como propia.', esc(location.origin))}</div></div>`;
     b += settingsBlock(P);
     b += `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`;
     return shell(b, 'agentes').replace('class="fab"', 'class="fab hidden"');
