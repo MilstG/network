@@ -274,7 +274,7 @@ app.post('/api/logout', async (req, res, next) => {
 // welcome: quien se acaba de sumar a una instalación con PRO arranca por "¿A quién necesitás llegar?" (una vez, en sus
 // primeras dos semanas; quien administra no)
 const welcomeFor = (u, pro) => !!u && pro && !u.welcomed && Date.now() - (Date.parse(u.acceptedAt) || 0) < 14 * 864e5;
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && !!(await adminSetting('pro')); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: a?.user?.community ? a.user.communityName || true : false, hosted: !!a?.user?.hosted }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && (await proEnabled()); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: a?.user?.community ? a.user.communityName || true : false, hosted: !!a?.user?.hosted }); } catch (e) { next(e); } });
 app.post('/api/me/welcomed', async (req, res, next) => { try { const a = await authed(req); if (!a) return res.status(401).json({ error: 'Entrá de nuevo' }); if (a.uid) await gq(`UPDATE items SET data = data || jsonb_build_object('welcomed', $2::text) WHERE id=$1 AND kind='user'`, [a.uid, new Date().toISOString()]); res.json({ ok: true }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
@@ -488,6 +488,8 @@ function touchSeen(u) { // última vez que entró (como mucho una escritura por 
   gq(`UPDATE items SET data = data || jsonb_build_object('lastSeen', $2::text) WHERE id=$1 AND kind='user'`, [u.id, new Date().toISOString()]).catch(() => {});
 }
 const adminSetting = (key) => runAs(0, () => getSetting(key));
+// Red PRO viene prendida: solo está apagada si quien administra la apagó (el ajuste guardado en false)
+const proEnabled = async () => (await adminSetting('pro')) !== false;
 const HOST_GENERIC = 'Quien te invitó';
 const hostName = async () => (await adminSetting('myName')) || HOST_GENERIC;
 // La ficha de quien administra en la red de cada invitado. Siempre con su nombre, para que se entienda que es él; y, si
@@ -595,7 +597,7 @@ async function inviteByToken(token) {
   return { id: rows[0].id, ...d };
 }
 // Crear una comunidad sin tener cuenta: la página pública existe solo si quien administra la prendió (Privacidad y uso)
-const openComms = async () => !!(await adminSetting('openComms')) && !!(await adminSetting('pro'));
+const openComms = async () => !!(await adminSetting('openComms')) && (await proEnabled());
 app.get('/crear', async (req, res, next) => { try { if (!(await openComms())) return res.status(404).send(req.__('Esta página no está disponible.')); res.sendFile(path.join(__dirname, 'public', 'crear.html')); } catch (e) { next(e); } });
 app.get('/api/public/crear', async (req, res, next) => { try { if (!(await openComms())) return res.status(404).json({ error: 'Esta página no está disponible.' }); res.json({ host: await hostName(), sealed: sealer.on, max: COMM_MAX, days: COMM_DAYS }); } catch (e) { next(e); } });
 app.post('/api/public/crear', async (req, res, next) => {
@@ -1340,7 +1342,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       users: out,
       community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: (await getSetting('pro')) !== false, openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -1376,7 +1378,7 @@ app.post('/api/admin/community', adminOnly, async (req, res, next) => {
     await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner')`); // un link vivo por vez: el anterior deja de servir
     const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
     await insert('invite', { hash: sha256(token), sealed: sealer.seal(token), community: true, name, max, uses: 0, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 864e5).toISOString() });
-    if (!(await getSetting('pro'))) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
+    if ((await getSetting('pro')) === false) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
     res.json({ path: '/sumate/' + token, name, max });
   } catch (e) { next(e); }
 });
