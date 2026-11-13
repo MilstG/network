@@ -1624,7 +1624,14 @@ app.post('/api/intro/:id/optin', async (req, res, next) => {
     const side = req.body.side === 'b' ? 'b' : req.body.side === 'a' ? 'a' : null; if (!side) return res.status(400).json({ error: 'Lado inválido' });
     const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='intro'`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' });
     const cur = rows[0].data.optin?.[side];
-    const why = String(req.body.why ?? cur?.why ?? rows[0].data.reason ?? '').trim().slice(0, 400);
+    let why = req.body.why ?? cur?.why;
+    if (why == null) { // nadie lo dijo para esa persona: el motivo de la intro sirve solo si no habla de ella (lo va a leer en su link)
+      const reason = String(rows[0].data.reason || '');
+      const name = (await pool.query(`SELECT data->>'name' AS n FROM items WHERE id=$1 AND kind='contact'`, [+rows[0].data[side] || 0])).rows[0]?.n || '';
+      const first = core.norm(name.trim().split(/\s+/)[0] || '');
+      why = !first || core.norm(reason).includes(first) ? '' : reason;
+    }
+    why = String(why).trim().slice(0, 400);
     const entry = cur?.token && !cur.answer ? { ...cur, why } : { token: crypto.randomBytes(16).toString('base64url'), createdAt: new Date().toISOString(), why };
     await pool.query(`UPDATE items SET data = jsonb_set(data || jsonb_build_object('optin', COALESCE(data->'optin', '{}'::jsonb)), $2::text[], $3::jsonb), updated_at = now() WHERE id=$1`, [+req.params.id, `{optin,${side}}`, entry]);
     res.json({ token: entry.token, path: '/si/' + entry.token });
