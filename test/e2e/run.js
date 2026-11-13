@@ -1344,6 +1344,61 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.goto(U + '#/cercanos'); await wait(500);
       const names = (await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))).filter((x) => /^(abel \(plomero|adelina agenda|yago cumple|zulema favorita)/.test(x)).map((x) => x.split(' ')[0]);
       ok(JSON.stringify(names) === JSON.stringify(['zulema', 'yago', 'adelina', 'abel']), 'Tus más cercanos, recién importada la agenda: favoritos y con cumpleaños primero, los servicios al fondo (no por orden alfabético): ' + names.join(',')); }
+
+    console.log('Comunidades que crea cualquier miembro');
+    { await api('PUT', '/api/admin/settings', { pro: true });
+      const J = (ck, method, url, body, ip) => fetch(U + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', ...(ck ? { cookie: ck } : {}), ...(ip ? { 'x-forwarded-for': ip } : {}) }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null), cookie: (r.headers.get('set-cookie') || '').split(';')[0] }));
+      ok((await fetch(U + 'crear')).status === 404 && (await J('', 'POST', '/api/public/crear', { accept: true, community: 'X', name: 'X', email: 'x@x.com', password: 'clave-larga-1' })).status === 404, 'la página pública para crear comunidades está apagada hasta que quien administra la prende');
+      await api('PUT', '/api/admin/settings', { openComms: true });
+      // Olga no tiene cuenta: crea la suya y su comunidad en un paso
+      const oc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const op = await oc.newPage(); op.on('pageerror', (e) => errs.push('crear: ' + e.message)); op.on('dialog', (dg) => dg.accept());
+      await op.goto(U + 'crear'); await op.waitForTimeout(600);
+      ok(/Nadie ve la red de nadie/.test(await op.innerText('main')) && /servidor de/.test(await op.innerText('main')), 'la página dice que nadie ve la red de nadie y en qué servidor quedan los datos');
+      await op.check('#ok'); await op.fill('#comm', 'Ex Compañeros'); await op.fill('#name', 'Olga Organiza'); await op.fill('#email', 'olga@ex.com'); await op.fill('#pw', 'clave-larga-1'); await op.click('button[type=submit]'); await op.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 8000 }).catch(() => {}); await op.waitForTimeout(1200);
+      const og = (u) => op.evaluate((x) => fetch(x).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), u);
+      const os = (m2, u, b) => op.evaluate(([mm, x, bb]) => fetch(x, { method: mm, headers: { 'content-type': 'application/json' }, body: JSON.stringify(bb || {}) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [m2, u, b]);
+      let opro = (await og('/api/pro')).body; const ex = (opro.comms || [])[0];
+      ok(ex && ex.mine && ex.name === 'Ex Compañeros' && /^\/sumate\//.test(ex.path) && (await og('/api/me')).body.hosted === true, 'en un paso tiene cuenta, comunidad y el link para mandar');
+      // Pepe se suma con el link
+      const info = await J('', 'GET', '/api/public/invite/' + ex.path.split('/').pop());
+      ok(info.body.hosted === true && info.body.from === 'Olga Organiza' && info.body.community === 'Ex Compañeros', 'el link dice quién organiza y que es una comunidad creada por un miembro');
+      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + ex.path.slice(1)); await pg.waitForTimeout(600); const t = await pg.innerText('main');
+        ok(/Nadie ve tu red en la app/.test(t) && !/ve tu red, sin nombres/.test(t), 'a quien se suma se le dice que nadie ve su red (ni quien organiza)'); await pc.close(); }
+      const pepe = await J('', 'POST', '/api/public/invite/' + ex.path.split('/').pop(), { accept: true, name: 'Pepe Nuevo', email: 'pepe@ex.com', password: 'clave-larga-1' }, '10.7.0.1');
+      const P1 = (await J(pepe.cookie, 'GET', '/api/pro')).body;
+      ok(pepe.status === 200 && P1.peers.some((x) => x.name === 'Olga Organiza') && P1.peers.length === 1 && P1.comms[0].name === 'Ex Compañeros' && !P1.comms[0].mine && P1.comms[0].organizer === 'Olga Organiza' && !P1.pulse, 'su agente habla solo con los de su comunidad, y el pulso no lo ve');
+      // nada de esto toca a quien administra: ni contactos, ni red extendida, ni agentes
+      { const all = await api('GET', '/api/all'); const adm = await api('GET', '/api/admin'); const mine = await api('GET', '/api/pro');
+        ok(!all.contacts.some((c) => /Olga Organiza|Pepe Nuevo/.test(c.name)) && !JSON.stringify(all.members || []).match(/Olga|Pepe/) && adm.users.find((u) => u.name === 'Pepe Nuevo').hosted === true && !mine.peers.some((x) => /Olga|Pepe/.test(x.name)), 'quien administra el servidor no los tiene en su red, no ve la de ellos y su agente no habla con los suyos'); }
+      // el pedido de Olga le llega a Pepe y a nadie de afuera
+      await J(pepe.cookie, 'POST', '/api/contact', { name: 'Tina Tributos', closeness: 4, canHelp: 'especialista en precios de transferencia' });
+      await os('POST', '/api/pro/quest', { need: 'especialista en precios de transferencia' });
+      ok((await J(pepe.cookie, 'GET', '/api/pro')).body.inbox.some((x) => /precios de transferencia/.test(x.need)) && !(await api('GET', '/api/pro')).inbox.some((x) => /precios de transferencia/.test(x.need)), 'un pedido le llega a quien comparte la comunidad, y no a quien administra');
+      opro = (await og('/api/pro')).body;
+      ok(opro.pulseMine === true && opro.pulse && opro.pulse.weeks.length === 8 && opro.pulse.quests >= 1, 'quien organiza ve el pulso de su comunidad: solo cuentas');
+      // Pepe crea la suya y Olga se suma con la cuenta que ya tiene
+      const am = await J(pepe.cookie, 'POST', '/api/comms', { name: 'Amigos de Pepe', max: 10, days: 5 });
+      await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(700);
+      ok(am.status === 200 && await op.locator('#joinme').count() === 1 && await op.locator('#pw').count() === 0, 'cualquier miembro crea una comunidad; quien ya tiene cuenta no tiene que hacerse otra');
+      await op.click('#joinme'); await op.waitForURL(/#\/agentes/, { timeout: 6000 }).catch(() => {}); await op.waitForTimeout(1200);
+      opro = (await og('/api/pro')).body;
+      ok(opro.comms.length === 2 && opro.comms.some((c) => c.name === 'Amigos de Pepe' && !c.mine) && await op.locator('.card:has-text("Amigos de Pepe")').count() >= 1 && await op.locator('.card:has-text("la organizás vos")').count() >= 1, 'una persona puede estar en varias comunidades y las ve en la red de agentes');
+      await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(600);
+      ok(/Ya sos parte de esta comunidad/.test(await op.innerText('main')), 'abrir de nuevo el link no la suma dos veces');
+      // salir, y los límites
+      const amId = opro.comms.find((c) => c.name === 'Amigos de Pepe').id;
+      ok((await os('POST', `/api/comms/${ex.id}/leave`)).status === 409 && (await os('POST', `/api/comms/${amId}/leave`)).status === 200 && (await og('/api/pro')).body.comms.length === 1, 'de una comunidad ajena se puede salir; de la que organizás, no');
+      const c2 = await os('POST', '/api/comms', { name: 'Dos', max: 5, days: 1 }); const c3 = await os('POST', '/api/comms', { name: 'Tres', max: 5, days: 1 }); const c4 = await os('POST', '/api/comms', { name: 'Cuatro', max: 5, days: 1 });
+      ok(c2.status === 200 && c3.status === 200 && c4.status === 409, 'hasta 3 comunidades abiertas por persona');
+      // anular el link no saca a nadie; un link nuevo vuelve a servir
+      await os('DELETE', `/api/comms/${ex.id}/link`);
+      ok((await fetch(U + ex.path.slice(1))).status === 404 && (await J(pepe.cookie, 'GET', '/api/pro')).body.peers.some((x) => x.name === 'Olga Organiza'), 'anular el link no saca a nadie');
+      ok((await os('POST', '/api/comms', { name: 'Cuatro', max: 5, days: 1 })).status === 200 && (await os('POST', `/api/comms/${ex.id}/link`)).status === 409, 'con 3 abiertas no se reabre otra');
+      await os('DELETE', `/api/comms/${c3.body.id}/link`); const again = await os('POST', `/api/comms/${ex.id}/link`);
+      ok(again.status === 200 && (await fetch(U + again.body.path.slice(1))).status === 200, 'un link nuevo vuelve a abrir la comunidad');
+      await api('PUT', '/api/admin/settings', { openComms: false });
+      ok((await fetch(U + 'crear')).status === 404, 'al apagarla, la página pública deja de existir');
+      await oc.close(); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();
