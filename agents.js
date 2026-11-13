@@ -85,16 +85,19 @@ function trustOf(row, { prior = 0.6, topic = '', now = Date.now() } = {}) { cons
 // sabe, como en otras redes, cuenta el punto de partida). Así un camino directo le gana a uno de dos saltos parecido.
 const HOP = 0.8, LINK_PRIOR = 0.6;
 const offerScore = (trust, links = []) => links.reduce((t, l) => t * HOP * (l == null ? LINK_PRIOR : l), trust);
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+// Los motivos se arman con tx(): valen como texto en español y el servidor los pasa al idioma de quien los lee
+// (i18n.resolve) al contestar. Nunca se guardan: se calculan en cada pedido.
+const pl = (n) => (n === 1 ? '' : 's'); // para {n?varios:uno}
+const joinTx = (sep, xs) => (xs.length === 1 ? xs[0] : tx(xs.map((_, i) => `{${i}}`).join(sep), ...xs));
 // Por qué confiar (o no), con hechos
 function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
-  const s = { ...emptyStats(), ...(row || {}) }; const fn = String(name || 'esa persona').split(/\s+/)[0]; const parts = [];
-  if (s.kept + s.fruit) parts.push(`${plural(s.kept + s.fruit, 'intro que llegó', 'intros que llegaron')}${s.fruit ? `; ${plural(s.fruit, 'dio fruto', 'dieron fruto')}` : ''}`);
-  if (s.broken) parts.push(plural(s.broken, 'pedido sin respuesta', 'pedidos sin respuesta'));
-  if (s.spam) parts.push(plural(s.spam, 'pedido que no valía la pena', 'pedidos que no valían la pena'));
-  const t = topic && row && row.topics && row.topics[topic]; if (t && events(t) >= 2) parts.push(`en ${topic}: ${t.kept + t.fruit} de ${events(t)} salieron bien`);
-  if (!parts.length) return vouchedBy ? `Sin historial con vos: responde ${vouchedBy}.` : history ? `Sin intros todavía; registraste ${plural(history, 'encuentro', 'encuentros')} con ${fn}.` : `Todavía no hicieron nada juntos por acá.`;
-  return `Con ${fn}: ${parts.join(' · ')}.`;
+  const s = { ...emptyStats(), ...(row || {}) }; const fn = name ? String(name).split(/\s+/)[0] : tx('esa persona'); const parts = [];
+  if (s.kept + s.fruit) { const n = s.kept + s.fruit; parts.push(joinTx('; ', [tx('{0} {1?intros que llegaron:intro que llegó}', n, pl(n)), ...(s.fruit ? [tx('{0} {1?dieron fruto:dio fruto}', s.fruit, pl(s.fruit))] : [])])); }
+  if (s.broken) parts.push(tx('{0} {1?pedidos sin respuesta:pedido sin respuesta}', s.broken, pl(s.broken)));
+  if (s.spam) parts.push(tx('{0} {1?pedidos que no valían la pena:pedido que no valía la pena}', s.spam, pl(s.spam)));
+  const t = topic && row && row.topics && row.topics[topic]; if (t && events(t) >= 2) parts.push(tx('en {0}: {1} de {2} salieron bien', topic, t.kept + t.fruit, events(t)));
+  if (!parts.length) return vouchedBy ? tx('Sin historial con vos: responde {0}.', vouchedBy) : history ? tx('Sin intros todavía; registraste {0} {1?encuentros:encuentro} con {2}.', history, pl(history), fn) : tx('Todavía no hicieron nada juntos por acá.');
+  return tx('Con {0}: {1}.', fn, joinTx(' · ', parts));
 }
 const quotaMax = (helped) => Math.min(QUEST_MAX, QUEST_BASE + Math.max(0, Math.trunc(+helped) || 0));
 // Ruido: con probabilidad p el agente calla. Sale de un secreto del servidor y del pedido, así que repetir no cambia la respuesta.
@@ -673,7 +676,8 @@ module.exports = function makeAgents(d) {
     const first = firstOf(o); const name = ctx.P.get(first)?.name || 'alguien';
     const hops = (o.via ? o.via.length : 0) + 1 + (o.far ? 1 : 0);
     const out = { id: o.id, state: o.state, strength: o.strength, hops, deadline: o.deadline || null, revealed: o.revealed || null, why: o.why || '' };
-    if (forRemote) return out;
+    if (forRemote) return out; // entre redes viaja en español, que es la clave
+    if (o.why) out.why = tx(o.why); // se guarda en español; quien mira lo lee en su idioma
     if (o.self) out.self = true; // puede ayudar la persona misma, no alguien de su red
     const row = ctx.L.get(q.from + '>' + first); const topic = topicFor(q.need, Object.keys((row && row.topics) || {}));
     const trust = trustOf(row, { topic });
@@ -691,7 +695,7 @@ module.exports = function makeAgents(d) {
       const link = (k) => '/ok/' + signDecision(sec, { u: uid, q: q.id, o: o.id, k }); // el mismo link de un toque que va en el aviso
       const near = hop2 ? o.via[o.via.length - 1] : q.from;
       const why = async (n) => reasonOf(ctx.L.get(me + '>' + n), ctx.P.get(n)?.name, { history: await historyWith(uid, n, ctx.P), topic: o.topic });
-      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, link: o.blind ? '' : link('pre'), kind: 'pre', ...(o.blind ? { blind: true } : {}), ...(o.self ? { self: true } : {}), who: hop2 ? `Un contacto de ${voucher}` : askerName, voucher: hop2 ? voucher : q.behalf ? voucher : '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
+      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, link: o.blind ? '' : link('pre'), kind: 'pre', ...(o.blind ? { blind: true } : {}), ...(o.self ? { self: true } : {}), who: hop2 ? tx('Un contacto de {0}', voucher) : askerName, voucher: hop2 ? voucher : q.behalf ? voucher : '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
       else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) out.push({ ...base, link: link('vouch'), kind: 'vouch', who: askerName, reason: await why(q.from) });
       else if (o.state === 'elegida' && o.holder === me && (!hop2 || (o.vouch || {})[o.via[0]])) out.push({ ...base, link: link('hold'), kind: 'hold', ...(o.self ? { self: true } : {}), who: askerName, voucher: voucher || '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
     }
@@ -808,7 +812,7 @@ module.exports = function makeAgents(d) {
     return runAs(uid, async () => {
       if (!asker) asker = (await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND data->>'peerNode'=$1 LIMIT 1`, [key])).rows[0]?.id
         || (await insert('contact', { name, closeness: 1, peerNode: key, introducedBy: viaContact || null, metAt: localDate(), notes: 'Llegó por la red de agentes.', source: 'agentes', methods: [], rubros: [] })).id;
-      const why = `Busca: ${q.need}`;
+      const why = `Busca: ${q.need}`; // quien abre el link lo lee en su idioma (introWhy)
       return (await insert('intro', { a: asker, b: cand, type: 'puntual', reason: q.need, date: localDate(), status: 'consultando', aAsked: true, aOk: true, aAskedAt: localDate(), source: 'agentes', quest: { q: q.id, o: o.id },
         optin: { b: { token: crypto.randomBytes(16).toString('base64url'), createdAt: new Date().toISOString(), why } } })).id;
     });
@@ -1160,4 +1164,6 @@ module.exports = function makeAgents(d) {
   return { weekFor, sendSignal, answerSignal, closeSignal, tripSync, newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+// El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
+const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
+Object.assign(module.exports, { introWhy, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

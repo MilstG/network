@@ -339,7 +339,7 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     if (!me || !ot) return res.status(404).json({ error: 'Este link ya no existe' });
     const r0 = (ot.rubros || []).find((r) => r && r.name);
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
-    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
+    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.quest ? makeAgents.introWhy(o.d.optin[o.side].why, req.__) : o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
       // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
       agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
@@ -799,7 +799,8 @@ async function syncExtAsk(a) {
   await saveExtAsk(a); return true;
 }
 // Lo que ve cada uno: los pedidos que le hicieron (con el nombre de su contacto) y los que hizo (sin nombre hasta que se hace)
-async function extAskState(me) {
+// El porqué de un pedido que no se hizo se guarda en español y se muestra en el idioma de quien mira
+async function extAskState(me, __ = i18n.to('es')) {
   const all = await extAsks(); const inbox = [], mine = [];
   for (const a of all.filter((x) => x.from === me || x.to === me)) {
     await syncExtAsk(a);
@@ -807,7 +808,7 @@ async function extAskState(me) {
       const c = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [a.pid])).rows[0]?.data;
       inbox.push({ id: a.id, from: await userName(a.from), why: a.why || '', who: { id: a.pid, name: c?.name || '' }, at: a.at });
     }
-    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: a.why || '', revealed: a.revealed || '', at: a.at });
+    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: ['rechazada', 'vencida'].includes(a.state) ? __(a.why || '') : a.why || '', revealed: a.revealed || '', at: a.at });
   }
   return { inbox, mine };
 }
@@ -1048,7 +1049,7 @@ app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST'
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
-app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(await runAs(0, () => agents.decisionView(req.params.token))); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
+app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(i18n.resolveAll(await runAs(0, () => agents.decisionView(req.params.token)), req.lang)); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
@@ -1630,7 +1631,7 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
-    out.extAsks = await extAskState(uidNow()); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
+    out.extAsks = await extAskState(uidNow(), req.__); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
@@ -1685,7 +1686,8 @@ integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, is
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
 const tripShared = () => { const uid = uidNow(); agents.tripSync(uid).catch((e) => console.error('viajes compartidos', e.message)); };
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
-const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
+// los motivos de confianza llegan como tx(): se contestan en el idioma de quien mira
+const pro = (fn) => async (req, res, next) => { try { res.json(i18n.resolveAll(await fn(req), req.lang)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
 // Comunidades que crea cualquier miembro (quien administra tiene la suya en Administración)
 const memberOnly = (req, res, next) => (uidNow() ? next() : res.status(400).json({ error: 'Quien administra crea su comunidad desde Administración' }));

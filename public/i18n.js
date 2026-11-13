@@ -24,12 +24,15 @@
   const tx = (k, ...a) => new Tx(k, a);
   const resolve = (v, lang) => (v instanceof Tx ? to(lang)(v.k, ...v.a.map((x) => resolve(x, lang))) : v);
 
+  // Lo mismo para una respuesta entera (objetos y listas): cada texto pendiente queda en el idioma pedido
+  const resolveAll = (v, lang) => (v instanceof Tx ? String(resolve(v, lang)) : Array.isArray(v) ? v.map((x) => resolveAll(x, lang)) : v && Object.getPrototypeOf(v) === Object.prototype ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, resolveAll(x, lang)])) : v);
+
   let stored = null;
   try { stored = root.localStorage && root.localStorage.getItem('red.lang'); } catch (_) { /* sin almacenamiento */ }
   const nav = root.navigator;
   const system = nav ? fromLocale((nav.languages && nav.languages[0]) || nav.language) : 'es';
   const m = {
-    LANGS, fromLocale, fromHeader, fill, to, tx, resolve, system,
+    LANGS, fromLocale, fromHeader, fill, to, tx, resolve, resolveAll, system,
     lang: LANGS.includes(stored) ? stored : system,
     chosen: LANGS.includes(stored) ? stored : null, // null: sigue al sistema
     locale: 'es-AR', // para fechas y números
