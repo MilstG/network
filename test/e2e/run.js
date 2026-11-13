@@ -1543,8 +1543,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await sc.close();
         const ec = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
         const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await ep.waitForTimeout(1800); const et = await ep.innerText('body');
-        // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz
-        ok(/Your agent this week/.test(et) && /Outside agents/.test(et) && /Ask your people/.test(et) && /Your credentials/.test(et) && /Your people on the move/.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
+        // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz (los títulos de sección se leen en mayúsculas)
+        ok(/Your agent this week/i.test(et) && /Outside agents/i.test(et) && /Ask your people/i.test(et) && /Your credentials/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
         await ec.close(); await db.end(); }
       await api('PUT', '/api/admin/settings', { openComms: false }); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
