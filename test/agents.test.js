@@ -18,11 +18,11 @@ test('confianza por tema: con dos hechos en el tema, pesa la mitad', () => {
   assert.equal(A.topicFor('un diseñador', ['legal', 'finanzas']), '');
 });
 test('motivos: hechos, no puntajes', () => {
-  assert.equal(A.reasonOf({ kept: 2, fruit: 2 }, 'Ana Abre'), 'Con Ana: 4 intros que llegaron; 2 dieron fruto.');
-  assert.equal(A.reasonOf({ broken: 1 }, 'Luis Gómez'), 'Con Luis: 1 pedido sin respuesta.');
-  assert.match(A.reasonOf(null, 'Eva', { vouchedBy: 'Ana' }), /responde Ana/);
-  assert.match(A.reasonOf(null, 'Eva', { history: 5 }), /5 encuentros con Eva/);
-  assert.doesNotMatch(A.reasonOf({ kept: 9 }, 'Ana'), /\d+ ?%|puntaje|score/i);
+  assert.equal(String(A.reasonOf({ kept: 2, fruit: 2 }, 'Ana Abre')), 'Con Ana: 4 intros que llegaron; 2 dieron fruto.');
+  assert.equal(String(A.reasonOf({ broken: 1 }, 'Luis Gómez')), 'Con Luis: 1 pedido sin respuesta.');
+  assert.match(String(A.reasonOf(null, 'Eva', { vouchedBy: 'Ana' })), /responde Ana/);
+  assert.match(String(A.reasonOf(null, 'Eva', { history: 5 })), /5 encuentros con Eva/);
+  assert.doesNotMatch(String(A.reasonOf({ kept: 9 }, 'Ana')), /\d+ ?%|puntaje|score/i);
 });
 test('cupo: base de 3 búsquedas por mes, sube ayudando, con techo', () => {
   assert.equal(A.quotaMax(0), 3); assert.equal(A.quotaMax(2), 5); assert.equal(A.quotaMax(50), 10);
