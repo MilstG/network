@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "quest-status.schema.json",
+  "title": "Quest status",
+  "description": "GET {api}/quest/{qid} (spec §8.2).",
+  "type": "object",
+  "properties": {
+    "offers": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "$ref": "offer.schema.json"
+      }
+    }
+  },
+  "required": [
+    "offers"
+  ],
+  "additionalProperties": false
+}

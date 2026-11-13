@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "discovery.schema.json",
+  "title": "Discovery document",
+  "description": "GET /.well-known/wpp.json (spec §6.2). Names no person.",
+  "type": "object",
+  "properties": {
+    "wpp": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 40
+      }
+    },
+    "installation": {
+      "type": "string",
+      "pattern": "^https://[^/?#\\s]+$",
+      "maxLength": 300
+    },
+    "api": {
+      "type": "string",
+      "pattern": "^https://[^?#\\s]+$",
+      "maxLength": 400
+    },
+    "features": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "maxLength": 40
+      }
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "hops": {
+          "const": 2
+        },
+        "needChars": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": 8
+            },
+            {
+              "const": 300
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "questsPerMonth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pairAsksPer30Days": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "linkQuestsPerMonth": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "hops",
+        "needChars"
+      ],
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "keys": {
+      "type": "object",
+      "properties": {
+        "signing": {
+          "type": "object",
+          "properties": {
+            "alg": {
+              "const": "Ed25519"
+            },
+            "key": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$",
+              "description": "An Ed25519 public key: base64url of its 32 raw bytes."
+            }
+          },
+          "required": [
+            "alg",
+            "key"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "wpp",
+    "installation",
+    "api",
+    "features",
+    "limits"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "features": {
+        "contains": {
+          "enum": [
+            "credentials",
+            "doors"
+          ]
+        }
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "keys"
+    ],
+    "properties": {
+      "keys": {
+        "required": [
+          "signing"
+        ]
+      }
+    }
+  }
+}

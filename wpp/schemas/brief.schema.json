@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "brief.schema.json",
+  "title": "Ask brief",
+  "description": "Facts about the ask, never about a candidate (spec §12).",
+  "type": "object",
+  "properties": {
+    "intent": {
+      "enum": [
+        "",
+        "advice",
+        "service",
+        "partner",
+        "hiring",
+        "investment",
+        "sales"
+      ]
+    },
+    "urgency": {
+      "enum": [
+        "now",
+        "normal",
+        "no_rush"
+      ]
+    }
+  }
+}

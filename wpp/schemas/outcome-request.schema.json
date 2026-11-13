@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "outcome-request.schema.json",
+  "title": "Outcome request",
+  "description": "POST {api}/quest/{qid}/outcome (spec §8.5).",
+  "type": "object",
+  "properties": {
+    "o": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "o",
+    "ok"
+  ]
+}

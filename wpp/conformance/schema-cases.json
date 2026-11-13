@@ -1,0 +1,1436 @@
+{
+ "offer": {
+  "valid": [
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "picked",
+    "strength": "close",
+    "hops": 1,
+    "deadline": "2026-11-15T10:00:00.000Z",
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "done",
+    "strength": "close",
+    "hops": 2,
+    "deadline": null,
+    "revealed": {
+     "holder": "Ada Example",
+     "target": "Grace Example"
+    },
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "declined",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "The other person preferred not to.",
+    "whyCode": "target_declined"
+   },
+   {
+    "id": 1804417263,
+    "state": "expired",
+    "strength": "acquaintance",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   }
+  ],
+  "invalid": [
+   {
+    "id": 1804417263,
+    "state": "asking",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "hidden",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": "",
+    "candidates": 2
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": "",
+    "trust": 0.7
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "best friend",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 3,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 0,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 9007199254740992,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": {
+     "holder": "Ada",
+     "target": "Grace"
+    },
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "accepted",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": {
+     "holder": "Ada",
+     "target": "Grace"
+    },
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": "2026-11-15T10:00:00.000Z",
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "picked",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "done",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": "timeout"
+   },
+   {
+    "id": 1804417263,
+    "state": "declined",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "why": "",
+    "whyCode": "because"
+   },
+   {
+    "id": 1804417263,
+    "state": "done",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": {
+     "holder": "Ada",
+     "target": "Grace\nand her email"
+    },
+    "why": "",
+    "whyCode": ""
+   },
+   {
+    "id": 1804417263,
+    "state": "available",
+    "strength": "close",
+    "hops": 1,
+    "deadline": null,
+    "revealed": null,
+    "whyCode": ""
+   }
+  ]
+ },
+ "brief": {
+  "valid": [
+   {},
+   {
+    "intent": "advice",
+    "urgency": "normal"
+   },
+   {
+    "intent": ""
+   }
+  ],
+  "invalid": [
+   {
+    "intent": "gossip"
+   },
+   {
+    "urgency": "yesterday"
+   },
+   "advice"
+  ]
+ },
+ "ask-request": {
+  "valid": [
+   {
+    "need": "someone who opened operations in Mexico"
+   },
+   {
+    "idem": "k3J9aXq0Zb1Tn5Ld",
+    "need": "someone who opened operations in Mexico",
+    "hop": 1,
+    "behalf": "",
+    "brief": {
+     "intent": "advice",
+     "urgency": "normal"
+    },
+    "creds": [
+     "a~b~c~d"
+    ],
+    "futureField": true
+   }
+  ],
+  "invalid": [
+   {},
+   {
+    "need": "a baker"
+   },
+   {
+    "need": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "need": "someone who bakes bread",
+    "hop": 3
+   },
+   {
+    "need": "someone who bakes bread",
+    "idem": "short"
+   },
+   {
+    "need": "someone who bakes bread",
+    "creds": [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6"
+    ]
+   },
+   {
+    "need": "someone who bakes bread",
+    "behalf": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   }
+  ]
+ },
+ "ask-response": {
+  "valid": [
+   {
+    "qid": 96318220417745,
+    "offers": []
+   },
+   {
+    "qid": 96318220417745,
+    "offers": [
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     }
+    ]
+   }
+  ],
+  "invalid": [
+   {
+    "offers": []
+   },
+   {
+    "qid": 1,
+    "offers": [],
+    "waiting": true
+   },
+   {
+    "qid": 1,
+    "offers": [
+     {
+      "id": 1804417263,
+      "state": "asking",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     }
+    ]
+   },
+   {
+    "qid": -4,
+    "offers": []
+   },
+   {
+    "qid": 1,
+    "offers": [
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     },
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     }
+    ]
+   }
+  ]
+ },
+ "quest-status": {
+  "valid": [
+   {
+    "offers": []
+   },
+   {
+    "offers": [
+     {
+      "id": 1804417263,
+      "state": "available",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     }
+    ]
+   }
+  ],
+  "invalid": [
+   {},
+   {
+    "offers": [],
+    "pending": 1
+   },
+   {
+    "offers": [
+     {
+      "id": 1804417263,
+      "state": "hidden",
+      "strength": "close",
+      "hops": 1,
+      "deadline": null,
+      "revealed": null,
+      "why": "",
+      "whyCode": ""
+     }
+    ]
+   }
+  ]
+ },
+ "offer-ref": {
+  "valid": [
+   {
+    "o": 1804417263
+   }
+  ],
+  "invalid": [
+   {},
+   {
+    "o": "1804417263"
+   },
+   {
+    "o": 0
+   }
+  ]
+ },
+ "outcome-request": {
+  "valid": [
+   {
+    "o": 1804417263,
+    "ok": true
+   },
+   {
+    "o": 1804417263,
+    "ok": false
+   }
+  ],
+  "invalid": [
+   {
+    "o": 1804417263
+   },
+   {
+    "ok": true
+   },
+   {
+    "o": 1804417263,
+    "ok": "yes"
+   }
+  ]
+ },
+ "outcome-response": {
+  "valid": [
+   {
+    "ok": true,
+    "state": "useful"
+   },
+   {
+    "ok": true,
+    "state": "not_useful"
+   }
+  ],
+  "invalid": [
+   {
+    "ok": true
+   },
+   {
+    "ok": true,
+    "state": "done"
+   },
+   {
+    "ok": false,
+    "state": "useful"
+   },
+   {
+    "ok": true,
+    "state": "useful",
+    "trust": 0.8
+   }
+  ]
+ },
+ "ok": {
+  "valid": [
+   {
+    "ok": true
+   }
+  ],
+  "invalid": [
+   {},
+   {
+    "ok": false
+   },
+   {
+    "ok": true,
+    "links": 3
+   }
+  ]
+ },
+ "error": {
+  "valid": [
+   {
+    "error": "Invalid link",
+    "code": "invalid_link"
+   },
+   {
+    "error": "Too many requests",
+    "code": "rate_limited",
+    "retryAfter": 3600
+   }
+  ],
+  "invalid": [
+   {
+    "error": "Invalid link"
+   },
+   {
+    "code": "invalid_link"
+   },
+   {
+    "error": "x",
+    "code": "teapot"
+   },
+   "error"
+  ]
+ },
+ "pairing-code": {
+  "valid": [
+   {
+    "u": "https://a.example",
+    "t": "AAAAAAAAAAAAAAAAAAAAAAAA"
+   }
+  ],
+  "invalid": [
+   {
+    "u": "http://a.example",
+    "t": "AAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   {
+    "u": "https://a.example/path",
+    "t": "AAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   {
+    "u": "https://a.example",
+    "t": "short"
+   },
+   {
+    "u": "https://a.example",
+    "t": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "name": "Ada"
+   },
+   {
+    "u": "https://a.example"
+   }
+  ]
+ },
+ "join-request": {
+  "valid": [
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "https://b.example",
+    "secret": "abababababababababababababababababababababababab",
+    "name": "Grace Example"
+   },
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "https://b.example",
+    "secret": "abababababababababababababababababababababababab",
+    "name": "Grace Example",
+    "future": 1
+   }
+  ],
+  "invalid": [
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "https://b.example",
+    "secret": "ABABABABABABABABABABABABABABABABABABABABABABABAB",
+    "name": "Grace Example"
+   },
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "https://b.example",
+    "secret": "abababababababababababababababababababab",
+    "name": "Grace Example"
+   },
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "ftp://b.example",
+    "secret": "abababababababababababababababababababababababab",
+    "name": "Grace Example"
+   },
+   {
+    "token": "AAAAAAAAAAAAAAAAAAAAAAAA",
+    "url": "https://b.example",
+    "secret": "abababababababababababababababababababababababab",
+    "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   {
+    "url": "https://b.example",
+    "secret": "abababababababababababababababababababababababab",
+    "name": "Grace Example"
+   }
+  ]
+ },
+ "join-response": {
+  "valid": [
+   {
+    "secret": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "name": "Ada Example",
+    "pending": true
+   }
+  ],
+  "invalid": [
+   {
+    "secret": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "name": "Ada Example"
+   },
+   {
+    "secret": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "name": "Ada Example",
+    "pending": false
+   },
+   {
+    "secret": "nope",
+    "name": "Ada Example",
+    "pending": true
+   },
+   {
+    "secret": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "name": "Ada Example",
+    "pending": true,
+    "contacts": 412
+   }
+  ]
+ },
+ "discovery": {
+  "valid": [
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ]
+    }
+   }
+  ],
+  "invalid": [
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    },
+    "owner": "Ada Example"
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    },
+    "nodes": 12
+   },
+   {
+    "wpp": [],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "http://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 3,
+     "needChars": [
+      8,
+      300
+     ]
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      1,
+      5000
+     ]
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "RSA",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "short"
+     }
+    }
+   },
+   {
+    "wpp": [
+     "1.0-draft.1"
+    ],
+    "installation": "https://a.example",
+    "features": [
+     "brief",
+     "credentials",
+     "doors"
+    ],
+    "limits": {
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "questsPerMonth": 3,
+     "pairAsksPer30Days": 20,
+     "linkQuestsPerMonth": 30
+    },
+    "keys": {
+     "signing": {
+      "alg": "Ed25519",
+      "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+     }
+    }
+   }
+  ]
+ },
+ "credential": {
+  "valid": [
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "seeker",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "voucher",
+    "topic": "",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   }
+  ],
+  "invalid": [
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh",
+    "name": "Ada Example"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh",
+    "counterpart": "Grace Example"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10-21",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-13",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "target",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "something.else",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "short"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 2,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10",
+    "holder": "ajgD1fBZkCocba-8m6Rykh"
+   },
+   {
+    "type": "wpp.credential",
+    "v": 1,
+    "id": "cr_vector0001",
+    "issuer": "https://a.example",
+    "role": "connector",
+    "topic": "logistics",
+    "month": "2026-10"
+   }
+  ]
+ },
+ "agent-card": {
+  "valid": [
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome",
+     "withdraw_path"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   }
+  ],
+  "invalid": [
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome",
+     "approve_path"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg",
+    "token": "abababababababababababababababababababababababab"
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ]
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "short",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 2,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   },
+   {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+     "find_path",
+     "list_paths",
+     "pick_path",
+     "report_outcome"
+    ],
+    "limits": {
+     "questsPerMonth": 3,
+     "hops": 5,
+     "needChars": [
+      8,
+      300
+     ],
+     "decisionHours": 48
+    },
+    "rules": [
+     "Answers are coarse: whether a path exists and how close it is. Never who.",
+     "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+   }
+  ]
+ }
+}

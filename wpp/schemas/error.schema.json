@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "error.schema.json",
+  "title": "Error",
+  "description": "Body of every error response (spec §6.3).",
+  "type": "object",
+  "properties": {
+    "error": {
+      "type": "string",
+      "description": "For a person. Not stable."
+    },
+    "code": {
+      "enum": [
+        "bad_request",
+        "invalid_link",
+        "network_off",
+        "not_found",
+        "wrong_state",
+        "rate_limited",
+        "error"
+      ]
+    }
+  },
+  "required": [
+    "error",
+    "code"
+  ]
+}

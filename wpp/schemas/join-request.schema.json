@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "join-request.schema.json",
+  "title": "Join request",
+  "description": "POST {api}/join (spec §7).",
+  "type": "object",
+  "properties": {
+    "token": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{24,128}$"
+    },
+    "url": {
+      "type": "string",
+      "pattern": "^https://[^/?#\\s]+$",
+      "maxLength": 300
+    },
+    "secret": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{48}$"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\r\\n]*$"
+    }
+  },
+  "required": [
+    "token",
+    "url",
+    "secret",
+    "name"
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "about": "Spec §15.1. \"canonical\" is the RFC 8785 form of the card without \"sig\": the exact bytes that are signed.",
+  "issuer": {
+    "seed": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+    "public": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+  },
+  "card": {
+    "type": "wpp.agent-card",
+    "wpp": "1.0-draft.1",
+    "agent": "Ada Example",
+    "for": "Grace Example",
+    "installation": "https://a.example",
+    "api": "https://a.example/wpp",
+    "key": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+    "installationKey": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+    "tools": [
+      "find_path",
+      "list_paths",
+      "pick_path",
+      "report_outcome"
+    ],
+    "limits": {
+      "questsPerMonth": 3,
+      "hops": 2,
+      "needChars": [
+        8,
+        300
+      ],
+      "decisionHours": 48
+    },
+    "rules": [
+      "Answers are coarse: whether a path exists and how close it is. Never who.",
+      "A human decides every introduction."
+    ],
+    "sig": "mco7-8j8QEcYgNxRNlqizRPm6iUTqQFI41KIjamnW2NR3qSZwJMca_DW5foQsYEt5R-y2gtFLZdrC-iWmSTYDg"
+  },
+  "canonical": "{\"agent\":\"Ada Example\",\"api\":\"https://a.example/wpp\",\"for\":\"Grace Example\",\"installation\":\"https://a.example\",\"installationKey\":\"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w\",\"key\":\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"limits\":{\"decisionHours\":48,\"hops\":2,\"needChars\":[8,300],\"questsPerMonth\":3},\"rules\":[\"Answers are coarse: whether a path exists and how close it is. Never who.\",\"A human decides every introduction.\"],\"tools\":[\"find_path\",\"list_paths\",\"pick_path\",\"report_outcome\"],\"type\":\"wpp.agent-card\",\"wpp\":\"1.0-draft.1\"}"
+}

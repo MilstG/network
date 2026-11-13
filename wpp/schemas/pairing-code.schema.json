@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pairing-code.schema.json",
+  "title": "Pairing code",
+  "description": "The JSON inside a pairing code, which is its base64url (spec §7).",
+  "type": "object",
+  "properties": {
+    "u": {
+      "type": "string",
+      "pattern": "^https://[^/?#\\s]+$",
+      "maxLength": 300
+    },
+    "t": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{24,128}$"
+    }
+  },
+  "required": [
+    "u",
+    "t"
+  ],
+  "additionalProperties": false
+}

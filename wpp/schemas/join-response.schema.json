@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "join-response.schema.json",
+  "title": "Join response",
+  "type": "object",
+  "properties": {
+    "secret": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{48}$"
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\r\\n]*$"
+    },
+    "pending": {
+      "const": true
+    }
+  },
+  "required": [
+    "secret",
+    "name",
+    "pending"
+  ],
+  "additionalProperties": false
+}

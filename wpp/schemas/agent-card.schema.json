@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-card.schema.json",
+  "title": "Agent card",
+  "description": "GET on a door (spec §15.1). Signed by the installation.",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "wpp.agent-card"
+    },
+    "wpp": {
+      "type": "string",
+      "maxLength": 40
+    },
+    "agent": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\r\\n]*$"
+    },
+    "for": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\r\\n]*$"
+    },
+    "installation": {
+      "type": "string",
+      "pattern": "^https://[^/?#\\s]+$",
+      "maxLength": 300
+    },
+    "api": {
+      "type": "string",
+      "pattern": "^https://[^?#\\s]+$",
+      "maxLength": 400
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "description": "An Ed25519 public key: base64url of its 32 raw bytes."
+    },
+    "installationKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "description": "An Ed25519 public key: base64url of its 32 raw bytes."
+    },
+    "tools": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "find_path",
+          "list_paths",
+          "pick_path",
+          "report_outcome",
+          "withdraw_path",
+          "close_ask"
+        ]
+      },
+      "allOf": [
+        {
+          "contains": {
+            "const": "find_path"
+          }
+        },
+        {
+          "contains": {
+            "const": "list_paths"
+          }
+        },
+        {
+          "contains": {
+            "const": "pick_path"
+          }
+        },
+        {
+          "contains": {
+            "const": "report_outcome"
+          }
+        }
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "questsPerMonth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hops": {
+          "const": 2
+        },
+        "needChars": {
+          "type": "array",
+          "prefixItems": [
+            {
+              "const": 8
+            },
+            {
+              "const": 300
+            }
+          ],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "decisionHours": {
+          "const": 48
+        }
+      },
+      "required": [
+        "questsPerMonth",
+        "hops",
+        "needChars"
+      ],
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 300
+      },
+      "maxItems": 20
+    },
+    "sig": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    }
+  },
+  "required": [
+    "type",
+    "wpp",
+    "agent",
+    "for",
+    "installation",
+    "api",
+    "key",
+    "installationKey",
+    "tools",
+    "limits",
+    "rules",
+    "sig"
+  ],
+  "additionalProperties": false
+}

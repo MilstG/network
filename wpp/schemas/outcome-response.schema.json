@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "outcome-response.schema.json",
+  "title": "Outcome response",
+  "type": "object",
+  "properties": {
+    "ok": {
+      "const": true
+    },
+    "state": {
+      "enum": [
+        "useful",
+        "not_useful"
+      ]
+    }
+  },
+  "required": [
+    "ok",
+    "state"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ask-response.schema.json",
+  "title": "Ask response",
+  "type": "object",
+  "properties": {
+    "qid": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "offers": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "$ref": "offer.schema.json"
+      }
+    }
+  },
+  "required": [
+    "qid",
+    "offers"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ask-request.schema.json",
+  "title": "Ask request",
+  "description": "POST {api}/ask (spec §8.1). Open: receivers ignore fields they do not know.",
+  "type": "object",
+  "properties": {
+    "need": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 300
+    },
+    "idem": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{8,64}$"
+    },
+    "hop": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "behalf": {
+      "type": "string",
+      "maxLength": 80,
+      "pattern": "^[^\\r\\n]*$"
+    },
+    "brief": {
+      "$ref": "brief.schema.json"
+    },
+    "creds": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "type": "string",
+        "maxLength": 4000
+      }
+    }
+  },
+  "required": [
+    "need"
+  ]
+}
