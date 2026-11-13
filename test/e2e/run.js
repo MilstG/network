@@ -1004,6 +1004,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
         await apiB('PUT', '/api/intro/' + itB.id, { ...itB, bOk: true, status: 'hecha' }); mine = await proOf(); const rd = mine.quests[0].offers.find((o) => o.id === ro.id);
         ok(rd.state === 'hecha' && rd.revealed.target === 'Mario México' && rd.revealed.holder === 'Berta Remota', 'y al final se revela la persona, también entre instalaciones');
+        { // los pedidos entre las dos instalaciones van firmados: ninguna guarda ya un secreto para llamar a la otra
+          const rows = async (url) => { const c = new Client({ connectionString: url }); await c.connect(); try { return (await c.query(`SELECT data FROM items WHERE kind='fedlink' AND NOT (data ? 'guest')`)).rows.map((r) => r.data); } finally { await c.end(); } };
+          const la = (await rows(process.env.DATABASE_URL)).find((l) => l.name === 'Berta Remota'); let lb = (await rows(dbB))[0];
+          const wk = await (await fetch(UB + '.well-known/wpp.json')).json();
+          ok(!!la && !!la.sig && !la.out && !!lb.sig && !lb.out && !lb.inHash && !lb.sig.pending && la.sig.peerKey === wk.keys.requests.key && la.sig.out === lb.sig.in && lb.sig.out === la.sig.in && wk.features.includes('signatures') && wk.features.includes('withdraw'), 'el vínculo pasó solo a pedidos firmados, con la clave que cada instalación publica');
+          ok((await fetch(UB + 'api/fed/quest/1', { headers: { 'wpp-link': lb.sig.in, 'signature-input': 'sig1=("@method" "@target-uri" "wpp-link");created=' + Math.floor(Date.now() / 1000) + ';nonce="abcdefgh1234";keyid="x";alg="ed25519"', signature: 'sig1=:' + Buffer.alloc(64).toString('base64') + ':' } })).status === 401, 'una firma que no es de la otra instalación no pasa');
+          // renovar la clave: a la otra instalación se le avisa en la próxima llamada, firmando con la anterior
+          const before = lb.sig.peerKey; const rot = await post('/api/admin/pro/rotate-key', {}); await proOf(); lb = (await rows(dbB))[0];
+          const wa = await (await fetch(U + '.well-known/wpp.json')).json();
+          ok(rot.status === 200 && lb.sig.peerKey !== before && lb.sig.peerKey === wa.keys.requests.key && wa.keys.requests.kid === rot.body.kid, 'al renovar la clave, la otra instalación se entera sola y sigue todo andando'); }
         await post(`/api/pro/quest/${mine.quests[0].id}/outcome`, { o: ro.id, ok: true }); mine = await proOf();
         ok(mine.quests[0].offers.find((o) => o.id === ro.id).state === 'fruto' && /dio fruto/.test(mine.peers.find((x) => x.remote).reason) && /intro/.test((await apiB('GET', '/api/pro')).body.peers[0].reason), 'la confianza se anota de los dos lados');
       } finally { srvB.kill(); }
@@ -1340,7 +1350,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(700);
         ok(await ap.locator('text=Tu recibo de esta presentación').count() === 1 && (await ap.inputValue('textarea[readonly]')) === rc[0].text, 'la persona presentada también tiene su copia, en su link');
         await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
-        ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba'); }
+        ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba');
+        // contrafirmas: quien buscó firma al decir que dio fruto; la persona presentada, cuando dice que le sirvió
+        ok(rc[0].v === 2 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
+        await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
+        const rc2 = (await cami.get('/api/pro')).body.receipts; const full = rc2[0].text;
+        const v3 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: full }) })).json();
+        ok(rc2[0].signed.target === true && /;s=.+;t=/.test(full) && v3.valid === true && v3.countersigned.seeker === true && v3.countersigned.target === true && !JSON.stringify(v3).includes('Fer Fiscal'), 'cuando la persona presentada dice que le sirvió, también lo firma, sin que el recibo diga quién es');
+        const swap = full.replace(/;t=[^;]+/, (m) => ';t=' + rc2[0].text.match(/;s=([^;]+)/)[1]); // la firma de otro en el lugar de la persona presentada
+        const v4 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: swap }) })).json();
+        ok(v4.valid === true && v4.countersigned.seeker === true && v4.countersigned.target === false, 'una contrafirma que no es de quien el recibo dice no cuenta'); }
       // que me encuentren a mí: el pedido encaja con la persona misma, por lo que contó de sí (nunca por sus contactos)
       { await dino.send('PUT', '/api/pro/settings', { self: { on: true, text: 'marketing de crecimiento para startups' } });
         await cami.send('POST', '/api/pro/quest', { need: 'alguien de marketing de crecimiento' });
@@ -1531,7 +1550,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok((await fetch(U + 'puerta/' + 'a'.repeat(48))).status === 404 && !/Nilda|Marta|Omar/.test(JSON.stringify(await (await fetch(U + '.well-known/wpp.json')).json())), 'no hay listado de puertas ni de agentes');
         const rpc = async (method, params) => (await (await fetch(durl, { method: 'POST', headers: JSONH, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()).result;
         const call = async (name, args) => (await rpc('tools/call', { name, arguments: args })).content[0].text;
-        ok((await rpc('tools/list')).tools.map((t) => t.name).join() === 'find_path,list_paths,pick_path,report_outcome', 'por la puerta se pide, se mira, se elige y se cuenta: nada decide por el dueño');
+        ok((await rpc('tools/list')).tools.map((t) => t.name).join() === 'find_path,list_paths,pick_path,withdraw_path,report_outcome', 'por la puerta se pide, se mira, se elige y se cuenta: nada decide por el dueño');
         ok(/No paths yet/.test(await call('find_path', { need: 'está Pía Pastelera en tu red' })) && (await proN()).inbox.length === 0, 'un pedido que nombra a alguien tampoco se contesta por la puerta');
         const fp = await call('find_path', { need: 'una pastelera para una torta de boda' }); inb = (await proN()).inbox;
         ok(/No paths yet/.test(fp) && fp.replace(/Ask \d+/, '') === (await call('find_path', { need: 'está Pía Pastelera en tu red' })).replace(/Ask \d+/, '') && !/Pía/.test(fp) && inb.length === 1 && inb[0].who === 'Marta Afuera', 'el pedido de afuera le llega al dueño como cualquier otro, y la respuesta no dice si su red encajó');
