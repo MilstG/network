@@ -229,7 +229,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; }
+function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; _cs = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -2574,6 +2574,35 @@ async function sampleClear() {
 const sampleBanner = () => (sampleContacts().length ? `<div class="card row ob-sample"><span class="grow small" style="line-height:1.4">${__('<b>Estás viendo datos de ejemplo.</b> Mirá el mapa, Conectar y esta pantalla; cuando quieras, empezá con tu gente.')}</span><button class="btn sm primary" data-act="sampleclear">${__('Borrar ejemplos')}</button></div>` : '');
 
 // ¿Quiénes son tus más cercanos?: elegirlos de la agenda y contar en una línea qué hacen y qué buscan
+// ---------- ¿son cercanos? ----------
+// La agenda importada arranca toda en "Conocido". Con encuentros, mails (la conexión de mail) y lo que quedó en la bandeja
+// (reuniones del calendario, chats), la app propone subir a quien claramente conocés más (core.closenessSuggestions).
+// Lo confirmás en una sola pantalla. Con PRO eso es lo que deja a tu agente ofrecer a tu gente desde el primer día.
+let _cs = null;
+const closeSugs = () => _cs || (_cs = K.closenessSuggestions(S.data.contacts, S.data.interactions, S.data.inboxs, { today: today() }));
+const closeLater = () => (LS.get('red.close.later', '') || '') > today();
+function closeWhy(x) {
+  const out = [];
+  if (x.meet) out.push(x.meet === 1 ? __('1 encuentro') : __('{0} encuentros', x.meet));
+  if (x.cal) out.push(x.cal === 1 ? __('1 reunión o chat sin registrar') : __('{0} reuniones o chats sin registrar', x.cal));
+  if (x.mails) out.push(x.mails === 1 ? __('1 mail') : x.months > 1 ? __('{0} mails en {1} meses', x.mails, x.months) : __('{0} mails este último año', x.mails));
+  if (x.last) out.push(__('el último: {0}', fmtDate(x.last)));
+  return out.join(' · ');
+}
+function closeBanner() {
+  const n = closeSugs().length; if (n < 3 || closeLater()) return '';
+  return `<button class="banner" data-act="closereview">${S.me && S.me.pro ? __('<b>{0}</b> personas parecen más cercanas de lo que dice tu agenda. Revisalo en 10 segundos, así tu agente las puede ofrecer →', n) : __('<b>{0}</b> personas parecen más cercanas de lo que dice tu agenda. Revisalo en 10 segundos →', n)}</button>`;
+}
+function sheetClose() {
+  const list = closeSugs().filter((x) => C(x.id)).slice(0, 40);
+  if (!list.length) { toast(__('Nada para revisar por ahora')); return; }
+  let b = `<h2>${__('¿Son cercanos?')}</h2><p class="sub">${__('Por tus encuentros, mails y reuniones, conocés a esta gente más de lo que dice tu agenda. Destildá a quien no: no te vuelvo a preguntar por 6 meses.')}</p><form id="fclose" class="col" style="gap:6px">`;
+  b += list.map((x) => { const c = C(x.id); return `<label class="card row" style="margin:0;cursor:pointer"><input type="checkbox" name="cl" value="${x.id}" data-to="${x.to}" checked style="width:20px;height:20px;flex:none"><span class="grow small"><b>${esc(c.name)}</b> <span class="muted">${esc(CLOSE[x.from - 1])} →</span> <b style="color:var(--teal)">${esc(CLOSE[x.to - 1])}</b><div class="tiny muted">${esc(closeWhy(x))}</div></span></label>`; }).join('');
+  if (S.me && S.me.pro) b += `<div class="tiny muted" style="line-height:1.45">${__('Tu agente puede ofrecer a quien tenés de colega para arriba. Nunca dice quién es: solo que hay un camino, y presentar siempre lo decidís vos.')}</div>`;
+  b += `<div class="row" style="margin-top:10px"><button type="button" class="btn grow" data-act="closelater">${__('Ahora no')}</button><button type="submit" class="btn primary grow">${__('Confirmar')}</button></div></form>`;
+  openSheet(b);
+}
+
 function vCercanos() {
   const o = obState(); const open = S.cercOpen;
   // El orden se fija al entrar, para que la lista no salte mientras completás: primero los cercanos (4+), después con los
@@ -2714,6 +2743,7 @@ function vHoy() {
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Contar')}</span><small>${__('por voz')}</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('voz o texto')}</small></button><label class="card clickable cap">${I.camera}<span>${__('Foto')}</span><small>${__('de tarjeta')}</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Encuentro')}</span><small>${__('una charla')}</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('nuevo')}</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>${__('Pendiente')}</span><small>${__('con aviso')}</small></button></div>`;
   b += sampleBanner() + obCard();
   if (window.RedPro) b += window.RedPro.hoyBanner();
+  b += closeBanner();
   b += seedBanner() + seedNews();
   if (inbox) b += `<button class="banner" data-go="bandeja">${__('<b>{0}</b> para registrar (calendario, chats, atajos y mails) →', inbox)}</button>`;
   b += meetingsBlock();
@@ -3381,6 +3411,8 @@ document.addEventListener('click', async (e) => {
     case 'mapadv': S.mapAdv = true; return render();
     case 'obenough': LS.set('red.ob.enough', true); S.cercOrder = null; toast(__('Con eso alcanza para arrancar')); return go('hoy');
     case 'cercdone': S.cercOrder = null; return go('hoy');
+    case 'closereview': return sheetClose();
+    case 'closelater': LS.set('red.close.later', addDays(today(), 7)); closeSheet(); return render();
     case 'obskip': LS.set('red.ob.avisos', true); return render();
     case 'obhide': LS.set('red.ob.off', true); render(); return toast(__('Guía oculta'), { label: __('Deshacer'), fn: () => { LS.set('red.ob.off', false); render(); } });
     case 'cercpick': S.cercOpen = +d.id || null; render(); if (S.cercOpen && matchMedia('(pointer:fine)').matches) document.getElementById('cq-help')?.focus(); return;
@@ -3822,6 +3854,16 @@ document.addEventListener('submit', async (e) => {
       if (!id && e.submitter?.dataset.again) { toast(__('Guardé a {0}', r.name), { label: __('Ver'), fn: () => go('contacto/' + r.id) }); go('editar/nuevo'); return; }
       toast(__('Guardado')); history.replaceState(null, '', '#/contacto/' + r.id); render(); return;
     }
+    if (f.id === 'fclose') {
+      const boxes = [...f.querySelectorAll('input[name=cl]')]; const by = new Map(); const no = [];
+      boxes.forEach((x) => { if (x.checked) by.set(+x.dataset.to, [...(by.get(+x.dataset.to) || []), +x.value]); else no.push(+x.value); });
+      for (const [closeness, ids] of by) await api('POST', '/api/contacts/bulk-update', { ids, closeness, closenessReviewed: true });
+      if (no.length) await api('POST', '/api/contacts/bulk-update', { ids: no, closenessReviewed: true });
+      const n = boxes.length - no.length; closeSheet(); await reload(); render();
+      toast(n ? (n === 1 ? __('Listo: 1 persona más cerca') : __('Listo: {0} personas más cerca', n)) : __('Listo: no te pregunto por ellos'));
+      if (window.RedPro && window.RedPro.on()) window.RedPro.load(true);
+      return;
+    }
     if (f.id === 'fcerc') {
       const c = C(+f.dataset.id); if (!c) return; const help = document.getElementById('cq-help').value.trim(), seeks = document.getElementById('cq-seeks').value.trim();
       if (!help && !seeks) { document.getElementById('cq-help').focus(); toast(__('Contá al menos qué hace o qué busca')); return; }
@@ -3973,6 +4015,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
+window.RedApp = { closeSugs, askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();

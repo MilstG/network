@@ -648,6 +648,52 @@ test('isSample: reconoce los contactos de ejemplo por su lista', () => {
   assert.deepEqual(K.collectiveCounts([{ a: 1, b: 2, type: 'negocio', status: 'dio_fruto' }], real), {}, 'una intro con un contacto de ejemplo no suma a las cuentas colectivas');
 });
 
+test('closenessSuggestions: sube a quien claramente conocés más, nunca baja ni propone íntimo', () => {
+  const T = '2026-11-12';
+  const cs = [
+    { id: 1, name: 'Ana Mails', closeness: 2 }, // mails en 5 meses + 2 reuniones recientes → cercana
+    { id: 2, name: 'Beto Dos', closeness: 2 }, // 2 encuentros → colega
+    { id: 3, name: 'Caro Una', closeness: 2 }, // 1 mail suelto → nada
+    { id: 4, name: 'Dani Ya', closeness: 4 }, // ya cercano → nada
+    { id: 5, name: 'Eli Revisada', closeness: 2, closenessAt: '2026-10-01' }, // revisada hace poco → nada
+    { id: 6, name: 'Fede Viejo', closeness: 2 }, // todo hace más de un año → nada
+    { id: 7, name: 'Gabi Ejemplo', closeness: 2, tags: ['ejemplo'] },
+    { id: 8, name: 'Hugo Evento', closeness: 2 }, // solo en reuniones enormes → nada
+    { id: 9, name: 'Ivo Calendario', closeness: 1 }, // 2 reuniones del calendario sin registrar → colega
+  ];
+  const mail = (id, month, count) => ({ date: month + '-05', month, contactIds: [id], source: 'gmail', auto: true, count });
+  const big = (d) => ({ date: d, contactIds: [8, 20, 21, 22, 23, 24, 25, 26, 27] });
+  const ints = [
+    ...['2026-07', '2026-08', '2026-09', '2026-10', '2026-11'].map((m) => mail(1, m, 4)), { date: '2026-10-20', contactIds: [1, 2] }, { date: '2026-11-01', contactIds: [1] },
+    { date: '2026-03-02', contactIds: [2] }, mail(3, '2026-09', 1), { date: '2026-09-09', contactIds: [4, 5] }, { date: '2026-09-10', contactIds: [5] },
+    { date: '2025-06-01', contactIds: [6] }, { date: '2025-07-01', contactIds: [6] }, { date: '2026-10-10', contactIds: [7] }, { date: '2026-10-11', contactIds: [7] }, big('2026-10-01'), big('2026-10-08'),
+  ];
+  const inbox = [{ type: 'calendar', date: '2026-11-05', contactIds: [9] }, { type: 'calendar', date: '2026-11-10', contactIds: [9, 2] }];
+  const out = K.closenessSuggestions(cs, ints, inbox, { today: T });
+  const by = Object.fromEntries(out.map((x) => [x.id, x]));
+  assert.deepEqual(out.map((x) => x.id), [1, 2, 9]);
+  assert.equal(by[1].to, 4); assert.equal(by[1].months, 5); assert.equal(by[1].mails, 20); assert.equal(by[1].meet, 2); assert.equal(by[1].last, '2026-11-05');
+  assert.equal(by[2].to, 3); assert.equal(by[2].meet, 2); assert.equal(by[2].cal, 1);
+  assert.equal(by[9].from, 1); assert.equal(by[9].to, 3);
+  assert.ok(out.every((x) => x.to > x.from && x.to <= 4));
+  // revisada hace más de 6 meses: vuelve a sugerirse
+  assert.ok(K.closenessSuggestions([{ ...cs[4], closenessAt: '2026-01-01' }], ints, [], { today: T }).some((x) => x.id === 5));
+});
+
+test('agentReadiness: cuántos puede ofrecer tu agente y cuántos no dicen qué hacen', () => {
+  const cs = [
+    { id: 1, name: 'Ana', closeness: 3, rubros: [{ name: 'Legal', role: 'abogada' }] }, // ofrecible y se sabe qué hace
+    { id: 2, name: 'Beto', closeness: 2, company: 'Acme' }, // con un encuentro: ofrecible
+    { id: 3, name: 'Caro', closeness: 4 }, // ofrecible, pero sin qué hace
+    { id: 4, name: 'Dani', closeness: 2, canHelp: 'diseño' }, // sin historia: no
+    { id: 5, name: 'Eli', closeness: 5, private: true, canHelp: 'x' }, // privada: no
+    { id: 6, name: 'Fede', closeness: 5, host: true }, // quien te invitó: no cuenta
+    { id: 7, name: 'Gabi', closeness: 5, tags: ['ejemplo'], canHelp: 'x' }, // ejemplo: no cuenta
+  ];
+  assert.deepEqual(K.agentReadiness(cs, [{ date: '2026-01-01', contactIds: [2] }]), { total: 5, offerable: 3, noWhat: 1, ready: 2 });
+  assert.equal(K.offerable(cs[3], 0), false); assert.equal(K.offerable(cs[3], 1), true); assert.equal(K.offerable({ ...cs[0], noOffer: true }, 3), false);
+});
+
 test('pistas: a qué se dedica alguien que solo tiene nombre y teléfono, por cómo lo agendaste', () => {
   const h = (name, email) => K.hintsOf({ name, ...(email ? { methods: [{ type: 'email', value: email }] } : {}) });
   assert.equal(h('Juan Plomero').role, 'plomero');

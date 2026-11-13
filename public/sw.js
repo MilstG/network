@@ -38,7 +38,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   // fuera de la app: la API, los links públicos (pedidos y confirmar intros) y lo compartido sin conexión
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname === '/__share') return;
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname === '/__share') return;
   // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
   e.respondWith(fetch(req).then((r) => {
     if (r.ok && r.type === 'basic') { const cp = r.clone(); caches.open(VERSION).then((c) => c.put(req.mode === 'navigate' ? '/' : req, cp)); }
@@ -46,30 +46,24 @@ self.addEventListener('fetch', (e) => {
   }).catch(async () => (await caches.match(req, { ignoreSearch: req.mode === 'navigate' })) || (req.mode === 'navigate' ? caches.match('/') : Response.error())));
 });
 
-// Avisos. Los de la red de agentes pueden traer dos botones (sí / no) para contestar sin abrir la app: act dice qué
-// mandar al tocar cada uno. Donde el sistema no muestra botones (iPhone), tocar el aviso abre ese pedido.
-const ICON = { icon: '/icon-192.png', badge: '/icon-192.png' };
 self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data.json(); } catch (_) { d = { title: 'Red', body: e.data && e.data.text() }; }
-  const actions = d.act && Array.isArray(d.actions) ? d.actions.slice(0, 2) : [];
-  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', ...ICON, tag: d.tag, actions, data: { url: d.url || '/', tag: d.tag, act: actions.length ? d.act : null } }));
+  const actions = Array.isArray(d.actions) ? d.actions.slice(0, 2) : [];
+  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, actions, requireInteraction: !!d.decide, data: { url: d.url || '/', decide: d.decide || '' } }));
 });
 const openUrl = (url) => clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); });
-// Contestar desde el aviso: con la sesión de la app, como si se tocara el botón adentro. Después queda un aviso que dice
-// qué pasó; si no se pudo (ya estaba contestado, sin conexión), lo dice y al tocarlo se abre el pedido.
-async function answerFromNotification(a, data) {
+// Red de agentes: los botones del aviso deciden ahí mismo, sin abrir la app (el link firmado es la llave)
+async function decideFromNotification(token, choice, url) {
   try {
-    const r = await fetch('/api/pro/answer', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(a.body) });
-    const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || '');
-    await self.registration.showNotification(a.title || 'Red', { body: a.text || '', ...ICON, tag: data.tag, data: { url: a.url || '/#/agentes' } });
-    (await clients.matchAll({ type: 'window', includeUncontrolled: true })).forEach((w) => w.postMessage({ type: 'pro-answered' }));
-  } catch (err) {
-    await self.registration.showNotification('Red', { body: err.message || (data.act && data.act.fail) || '', ...ICON, tag: data.tag, data: { url: data.url || '/#/agentes' } });
-  }
+    const r = await fetch('/api/public/decide/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ choice }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return self.registration.showNotification('Red', { body: j.error || '', icon: '/icon-192.png', badge: '/icon-192.png', data: { url } });
+    if (j.open) return openUrl(j.open); // aceptaste presentar: falta mandarle el mensaje a la persona
+    return self.registration.showNotification('Red', { body: j.done || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: 'decided', silent: true, data: { url: '/#/agentes' } });
+  } catch (_) { return openUrl(url); }
 }
 self.addEventListener('notificationclick', (e) => {
-  e.notification.close(); const data = e.notification.data || {};
-  const a = e.action && data.act && data.act[e.action];
-  if (a && a.body) { e.waitUntil(answerFromNotification(a, data)); return; }
-  e.waitUntil(openUrl(data.url || '/'));
+  e.notification.close(); const data = e.notification.data || {}; const url = data.url || '/';
+  if (data.decide && (e.action === 'yes' || e.action === 'no')) { e.waitUntil(decideFromNotification(data.decide, e.action, url)); return; }
+  e.waitUntil(openUrl(url));
 });

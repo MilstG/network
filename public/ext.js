@@ -228,14 +228,14 @@ function extResumen() {
   }
   if (!S.acct && !S.acctBusy && navigator.onLine !== false) { S.acctBusy = true; api('GET', '/api/account').then((a) => { S.acct = a; }).catch(() => {}).finally(() => { S.acctBusy = false; if (route()[0] === 'ajustes' && S.acct) render(); }); }
   const a = S.acct;
-  // entró con el link de la comunidad y no muestra su red: tu red es tuya, y la mostrás si querés
-  if (a && a.group && !a.netShare) return `<div class="section">${__('Tu cuenta')}</div><div class="card col"><div class="small" style="line-height:1.5">${__('<b>{0} no ve tu red:</b> la dejaste de mostrar. Los otros miembros tampoco la ven; sus agentes solo le preguntan al tuyo si llegás a alguien, y vos decidís.', esc(a.host))}</div>
+  // de la comunidad, y la dejó de mostrar: su red es suya hasta que la vuelva a prender
+  if (a && a.community && !a.netShare) return `<div class="section">${__('Tu cuenta')}</div><div class="card col"><div class="small" style="line-height:1.5">${__('<b>{0} no ve tu red:</b> la dejaste de mostrar. Los otros miembros tampoco la ven; sus agentes solo le preguntan al tuyo si llegás a alguien, y vos decidís.', esc(a.host))}</div>
     <div class="small" style="line-height:1.5;border-top:1px solid var(--line);padding-top:10px">${__('Si querés que {0} te pueda pedir intros por tu gente, mostrale tu red: de cada contacto, {1}. Sin nombres, teléfonos, mails, notas ni privados. Lo apagás cuando quieras.', esc(firstName(a.host)), SHARED_FIELDS.replace('la conoce', __('lo conocés')))}</div>
     <button class="btn sm" data-act="xshare-net" data-v="on">${__('Mostrarle mi red a {0}', esc(firstName(a.host)))}</button>
     ${hostRow(a)}
     <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm" data-act="xpass">${__('Cambiar contraseña')}</button><button class="btn sm danger" data-act="xacctdel">${__('Borrar mi cuenta y mi red')}</button></div></div>`;
   return `<div class="section">${__('Tu cuenta')}</div><div class="card col"><div class="small" style="line-height:1.5">${a ? `${__('<b>{0} ve tu red.</b> De {1}: {2}. {3}No ve teléfonos, mails, notas ni el detalle de tus encuentros{4}.<br>{5}<br>Tus datos se guardan en el servidor de {6}. Los bajás cuando quieras en Ajustes › Tus datos.', esc(a.host), plural(a.shared, __('contacto'), __('contactos')), SHARED_FIELDS.replace('la conoce', __('lo conocés')), a.names ? '' : `<b>${__('No ve cómo se llaman.')}</b> `, a.privates ? __(', ni tus {0}', plural(a.privates, __('contacto privado'), __('contactos privados'))) : __(', ni los contactos que marques como privados'), a.shareOthers ? `${__('<b>Los otros invitados de {0} también ven eso mismo</b>, y vos ves lo de ellos.', esc(firstName(a.host)))}` : __('Los otros invitados no ven tu red, y vos no ves la de {0} ni la de ellos.', esc(firstName(a.host))), esc(firstName(a.host)))}` : __('Quien te invitó ve tu red (sin nombres, teléfonos, mails, notas ni privados).')}</div>
-    ${a && a.group ? `<button class="btn sm" data-act="xshare-net" data-v="off">${__('Dejar de mostrarle mi red')}</button>` : ''}
+    ${a && a.community ? `<button class="btn sm" data-act="xshare-net" data-v="off">${__('Dejar de mostrarle mi red')}</button>` : ''}
     ${a ? `<div class="small" style="line-height:1.5;border-top:1px solid var(--line);padding-top:10px">${a.names ? `${__('<b>También ve el nombre de cada contacto</b> (menos los privados). Los otros invitados no los ven.')}` : `${__('<b>Los nombres de tus contactos no se comparten.</b> {0} ve que conocés a "una abogada laboral en Rosario", no quién es: para llegar, te lo pide a vos. Si querés, le podés mostrar los nombres.', esc(firstName(a.host)))}`}</div>
     <button class="btn sm" data-act="xnames" data-v="${a.names ? 'off' : 'on'}">${a.names ? __('Dejar de mostrarle los nombres') : __('Mostrarle los nombres a {0}', esc(firstName(a.host)))}</button>` : ''}
     ${a ? `<div class="small" style="line-height:1.5;border-top:1px solid var(--line);padding-top:10px">${a.vig ? `${__('<b>También ve si estás en contacto</b> con cada uno, en rangos (hace poco, hace meses, hace más de un año), para pedirte intros por el camino más cálido. Nunca fechas ni lo que hablaron. Los otros invitados no lo ven.')}` : `${__('<b>No ve si estás en contacto con tu gente.</b> Si se lo mostrás, ve en rangos (hace poco, hace meses, hace más de un año) cuándo hablaste con cada uno, y te pide intros por el camino más cálido. Nunca fechas ni lo que hablaron.')}`}</div>
@@ -370,26 +370,21 @@ function budgetCard(A) {
 }
 const agentLine = (A) => { const g = A.agent; const r = A.usage.routes.find((x) => x.route === 'ai/agent'); if (!g || !g.asks) return ''; return `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Copiloto: {0}, {1} acciones propuestas y {2} confirmadas{3}.', plural(g.asks, __('pedido'), __('pedidos')), g.proposed, g.done, r && r.cost && g.done ? (' ' + __('({0} por acción confirmada)', cents(r.cost / g.done))) : '')}</div>`; };
 const ROUTE_NAMES = { 'ai/agent': __('Copiloto'), 'ai/match': __('Pensar intros (matchmaker)'), matchmaker: __('Matchmaker semanal'), etiquetado: __('Etiquetado de contactos'), 'resumen semanal': __('Resumen semanal'), 'ai/ask': __('Preguntas libres'), 'ai/who': __('¿Quién hace…?'), 'ai/brief': 'Briefs', 'ai/parse': __('Registrar encuentros'), 'ai/parse-image': __('Fotos y tarjetas'), 'ai/contact': __('Contacto por voz'), 'ai/profile': __('Completar perfiles'), 'ai/solve': __('Resolver pedidos'), 'ai/reach': __('Llegar a alguien'), 'ai/intro': __('Mensajes de intro'), 'ai/reconnect': __('Excusas para escribir'), 'ai/trip': __('Viajes'), 'ai/gathering': __('Eventos'), 'ai/table': __('Mesa óptima'), digest: __('Resumen semanal') };
-// Comunidad: un solo link para que se sume todo un grupo, y los agentes de los miembros se preguntan entre sí
-function communityCard(A) {
-  const g = A.group; const url = g && g.path ? location.origin + g.path : ''; const cname = A.community.name;
-  const msg = __('Sumate a {0} en Red: cada uno tiene su agente y nos presentamos entre nosotros sin compartir la agenda. Entrá con este link: {1}', cname || __('la comunidad'), url);
-  let b = `<div class="section">${__('Comunidad')}</div><div class="card col">`;
-  if (g) {
-    b += `<div class="small"><b>${__('Link de la comunidad')}</b> · ${g.uses ? __('se sumaron {0}', g.uses) : __('todavía no se sumó nadie')}</div>
-      ${url ? `<div class="row"><span class="grow small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</span><button type="button" class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>
-      <a class="btn primary full" style="text-decoration:none" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${__('Mandar por WhatsApp')}</a>` : ''}
-      <div class="tiny muted" style="line-height:1.45">${__('Sirve para muchas personas y vence el {0}. Quien lo tenga puede sumarse: pasalo solo por los canales de la comunidad.', fmtDate(String(g.expiresAt).slice(0, 10)))}</div>
-      <div class="row"><button class="btn sm grow" data-act="xgroupnew">${__('Crear uno nuevo')}</button><button class="btn sm danger grow" data-act="xinvdel" data-id="${g.id}">${__('Anular')}</button></div>`;
-  } else {
-    b += `<div class="small" style="line-height:1.45">${__('Invitá a todo un grupo con un solo link: sirve para muchas personas y vence en 90 días. Cada uno crea su cuenta, con su red aparte, y su agente.')}</div>
-      ${myName() ? '' : `<label for="xg-me">${__('Tu nombre (así te ven en su red)')}</label><input id="xg-me" autocomplete="name">`}
-      <button class="btn primary full" data-act="xgroupnew">${__('Crear el link de la comunidad')}</button>`;
+// Comunidad: un link para que se sume todo un grupo; los agentes de todos se hablan entre sí y nadie ve la red de nadie
+function communityBlock(A) {
+  const c = A.community; let b = `<div class="section">${__('Comunidad')}</div>`;
+  if (c) {
+    const url = c.path ? location.origin + c.path : '';
+    b += `<div class="card col" style="gap:8px"><div class="row"><span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${__('{0} de {1} lugares usados · vence el {2}', c.uses, c.max, fmtDate(String(c.expiresAt).slice(0, 10)))}</div></span></div>
+      ${url ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(url)}</code><button class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>` : ''}
+      <div class="tiny muted" style="line-height:1.45">${__('Mandalo al grupo de la comunidad. Quien entra crea su cuenta y su agente ya habla con los de todos. Ni vos ni nadie ve la red de nadie: solo viajan pedidos y "hay un camino".')}</div>
+      <div class="row"><button class="btn sm grow" data-act="xcomnew">${__('Crear otro link')}</button><button class="btn sm danger" data-act="xcomdel">${__('Anular el link')}</button></div></div>`;
+    return b;
   }
-  b += `<label for="xg-name" style="margin-top:6px">${__('Nombre de la comunidad (opcional)')}</label><div class="row"><input id="xg-name" class="grow" maxlength="60" value="${esc(cname)}" placeholder="${__('Ej: Fundadores BA')}"><button class="btn sm" data-act="xgroupname">${__('Guardar')}</button></div>
-    <label class="check" style="margin:6px 0 0;padding:0"><input type="checkbox" data-act="xcommunity" ${A.community.on ? 'checked' : ''}><span class="small">${__('Los agentes de los miembros se preguntan entre sí')}<br><span class="tiny muted">${__('Apagado, cada pedido de un miembro pasa por vos. Prendido, le llega directo a los agentes de los demás: nadie ve la red de nadie y cada uno decide antes de decir que hay camino.')}</span></span></label>
-    ${A.settings.pro ? '' : `<div class="tiny" style="color:var(--amber)">${__('La red de agentes es parte de Red PRO: prendela en Privacidad y uso → Versión.')}</div>`}</div>`;
-  return b;
+  return b + `<div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Para una cohorte, una asociación o un grupo de fundadores: un solo link y todos se suman. Sus agentes se hablan entre sí desde el primer minuto, sin que nadie vea la red de nadie.')}</div>
+    <label for="xc-name">${__('Nombre de la comunidad')}</label><input id="xc-name" placeholder="${__('Ej: Cohorte otoño 2026')}" maxlength="80">
+    <div class="row"><span class="grow"><label for="xc-max">${__('Lugares')}</label><input id="xc-max" type="number" min="2" max="500" value="100"></span><span class="grow"><label for="xc-days">${__('Días que sirve')}</label><input id="xc-days" type="number" min="1" max="90" value="30"></span></div>
+    <button class="btn primary" data-act="xcomnew">${__('Crear el link de la comunidad')}</button></div>`;
 }
 function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
@@ -398,19 +393,19 @@ function vAdmin() {
   let b = header(__('Administración')) + `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">${__('Usuarios')}</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">${__('Privacidad y uso')}</button></div>`;
   if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">${__('Reintentar')}</button>` : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (tab === 'usuarios') {
-    b += communityCard(A);
     b += `<div class="section">${__('Usan Red · {0}', A.users.length)}</div>`;
     b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ` <span class="tag" style="background:var(--tr-bg);color:var(--tr)">${__('En pausa')}</span>` : ''}
         <div class="tiny muted">${esc(u.email)} · ${C(u.contactId) ? __('su ficha: {0}', esc(C(u.contactId).name)) : __('sin ficha en tu red')}</div>
-        ${u.hidden ? `<div class="tiny muted">${__('Entró con el link de la comunidad y dejó de mostrarte su red')} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}</div>` : `<div class="tiny muted">${plural(u.contacts, __('contacto'), __('contactos'))}${u.privates ? `, ${plural(u.privates, __('privado'), __('privados'))}` : ''} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}</div>
-        <div class="tiny muted">${u.names ? __('Te muestra los nombres de sus contactos') : __('No te muestra los nombres de sus contactos')}</div>
+        <div class="tiny muted">${plural(u.contacts, __('contacto'), __('contactos'))}${u.privates ? `, ${plural(u.privates, __('privado'), __('privados'))}` : ''} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}</div>
+        ${u.hidden ? `<div class="tiny muted">${__('De la comunidad: dejó de mostrarte su red')}</div>` : `${u.community ? `<div class="tiny muted">${__('De la comunidad: te muestra su red, sin nombres. La puede dejar de mostrar.')}</div>` : ''}<div class="tiny muted">${u.names ? __('Te muestra los nombres de sus contactos') : __('No te muestra los nombres de sus contactos')}</div>
         <div class="tiny muted">${u.vig ? __('Te muestra si está en contacto con su gente') : u.vigAsked ? __('No te muestra si está en contacto con su gente') : __('Todavía no eligió si te muestra si está en contacto')}</div>`}
         <div class="tiny muted">${__('Aceptó el aviso el {0} · IA este mes: {1} de {2} · {3}', fmtDate(String(u.acceptedAt || '').slice(0, 10)), u.usage.counted, cap, money(u.usage))}</div></div>
         <button class="btn sm" data-act="xuser" data-id="${u.id}" aria-label="${__('Opciones de {0}', esc(u.name))}">${__('Opciones')}</button></div>`; }).join('')
       : `<div class="card small muted" style="line-height:1.45">${__('Todavía nadie. Invitá a alguien cercano: tiene su red aparte y vos ves su red extendida.')}</div>`;
     if (A.invites.length) b += `<div class="section">${__('Invitaciones sin usar · {0}', A.invites.length)}</div>` + A.invites.map((i) => `<div class="card row"><div class="grow small"><b>${esc(i.name || __('Sin nombre'))}</b><div class="tiny muted">${__('Creada el {0} · vence el {1}', fmtDate(String(i.createdAt).slice(0, 10)), fmtDate(String(i.expiresAt).slice(0, 10)))}</div><div class="tiny muted">${C(i.contactId) ? __('Al aceptar queda atada a {0}', esc(C(i.contactId).name)) : __('Al aceptar se crea una ficha nueva')}</div></div><button class="btn sm" data-act="xinvficha" data-id="${i.id}" aria-label="${__('Elegir la ficha de {0}', esc(i.name || __('esta invitación')))}">${__('Ficha')}</button><button class="btn sm danger" data-act="xinvdel" data-id="${i.id}">${__('Anular')}</button></div>`).join('');
     b += hostCardForm(A);
+    b += communityBlock(A);
     b += `<button class="btn primary full" style="margin-top:12px" data-act="xinvite">${__('Invitar a alguien')}</button><div class="tiny muted" style="margin-top:8px;line-height:1.45">${__('También podés invitar desde la ficha de un contacto: así queda atado a esa ficha. Si alguien ya usa Red y quedó con una ficha nueva, en Opciones lo atás a la que ya tenías.')}</div>`;
   } else {
     const us = A.usage;
@@ -475,6 +470,14 @@ document.addEventListener('click', async (e) => {
       case 'xreload': S.admErr = null; return render();
       case 'xinvite': return sheetInvite(d.id ? C(+d.id) : null);
       case 'xinvitego': el.disabled = true; try { await inviteCreate(el); } finally { el.disabled = false; } return;
+      case 'xcomnew': {
+        const nm = document.getElementById('xc-name'); const name = nm ? nm.value.trim() : (S.adm?.community?.name || '');
+        if (!name) { toast(__('Ponele un nombre a la comunidad')); nm?.focus(); return; }
+        if (!nm && !confirm(__('¿Crear un link nuevo? El anterior deja de servir.'))) return;
+        const r = await api('POST', '/api/admin/community', { name, max: +(document.getElementById('xc-max')?.value || S.adm?.community?.max || 100), days: +(document.getElementById('xc-days')?.value || 30) });
+        await loadAdmin(); try { await navigator.clipboard.writeText(location.origin + r.path); toast(__('Link copiado: mandalo al grupo')); } catch (_) { toast(__('Link listo')); } return;
+      }
+      case 'xcomdel': if (!confirm(__('¿Anular el link de la comunidad? Quienes ya se sumaron siguen adentro.'))) return; await api('DELETE', '/api/admin/community'); return loadAdmin();
       case 'xinvdel': if (!confirm(__('¿Anular esta invitación? El link deja de servir.'))) return; await api('DELETE', '/api/admin/invites/' + d.id); return loadAdmin();
       case 'xinvficha': { const i = S.adm?.invites.find((x) => x.id === +d.id); if (i) sheetInviteFicha(i); return; }
       case 'xinvlink': { const cid = cpVal('xv-c')[0] || null; await api('PUT', '/api/admin/invites/' + d.id, { contactId: cid }); closeSheet(); toast(cid ? __('Al aceptar queda atada a {0}', C(cid).name) : __('Al aceptar se crea una ficha nueva')); return loadAdmin(); }
@@ -504,15 +507,6 @@ document.addEventListener('click', async (e) => {
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? __('Acceso en pausa') : __('Acceso devuelto')); await loadAdmin(); return reload().then(render);
       case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(__('¿Borrar la cuenta de {0} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde sus Ajustes antes.', u.name))) return;
         await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast(__('Cuenta borrada')); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
-      case 'xgroupnew': {
-        if (S.adm?.group && !confirm(__('¿Crear un link nuevo? El anterior deja de servir.'))) return;
-        const me = (document.getElementById('xg-me')?.value || '').trim(); if (!myName() && !me) { document.getElementById('xg-me')?.focus(); return toast(__('Poné tu nombre: así te ven en su red')); }
-        el.disabled = true; await api('POST', '/api/admin/invites', { group: true, ...(me ? { myName: me } : {}) });
-        if (me) S.data.settings = { ...(S.data.settings || {}), myName: me };
-        S.me = { ...S.me, community: !!S.me.pro }; toast(__('Listo: ya podés compartir el link de la comunidad')); return loadAdmin();
-      }
-      case 'xgroupname': await api('PUT', '/api/admin/settings', { communityName: document.getElementById('xg-name')?.value || '' }); toast(__('Guardado')); return loadAdmin();
-      case 'xcommunity': await api('PUT', '/api/admin/settings', { community: el.checked }); S.me = { ...S.me, community: el.checked && !!S.me.pro }; S.pro = null; toast(el.checked ? __('Los agentes de los miembros se preguntan entre sí') : __('Cada pedido de un miembro pasa por vos')); return loadAdmin();
       case 'xpro': await api('PUT', '/api/admin/settings', { pro: el.checked }); S.me = { ...S.me, pro: el.checked }; try { localStorage.setItem('red.me', JSON.stringify(S.me)); } catch (_) {} S.pro = null; toast(el.checked ? __('Red PRO prendida') : __('Red PRO apagada: queda LITE')); await loadAdmin(); return render();
       case 'xbudget': await api('PUT', '/api/admin/settings', { aiBudget: document.getElementById('xbudget').value.trim() }); toast(__('Presupuesto guardado')); return loadAdmin();
       case 'xbudgethard': await api('PUT', '/api/admin/settings', { aiBudgetHard: el.checked }); toast(el.checked ? __('Al 100 % se corta todo') : __('Al 100 % lo tuyo sigue')); return loadAdmin();

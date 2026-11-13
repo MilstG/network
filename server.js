@@ -238,7 +238,7 @@ app.post('/api/logout', async (req, res, next) => {
 // welcome: quien se acaba de sumar a una instalación con PRO arranca por "¿A quién necesitás llegar?" (una vez, en sus
 // primeras dos semanas; quien administra no)
 const welcomeFor = (u, pro) => !!u && pro && !u.welcomed && Date.now() - (Date.parse(u.acceptedAt) || 0) < 14 * 864e5;
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && !!(await adminSetting('pro')); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: pro && !!(await adminSetting('community')) }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && !!(await adminSetting('pro')); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: !!a?.user?.community }); } catch (e) { next(e); } });
 app.post('/api/me/welcomed', async (req, res, next) => { try { const a = await authed(req); if (!a) return res.status(401).json({ error: 'Entrá de nuevo' }); if (a.uid) await gq(`UPDATE items SET data = data || jsonb_build_object('welcomed', $2::text) WHERE id=$1 AND kind='user'`, [a.uid, new Date().toISOString()]); res.json({ ok: true }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
@@ -421,10 +421,10 @@ const sharesVig = (u) => !!u && u.vig === true;
 // Versión 3: los nombres de los contactos no se comparten. Quien quiere se los muestra a quien lo invitó (names: true,
 // en Tu cuenta); sin elegir, o apagado, viajan sin nombre. Vale también para quien aceptó un aviso anterior.
 const sharesNames = (u) => !!u && u.names === true;
-// Quien entra con el link de la comunidad (group) le muestra su red a quien administra, como con una invitación personal,
-// pero la puede dejar de mostrar en Tu cuenta (netShare: false) y volver a prenderla. Con una invitación personal se
-// comparte siempre, como dice ese aviso.
-const sharesNet = (u) => !!u && u.netShare !== false;
+// Quien entra con el link de la comunidad le muestra su red a quien organiza, como con una invitación personal (sin
+// nombres), pero la puede dejar de mostrar en Tu cuenta (netShare: false) y volver a prenderla. A los otros miembros no
+// se la muestra nunca. Con una invitación personal se comparte siempre, como dice ese aviso.
+const sharesNet = (u) => !!u && !(u.community && u.netShare === false);
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
 async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
@@ -470,16 +470,12 @@ async function inviteByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
   const { rows } = await gq(`SELECT id, data FROM items WHERE kind='invite' AND data->>'hash'=$1 LIMIT 1`, [sha256(token)]);
   const d = rows[0]?.data; if (!d || d.usedAt || Date.parse(d.expiresAt) < Date.now()) return null;
+  if (d.community && (+d.uses || 0) >= (+d.max || 0)) return null; // el link de la comunidad se llenó
   return { id: rows[0].id, ...d };
 }
 app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteByToken(req.params.token))) return res.status(404).send(req.__('Esta invitación ya no sirve. Pedile otra a quien te invitó.')); res.sendFile(path.join(__dirname, 'public', 'sumate.html')); } catch (e) { next(e); } });
 app.get('/api/public/invite/:token', async (req, res, next) => {
-  try {
-    const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' });
-    // group: link de la comunidad (sirve para muchas personas); agents: los agentes de los miembros se preguntan entre sí
-    const group = !!inv.group; const agents = !!(await adminSetting('pro')) && !!(await adminSetting('community'));
-    res.json({ from: await hostName(), name: inv.name || '', group, ...(group ? { community: (await adminSetting('communityName')) || '', members: (await allUsers()).filter((u) => u.status === 'active').length + 1 } : {}), agents });
-  } catch (e) { next(e); }
+  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.community ? '' : inv.name || '', community: inv.community ? inv.name || '' : '' }); } catch (e) { next(e); }
 });
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
@@ -492,15 +488,15 @@ async function syncMemberContacts() {
   }
 }
 // En la red del dueño: el invitado queda como contacto Cercano (o sigue Íntimo si ya lo era), atado a su cuenta
-// group: entró con el link de la comunidad: puede que quien administra no la conozca, así que queda como Conocido y sin
-// avisos de "se enfría" (si la conoce, lo cambia en la ficha)
-async function linkMember(uid, contactId, name, email, group = false) {
+async function linkMember(uid, contactId, name, email, community = false) {
+  // de una comunidad: en la red de quien la organiza queda como Conocido, en la lista "comunidad" (no lo conoce por eso)
+  if (community) return (await insert('contact', { name, closeness: 2, memberId: uid, tags: ['comunidad'], methods: [{ type: 'email', value: email }], metAt: localDate(), source: 'comunidad' })).id;
   if (contactId) {
     const { rows } = await pool.query(`UPDATE items SET data = data || jsonb_build_object('memberId', $2::int, 'closeness', GREATEST(COALESCE((data->>'closeness')::int, 2), 4)), updated_at = now()
       WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt') RETURNING id`, [+contactId, uid]);
     if (rows[0]) return rows[0].id;
   }
-  return (await insert('contact', { name, closeness: group ? 2 : 4, ...(group ? { quiet: true, tags: ['comunidad'] } : {}), memberId: uid, methods: [{ type: 'email', value: email }], metAt: localDate() })).id;
+  return (await insert('contact', { name, closeness: 4, memberId: uid, methods: [{ type: 'email', value: email }], metAt: localDate() })).id;
 }
 app.post('/api/public/invite/:token', async (req, res, next) => {
   try {
@@ -513,29 +509,29 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     if (pw.length < 8) return res.status(400).json({ error: 'La contraseña tiene que tener al menos 8 caracteres' });
     if (await userByEmail(email)) return res.status(409).json({ error: 'Ya hay una cuenta con ese mail' });
     const now = new Date().toISOString();
-    // la invitación personal sirve una sola vez: se toma antes de crear nada. La de la comunidad sirve para muchas: se cuenta.
-    const claim = inv.group
-      ? await gq(`UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(COALESCE((data->>'uses')::int, 0) + 1)), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id])
+    // la invitación personal sirve una sola vez: se toma antes de crear nada; la de una comunidad, hasta llenar el cupo
+    const claim = inv.community
+      ? await gq(`UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(COALESCE((data->>'uses')::int, 0) + 1)), updated_at = now() WHERE id=$1 AND kind='invite' AND COALESCE((data->>'uses')::int, 0) < (data->>'max')::int RETURNING id`, [inv.id])
       : await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, now]);
-    if (!claim.rows[0]) return res.status(409).json({ error: 'Esta invitación ya se usó' });
-    const unclaim = () => (inv.group ? gq(`UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(GREATEST(0, COALESCE((data->>'uses')::int, 1) - 1))) WHERE id=$1 AND kind='invite'`, [inv.id]) : gq(`UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]));
+    if (!claim.rows[0]) return res.status(409).json({ error: inv.community ? 'La comunidad ya está completa' : 'Esta invitación ya se usó' });
     let uid = null;
     try {
       const salt = crypto.randomBytes(16).toString('hex');
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now, ...(inv.group ? { group: true } : {}) }, ...(inv.group ? { group: true, netShare: true } : {}), vig: true }])).rows[0].id;
+      // de una comunidad: su red no se comparte con nadie; solo su agente contesta "hay un camino"
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true } : {}) }])).rows[0].id;
       await ensureSchema(uid);
       const hostCard = await hostContactData();
-      await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
-      const contactId = await runAs(0, () => linkMember(uid, inv.group ? null : inv.contactId, name, email, !!inv.group));
+      await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: inv.community ? 2 : 4, metAt: localDate(), host: true, notes: inv.community ? `Organiza ${inv.name || 'la comunidad'}.` : 'Te invitó a Red.' }); await setSetting('myName', name); if (inv.community) await setSetting('agentMode', 'ask'); });
+      const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email, !!inv.community));
       await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]);
-      if (!inv.group) await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
+      if (!inv.community) await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
     } catch (e) {
       if (uid) { await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]).catch(() => {}); await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
-      await unclaim().catch(() => {});
+      await gq(inv.community ? `UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(GREATEST(0, COALESCE((data->>'uses')::int, 1) - 1))) WHERE id=$1 AND kind='invite'` : `UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
       throw e;
     }
     await startSession(req, res, uid);
-    runAs(0, async () => { scheduleTagging(); await pushAll(inv.group ? { title: tx('{0} se sumó a la comunidad', name), body: tx('Entró con el link de la comunidad.'), url: '/#/admin' } : { title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
+    runAs(0, async () => { scheduleTagging(); await pushAll(inv.community ? { title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/admin' } : { title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -557,7 +553,7 @@ const netCache = new Map(); // uid → { key, people, keys y priv (no salen del 
 // 'vieja', 'sin_registro'). Sale de sus encuentros, pero nunca viajan fechas ni lo que hablaron.
 async function memberNetwork(uid) {
   const usr = await userById(uid); const vig = sharesVig(usr); const names = sharesNames(usr); const today = localDate();
-  // no la muestra: no sale nada (ni cuántos contactos tiene). Lo mismo para la red extendida, la búsqueda y el copiloto.
+  // la dejó de mostrar: no sale nada (ni cuántos contactos tiene). Lo mismo para la red extendida, la búsqueda y el copiloto.
   if (!sharesNet(usr)) return { key: 'oculta', people: [], keys: [], priv: [], total: 0, privates: 0, vig: false, names: false, hidden: true };
   return runAs(uid, async () => {
     const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact', 'interaction')`)).rows[0];
@@ -588,7 +584,8 @@ const memCache = new Map(); // quien mira → { key, out }: cruzar por nombre cu
 async function membersFor() {
   const me = uidNow(); const users = await allUsers();
   const share = !!(await adminSetting('shareOthers'));
-  const vis = me === 0 ? users : share ? users.filter((u) => u.id !== me && u.status === 'active') : [];
+  const meU = me ? users.find((u) => u.id === me) : null; // alguien de una comunidad no ve redes de nadie, y la suya no se ve
+  const vis = me === 0 ? users : share && !(meU && meU.community) ? users.filter((u) => u.id !== me && u.status === 'active' && !u.community) : [];
   if (!vis.length) return { key: '', list: [], share };
   const vk = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind='contact'`)).rows[0];
   const nets = []; for (const u of vis) nets.push(await memberNetwork(u.id));
@@ -694,6 +691,9 @@ const putChallenge = (challenge) => { const id = crypto.randomBytes(16).toString
 const takeChallenge = (id) => { const c = challenges.get(id); challenges.delete(id); return c && c.exp > Date.now() ? c.challenge : null; };
 setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if (c.exp < now) challenges.delete(k); }, 600e3).unref();
 // rpID y origen salen del mismo host (el público si hay proxy) para que no se contradigan
+// La dirección pública de la app, para los links que salen por mail (si no está APP_ORIGIN): la última con la que se entró
+let knownOrigin = null;
+function rememberOrigin(req) { if (process.env.APP_ORIGIN) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
 const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
@@ -861,6 +861,10 @@ async function ensureClaim(id, renew = false) {
 // Versión de la app que sirve este servidor: una huella de los archivos de public/. Va en la página (meta red-build) y en
 // cada respuesta de la API (x-red-build): si la app abierta es otra, avisa que hay una versión nueva y pide actualizar.
 const BUILD = sha256(['index.html', 'i18n.js', 'en.js', 'app.js', 'core.js', 'ext.js', 'pro.js', 'tour.js', 'styles.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(__dirname, 'public', f)); } catch (e) { return ''; } }).join('|')).slice(0, 12);
+// Decidir con un toque (desde el aviso, el mail o WhatsApp): el link firmado es la llave, no hace falta la sesión
+app.get('/ok/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ok.html')));
+app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(await runAs(0, () => agents.decisionView(req.params.token))); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
+app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.use('/api', (req, res, next) => authed(req).then((who) => {
@@ -1011,16 +1015,14 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, hidden: !!net.hidden, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
-    const { rows: inv } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`);
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, community: !!u.community, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, hidden: !!net.hidden, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    const { rows: inv0 } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`); const inv = inv0.filter((r) => !r.data.community);
+    const com = inv0.find((r) => r.data.community && Date.parse(r.data.expiresAt) > Date.now());
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
     res.json({
       users: out,
-      invites: inv.filter((r) => !r.data.group && Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      // el link de la comunidad: el token no se guarda (solo su huella), así que el link se muestra al crearlo y se guarda
-      // sellado para poder volver a copiarlo
-      group: (() => { const g = inv.find((r) => r.data.group && Date.parse(r.data.expiresAt) > Date.now()); return g ? { id: g.id, uses: +g.data.uses || 0, createdAt: g.data.createdAt, expiresAt: g.data.expiresAt, path: g.data.path ? sealer.open(g.data.path) : '' } : null; })(),
-      community: { on: !!(await getSetting('community')), name: (await getSetting('communityName')) || '' },
+      community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
+      invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
       settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
@@ -1043,18 +1045,25 @@ app.post('/api/admin/invites', adminOnly, async (req, res, next) => {
       await pool.query(`DELETE FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') AND (data->>'contactId')::int = $1`, [contactId]); // una invitación viva por persona
     }
     const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
-    if (req.body.group) {
-      // el link de la comunidad: uno solo vivo (uno nuevo anula el anterior), sirve para muchas personas y dura 90 días.
-      // Crear uno prende el modo comunidad: los agentes de quienes se suman se preguntan entre sí.
-      await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'group')::boolean IS TRUE`);
-      const r = await insert('invite', { hash: sha256(token), group: true, uses: 0, path: sealer.seal('/sumate/' + token), createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 90 * 864e5).toISOString() });
-      await setSetting('community', true);
-      return res.json({ id: r.id, token, path: '/sumate/' + token, expiresAt: r.expiresAt, group: true });
-    }
     const r = await insert('invite', { hash: sha256(token), contactId, name, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 7 * 864e5).toISOString() });
     res.json({ id: r.id, token, path: '/sumate/' + token, expiresAt: r.expiresAt, name });
   } catch (e) { next(e); }
 });
+// Comunidad: un solo link para que se sume todo un grupo (una cohorte, una asociación). Cada uno tiene su Red y su
+// agente; sus agentes se hablan entre sí desde el primer minuto. Nadie ve la red de nadie, tampoco quien la organiza.
+app.post('/api/admin/community', adminOnly, async (req, res, next) => {
+  try {
+    const name = String(req.body.name || '').trim().slice(0, 80); if (!name) return res.status(400).json({ error: 'Ponele un nombre a la comunidad' });
+    if (!(await getSetting('myName'))) return res.status(400).json({ error: 'Poné tu nombre: así te va a ver en su red' });
+    const max = Math.min(500, Math.max(2, Math.round(+req.body.max) || 100)); const days = Math.min(90, Math.max(1, Math.round(+req.body.days) || 30));
+    await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE`); // un link vivo por vez: el anterior deja de servir
+    const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
+    await insert('invite', { hash: sha256(token), sealed: sealer.seal(token), community: true, name, max, uses: 0, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 864e5).toISOString() });
+    if (!(await getSetting('pro'))) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
+    res.json({ path: '/sumate/' + token, name, max });
+  } catch (e) { next(e); }
+});
+app.delete('/api/admin/community', adminOnly, async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE`); res.json({ ok: true }); } catch (e) { next(e); } });
 app.delete('/api/admin/invites/:id', adminOnly, async (req, res, next) => { try { await pool.query(`DELETE FROM items WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt')`, [+req.params.id]); res.json({ ok: true }); } catch (e) { next(e); } });
 app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
   try {
@@ -1125,8 +1134,6 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
     if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
     if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
     if ('pro' in req.body) await setSetting('pro', !!req.body.pro);
-    if ('community' in req.body) await setSetting('community', !!req.body.community);
-    if ('communityName' in req.body) await setSetting('communityName', String(req.body.communityName || '').trim().slice(0, 60) || null);
     if ('hostCard' in req.body) {
       const b = req.body.hostCard || {}; const card = {};
       for (const [k, max] of Object.entries(HOST_CARD)) { const v = String(b[k] || '').trim().slice(0, max); if (v) card[k] = v; }
@@ -1150,9 +1157,21 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), group: !!u.group, netShare: sharesNet(u) });
+    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, netShare: sharesNet(u) });
+  } catch (e) { next(e); }
+});// Quien entró con el link de la comunidad: mostrarle o no su red a quien organiza (empresa, rubro, qué ofrece, ciudad y
+// cercanía de cada contacto; sin nombres, teléfonos, mails ni notas)
+app.post('/api/account/share', async (req, res, next) => {
+  try {
+    const u = als.getStore().user; if (isAdmin() || !u.community) return res.status(400).json({ error: 'Esto lo elige quien entró con el link de la comunidad' });
+    const on = req.body.on === true;
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { netShare: on, netShareAt: new Date().toISOString() }]);
+    netCache.delete(u.id); memCache.clear();
+    if (on) runAs(0, () => pushAll({ title: tx('{0} te muestra su red', u.name), body: tx('Ya la ves en la red extendida, sin nombres.'), url: '/#/extendida' })).catch(() => {});
+    res.json({ ok: true, netShare: on });
   } catch (e) { next(e); }
 });
+
 // Compartir o no con quien te invitó si estás en contacto con cada persona (en rangos). Aceptarlo es aceptar el aviso 2.
 app.post('/api/account/vig', async (req, res, next) => {
   try {
@@ -1161,18 +1180,6 @@ app.post('/api/account/vig', async (req, res, next) => {
     const patch = on ? { vig: true, notice: { v: Math.max(VIG_NOTICE, +u.notice?.v || 0), at: new Date().toISOString() } } : { vig: false };
     await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, patch]);
     netCache.delete(u.id); res.json({ ok: true, vig: on });
-  } catch (e) { next(e); }
-});
-// Quien entró con el link de la comunidad: mostrarle o no su red a quien administra (empresa, rubro, qué ofrece, ciudad y
-// cercanía de cada contacto; sin nombres, teléfonos, mails ni notas, como con una invitación personal)
-app.post('/api/account/share', async (req, res, next) => {
-  try {
-    const u = als.getStore().user; if (isAdmin() || !u.group) return res.status(400).json({ error: 'Esto lo elige quien entró con el link de la comunidad' });
-    const on = req.body.on === true;
-    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { netShare: on, netShareAt: new Date().toISOString() }]);
-    netCache.delete(u.id); memCache.clear();
-    if (on) runAs(0, () => pushAll({ title: tx('{0} te muestra su red', u.name), body: tx('Ya la ves en la red extendida, sin nombres.'), url: '/#/extendida' })).catch(() => {});
-    res.json({ ok: true, netShare: on });
   } catch (e) { next(e); }
 });
 // Mostrarle o no a quien te invitó el nombre de cada contacto. Apagado si nadie lo prende; solo lo elige el invitado.
@@ -1461,12 +1468,22 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
+// Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
+async function mailDecision(uid, payload, linkPath) {
+  if (!process.env.SMTP_URL) return false;
+  const origin = process.env.APP_ORIGIN || (await adminSetting('origin')); if (!origin) return false;
+  const to = uid === 0 ? process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] : (await userById(uid))?.email;
+  if (!to) return false;
+  const lang = (await runAs(uid, () => getSetting('lang'))) || 'es'; const t = (x) => String(i18n.resolve(x, lang));
+  await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || to, to, subject: 'Red · ' + t(payload.title), text: t(payload.body) + '\n\n' + t(tx('Decidí con un toque: {0}', origin + linkPath)) });
+  return true;
+}
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
-app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
+app.get('/api/pro', pro(async (req) => { rememberOrigin(req); return agents.stateFor(uidNow()); }));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
 app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
@@ -1660,6 +1677,7 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       const d = { ...r.data };
       if (b.trash) d.deletedAt = now;
       if (b.closeness != null) d.closeness = Math.min(5, Math.max(1, Math.round(+b.closeness) || 2));
+      if (b.closenessReviewed) d.closenessAt = localDate(); // revisaste su cercanía: no se vuelve a sugerir por un tiempo
       if (b.addTag) { const t = String(b.addTag).trim().slice(0, 40); if (t && !(d.tags || []).includes(t)) d.tags = [...(d.tags || []), t]; }
       if (b.removeTag) d.tags = (d.tags || []).filter((t) => t !== b.removeTag);
       if (b.private != null) d.private = !!b.private;
@@ -2553,9 +2571,8 @@ async function vapid() { // una sola clave para toda la instalación
 }
 async function pushAll(payload0) {
   const lang = (await getSetting('lang').catch(() => null)) || 'es'; // el de quien recibe el aviso, no el de quien lo provocó
-  // todo lo que viaja en el aviso (también los botones y lo que se muestra después de tocarlos), en su idioma
-  const deep = (v) => (Array.isArray(v) ? v.map(deep) : lib.isPlainObject(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, deep(x)])) : i18n.resolve(v, lang));
-  const payload = deep({ ...payload0 }); for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(payload[k]).slice(0, k === 'title' ? 100 : 220);
+  const payload = { ...payload0 }; for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(i18n.resolve(payload[k], lang)).slice(0, k === 'title' ? 100 : 220);
+  if (Array.isArray(payload.actions)) payload.actions = payload.actions.slice(0, 2).map((a) => ({ action: String(a.action), title: String(i18n.resolve(a.title, lang)).slice(0, 40) })); // botones para decidir desde el aviso
   await vapid();
   const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`);
   for (const r of rows) {

@@ -52,21 +52,6 @@ test('a quién se ofrece: con historia, no privado, y que no pidió quedar afuer
   assert.equal(A.eligible({ ...ok, closeness: 3 }, 0), true, 'colega o más cuenta como historia');
   for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.eligible({ ...ok, closeness: 5, [flag]: 1 }, 9), false, flag);
 });
-test('red recién importada: quien encaja sin historia no se descarta, se le pregunta al dueño', () => {
-  const imp = { name: 'Raúl Importado', closeness: 2 }; // así entra un contacto importado de la agenda
-  assert.equal(A.offerable(imp), true, 'se puede ofrecer si el dueño confirma que lo conoce');
-  assert.equal(A.known(imp, 0, 0), false, 'pero el agente solo no sabe si lo conoce');
-  assert.equal(A.known(imp, 0, 1), true, 'una presentación que ya le hizo y se concretó cuenta como historia');
-  assert.equal(A.eligible(imp, 0, 1), true);
-  for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.offerable({ ...imp, [flag]: 1 }), false, 'nunca: ' + flag);
-  assert.equal(A.offerable({ ...imp, tags: ['ejemplo'] }), false, 'nunca: contactos de ejemplo');
-  // los que tienen historia van primero, aunque el sin confirmar sea más cercano en el papel
-  const ranked = A.rankCands([{ id: 1, cl: 2, u: true }, { id: 2, cl: 2, v: { link: 'tibia' } }, { id: 3, cl: 1, u: true }, { id: 4, cl: 3 }]);
-  assert.deepEqual(ranked.map((x) => x.id), [4, 2, 1, 3]);
-  // con solo gente sin confirmar: "conocido", y "responde solo" no contesta sin preguntar
-  const sure = [{ id: 1, cl: 2, u: true }].filter((x) => !x.u);
-  assert.equal(A.strengthOf(sure), 'conocido'); assert.equal(A.autoOk(sure), false);
-});
 test('pedidos de venta: se reconocen para que cada uno decida si los acepta', () => {
   assert.ok(A.SALES.test('quiero venderle mi software a bancos')); assert.ok(A.SALES.test('busco clientes para mi estudio'));
   assert.ok(!A.SALES.test('alguien que haya vendido una empresa')); assert.ok(!A.SALES.test('un contador que entienda de exportar servicios'));
@@ -130,46 +115,47 @@ test('caminos: cada salto de más descuenta, así uno directo le gana a uno de d
   assert.ok(A.offerScore(0.7, [0.9]) > A.offerScore(0.7, [0.3]), 'cuenta cuánto confía el del medio en quien presenta');
   assert.equal(A.offerScore(0.5, [null]), 0.5 * A.HOP * 0.6, 'si no se sabe (otra red), cuenta el punto de partida');
 });
+
+test('decisiones de un toque: el link firmado dice quién, qué y hasta cuándo, y no se puede tocar', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z');
+  const tok = A.signDecision('s3cret', { u: 3, q: 41, o: 2, k: 'hold' }, now);
+  assert.match(tok, /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{22}$/);
+  assert.deepEqual(A.readDecision('s3cret', tok, now), { u: 3, q: 41, o: 2, k: 'hold' });
+  assert.equal(A.readDecision('otro', tok, now), null); // otra instalación
+  assert.equal(A.readDecision('s3cret', tok, now + A.DECIDE_MS + 1000), null); // venció
+  const [body, mac] = tok.split('.'); const forged = Buffer.from(Buffer.from(body, 'base64url').toString().replace(/^3\./, '0.')).toString('base64url') + '.' + mac;
+  assert.equal(A.readDecision('s3cret', forged, now), null); // cambiar de quién es rompe la firma
+  assert.equal(A.readDecision('s3cret', 'basura', now), null);
+  assert.equal(A.readDecision('s3cret', A.signDecision('s3cret', { u: 1, q: 1, o: 1, k: 'borrar' }, now), now), null); // solo decisiones conocidas
+});
+
+test('pulso: intros con fruto por semana, del pedido al sí, y quién contesta a tiempo', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z'); const at = (h) => new Date(now - h * 3600e3).toISOString();
+  const Q = [
+    { from: 'u1', at: at(30), offers: [{ id: 1, holder: 'u2', state: 'fruto', pickedAt: at(29), acceptedAt: at(27), doneAt: at(10), outcomeAt: at(5) }] }, // esta semana: fruto, 20 h al sí
+    { from: 'u2', at: at(24 * 9), offers: [{ id: 1, holder: 'u1', state: 'hecha', targetSaid: 'si', asked: 'pre', answeredAt: at(24 * 9 - 2), pickedAt: at(24 * 9 - 3), acceptedAt: at(24 * 9 - 4), doneAt: at(24 * 9 - 40) }] }, // la semana anterior: la persona dijo que le sirvió
+    { from: 'u3', at: at(24 * 5), offers: [{ id: 1, holder: 'u1', state: 'vencida', pickedAt: at(24 * 5 - 1) }, { id: 2, holder: 'u2', state: 'preguntando', asked: 'pre' }] }, // nadie contestó: ni presentó a tiempo ni dijo si hay camino
+    { from: 'u1', at: at(2), offers: [{ id: 1, holder: 'u3', state: 'preguntando', asked: 'pre' }] }, // recién: todavía no cuenta como sin respuesta
+    { from: 'u4', at: at(24 * 3), offers: [] },
+    { from: 'r1', at: at(24 * 3), offers: [] }, // pedido de otra red: no cuenta como búsqueda de acá
+  ];
+  const p = A.pulse(Q, now);
+  assert.equal(p.weeks.length, 8); assert.equal(p.thisWeek, 1); assert.equal(p.lastWeek, 1);
+  assert.equal(p.weeks.reduce((a, w) => a + w.made, 0), 2);
+  assert.equal(p.hoursToYes, 30); // mediana de 20 h y 40 h
+  assert.equal(p.asked, 5); assert.equal(p.answerRate, 60); // contestaron 3 de 5
+  assert.equal(p.quests, 5); assert.equal(p.withPath, 2);
+  assert.equal(A.weekStart(Date.parse('2026-11-15T23:00:00Z')), Date.parse('2026-11-09T00:00:00Z')); // las semanas arrancan el lunes
+});
 test('"¿conocés a alguien?": qué cuenta como un contacto sin datos', () => {
   assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'phone', value: '1155550000' }] }), true, 'solo nombre y teléfono');
   assert.equal(A.blankProfile({ name: 'Raúl Plomero' }), false, 'una pista en el nombre ya alcanza para buscar');
   assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'email', value: 'r@acme.com' }] }), false, 'el mail de trabajo dice la empresa');
   assert.equal(A.blankProfile({ name: 'Raúl', canHelp: 'impuestos' }), false);
   assert.equal(A.blankProfile({ name: 'Raúl', rubros: [{ name: 'Seguros', role: '' }] }), false);
-  assert.equal(A.blankProfile({ name: 'Raúl', ai: { offers: ['seguros'] } }), false);
-  assert.ok(A.BLIND_BLANKS >= 3 && A.BLIND_WEEK <= 3, 'pocas veces por semana, y solo en redes con varios contactos sin datos');
+  assert.equal(A.blankProfile({ name: 'Raúl', private: true }), false, 'los privados no se pueden elegir');
+  assert.equal(A.pickable({ name: 'Raúl', closeness: 1 }), true, 'elegirlo es decir que lo conoce: no hace falta historia');
+  for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.pickable({ name: 'Raúl', [flag]: 1 }), false, 'nunca: ' + flag);
+  assert.ok(A.BLIND_BLANKS >= 3 && A.BLIND_WEEK <= 3 && A.BLIND_PER_QUEST <= 3, 'pocas veces por semana y por pedido, y solo en redes con varios contactos sin datos');
   assert.equal(A.pinpoints('el CFO de Globant', [{ name: 'Luis - CFO', methods: [{ type: 'email', value: 'luis@globant.com' }] }]), true, 'una pista también puede señalar a alguien: no se contesta');
-});
-test('avisos con botones: sí y no de un toque cuando no hay nada que advertir', () => {
-  const i18n = require('../public/i18n.js'); i18n.load('en', require('../public/en.js'));
-  const es = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && x.constructor && x.constructor.name === 'Tx' ? i18n.resolve(x, 'es') : x)));
-  const en = (v) => JSON.parse(JSON.stringify(v, (k, x) => (x && x.constructor && x.constructor.name === 'Tx' ? i18n.resolve(x, 'en') : x)));
-  const q = { id: 7, need: 'un contador para una pyme' }; const o = { id: 2 };
-  const ana = { id: 31, name: 'Ana Pérez', note: '' }, iris = { id: 32, name: 'Iris Importada', unknown: true }, olga = { id: 33, name: 'Olga Ruiz', note: 'hace más de un año que no hablan' };
-  // ¿hay camino?
-  const pre = es(A.decisionPayload({ kind: 'pre', q, o, who: 'Gus', cands: [ana, iris] }));
-  assert.equal(pre.url, '/#/agentes/7/2', 'tocar el aviso abre ese pedido');
-  assert.equal(pre.tag, 'pro-7-2');
-  assert.match(pre.body, /Gus busca: un contador para una pyme · Encaja: Ana y 1 más/);
-  assert.deepEqual(pre.actions.map((a) => a.title), ['Hay camino', 'Ahora no']);
-  assert.deepEqual(pre.act.yes.body, { q: 7, o: 2, ok: true }); assert.deepEqual(pre.act.no.body, { q: 7, o: 2, ok: false });
-  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o, who: 'Gus', cands: [iris] })).actions, undefined, 'si nadie tiene historia, que lo vea antes');
-  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o: { id: 2, blind: true }, who: 'Gus' })).actions, undefined, '"¿conocés a alguien?" necesita elegir a alguien');
-  assert.equal(es(A.decisionPayload({ kind: 'pre', q, o: { id: 2, blind: true }, who: 'Gus' })).title, '¿Conocés a alguien?');
-  // responder por alguien (a dos saltos)
-  const vouch = es(A.decisionPayload({ kind: 'vouch', q, o, who: 'Gus Milstein' }));
-  assert.deepEqual(vouch.actions.map((a) => a.title), ['Responder por Gus', 'Prefiero no']);
-  // presentar: al primero que eligió el agente, salvo que haya algo que advertir
-  const hold = es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [ana, olga] }));
-  assert.deepEqual(hold.actions.map((a) => a.title), ['Presentar a Ana', 'No encaja']);
-  assert.deepEqual(hold.act.yes.body, { q: 7, o: 2, ok: true, candidate: 31 });
-  assert.equal(hold.act.yes.url, '/#/conectar', 'después hay que mandarle el mensaje: el aviso de "listo" lleva a Conectar');
-  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [olga, ana] })).actions, undefined, 'vínculo frío: que lo vea antes');
-  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [iris] })).actions, undefined, 'sin nada anotado: que lo vea antes');
-  assert.equal(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [] })).actions, undefined);
-  assert.match(es(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', voucher: 'Laura', cands: [ana] })).body, /Laura responde por Gus/);
-  // en el idioma de quien lo recibe, también los botones y lo que queda después
-  const hen = en(A.decisionPayload({ kind: 'hold', q, o, who: 'Gus', cands: [ana] }));
-  assert.deepEqual(hen.actions.map((a) => a.title), ['Introduce Ana', 'Not a fit']);
-  assert.match(hen.act.yes.text, /The intro with Ana is set up/);
 });
