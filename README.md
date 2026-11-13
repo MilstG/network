@@ -180,7 +180,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 ## Red PRO: la red de agentes
 
-Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Ajustes → Atajos y conexiones → Administración → Privacidad y uso → Versión), apagado por defecto, que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
+Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO viene prendido en una instalación nueva; quien administra lo apaga cuando quiere (Ajustes → Atajos y conexiones → Administración → Privacidad y uso → Versión), y una instalación que ya lo había apagado sigue apagada. Suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA. Mientras tu agente no tenga con quién hablar (nadie invitado, ninguna comunidad, ninguna otra red conectada), la pantalla lo dice en vez de ofrecer una búsqueda que no le llega a nadie.
 
 **Cómo es un pedido**
 1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").
@@ -198,7 +198,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - El link lo firma el servidor: dice quién decide, qué pedido, qué decisión y hasta cuándo sirve (14 días). Si alguien lo cambia, la firma no da. Sirve una sola vez: lo ya contestado muestra *Ya está decidido*.
 
 **Comunidad**
-- Para una cohorte, una asociación o un grupo de fundadores: en Administración → Usuarios → *Comunidad*, quien organiza crea un solo link con un nombre, un cupo de lugares (hasta 500) y cuántos días sirve (hasta 90). Lo manda al grupo y cada uno crea su cuenta desde ahí. Crear la comunidad prende PRO.
+- Para una cohorte, una asociación o un grupo de fundadores: en Administración → Usuarios → *Comunidad*, quien organiza crea un solo link con un nombre, un cupo de lugares (hasta 500) y cuántos días sirve (hasta 90). Lo manda al grupo y cada uno crea su cuenta desde ahí. Si PRO estaba apagado, crear la comunidad lo prende.
 - Los agentes de todos los que se sumaron se hablan entre sí desde el primer minuto (y con el de quien organiza). Quienes invitaste uno a uno siguen como siempre.
 - **Quien organiza ve tu red, sin nombres, y lo podés apagar:** como con una invitación personal, quien organiza ve de cada contacto la empresa, el rubro, qué ofrece, la ciudad y la cercanía (nunca nombres, teléfonos, mails, notas ni privados), para poder pedirte intros. A diferencia de la invitación personal, cada miembro lo apaga cuando quiere en Ajustes → Tu cuenta → *Dejar de mostrarle mi red*: desde ahí quien organiza no ve nada (ni cuántos contactos tiene; en Administración figura "dejó de mostrarte su red") hasta que lo vuelve a prender (le llega un aviso). La página del link lo explica antes de crear la cuenta.
 - **Entre miembros nadie ve la red de nadie:** alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*.

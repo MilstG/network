@@ -3,6 +3,8 @@
 (function () {
   const { S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
   const on = () => !!(S.me && S.me.pro);
+  // con cuántos agentes habla el tuyo; 0 = todavía no hay a quién preguntarle
+  const reach = () => (S.pro ? S.pro.peersTotal : S.data && S.data.pro && S.data.pro.reach) || 0;
   const TAG = `<span class="tag pro-tag">${__('PRO')}</span>`;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const hoursLeft = (iso) => Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 3600e3));
@@ -188,7 +190,9 @@
     if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
     const P = S.pro;
     if (!P || !P.enabled) { loadPro(); return shell(b + (S.proErr ? `<div class="card small">${esc(S.proErr)}</div><button class="btn full" data-act="pro-reload">${__('Reintentar')}</button>` : '<div class="empty"><span class="spin"></span></div>'), 'agentes'); }
-    b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
+    const alone = !P.peersTotal && !P.quests.length && !P.inbox.length;
+    if (alone) b += `<h1 style="font-size:24px">${__('Tu agente todavía no tiene a quién preguntarle')}</h1><p class="sub" id="pro-alone">${__('Sumá a alguien de confianza, creá una comunidad o conectá otra red. Cuando haya alguien del otro lado, acá vas a poder pedir un camino.')}</p>`;
+    else b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
     <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea><button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
     b += pulseBlock(P) + readyBlock();
@@ -240,7 +244,7 @@
   window.RedPro = {
     on, load: loadPro,
     hoyBanner: () => { if (!on()) return ''; const n = (S.pro ? S.pro.inbox.length : S.data.pro && S.data.pro.inbox) || 0; return n ? `<button class="banner" data-go="agentes">${__('<b>{0}</b> {1} tu respuesta en la red de agentes →', n, n === 1 ? __('pedido espera') : __('pedidos esperan'))}</button>` : ''; },
-    entryCard: () => (on() ? `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-go="agentes"><span class="grow">${__('<b>Red de agentes</b> {0}', TAG)}<div class="tiny muted">${__('¿Nadie de tu red lo hace? Buscá un camino por tu gente de confianza.')}</div></span><span aria-hidden="true">→</span></button>` : ''),
+    entryCard: () => (on() ? `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-go="agentes"><span class="grow">${__('<b>Red de agentes</b> {0}', TAG)}<div class="tiny muted">${reach() ? __('¿Nadie de tu red lo hace? Buscá un camino por tu gente de confianza.') : __('Todavía no hay a quién preguntarle. Sumá gente para que tu agente tenga con quién hablar.')}</div></span><span aria-hidden="true">→</span></button>` : ''),
     noOfferField: (c) => (on() ? `<label class="check" style="margin-top:12px;padding:0"><input type="checkbox" id="f-nooffer" ${c.noOffer ? 'checked' : ''}><span>${__('No ofrecerlo en la red de agentes {0}', TAG)}<br><span class="tiny muted">${__('Tu agente nunca lo va a proponer para una presentación.')}</span></span></label>` : ''),
   };
 

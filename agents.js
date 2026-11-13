@@ -215,7 +215,7 @@ module.exports = function makeAgents(d) {
   const NOISE = process.env.PRO_NOISE != null ? +process.env.PRO_NOISE : 0.08;
   const SYNC_MS = process.env.PRO_SYNC_MS != null ? +process.env.PRO_SYNC_MS : 60e3; // cada cuánto se le pregunta a otra instalación por una búsqueda
   const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
-  const enabled = async () => !!(await adminSetting('pro'));
+  const enabled = async () => (await adminSetting('pro')) !== false; // prendida salvo que quien administra la apague
   const isRemote = (n) => String(n)[0] === 'r';
   const uidOf = (n) => +String(n).slice(1);
   const U = (uid) => 'u' + (+uid || 0);
@@ -526,6 +526,8 @@ module.exports = function makeAgents(d) {
       links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
   }
+  // para /api/all: cuántas cosas esperan respuesta y con cuántos agentes habla el tuyo (0 = todavía no hay a quién preguntarle)
+  const summary = async (uid) => { if (!(await enabled())) return null; const P = await people(); return { inbox: (await inboxOf(uid, await quests(), { P, L: await ledger() })).length, reach: peersOf(U(uid), P).length }; };
   const badge = async (uid) => ((await enabled()) ? (await inboxOf(uid, await quests(), { P: await people(), L: await ledger() })).length : 0);
 
   // --- elegir un camino ---
@@ -796,7 +798,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
+  return { receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, summary, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
 Object.assign(module.exports, { signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
