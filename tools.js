@@ -363,7 +363,7 @@ const TOOLS = [
       const st = await env.pro.state(); const lab = { disponible: 'disponible para pedir', elegida: 'pedido, esperando respuesta', aceptada: 'aceptado, le están preguntando a la persona', hecha: 'presentados', fruto: 'dio fruto', sin_fruto: 'no sirvió', rechazada: 'no salió', vencida: 'venció' };
       const out = [`Búsquedas usadas este mes: ${st.quota.used} de ${st.quota.max}.`];
       if (st.inbox.length) out.push(`${st.inbox.length} pedido(s) de otros esperan la respuesta del usuario (se contestan en la app, en Red de agentes).`);
-      st.quests.forEach((q) => out.push(`[búsqueda ${q.id}] "${q.need}"${q.standing ? ` (en pie hasta el ${q.standing.until}: el agente vuelve a preguntar una vez por día)` : ''}\n` + (q.offers.length ? q.offers.map((o) => `  - camino ${o.id}: por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} · ${lab[o.state] || o.state}${o.revealed ? ` · es ${o.revealed.target}, presentado por ${o.revealed.holder}` : ''} · ${o.reason}`).join('\n') : q.waiting ? '  - todavía sin caminos: hay gente que tiene que dar su OK' : '  - sin caminos')));
+      st.quests.forEach((q) => out.push(`[búsqueda ${q.id}] "${q.need}"${q.standing ? ` (en pie hasta el ${q.standing.until}: el agente vuelve a preguntar una vez por día)` : ''}\n` + (q.offers.length ? q.offers.map((o) => `  - camino ${o.id}: por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} · ${lab[o.state] || o.state}${o.revealed ? ` · es ${o.revealed.target}, presentado por ${o.revealed.holder}` : ''} · ${o.reason}`).join('\n') : '  - todavía sin caminos (si aparece uno, se ve acá)')));
       if (!st.quests.length) out.push('No hay búsquedas abiertas.');
       return { text: out.join('\n') };
     },

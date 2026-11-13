@@ -548,7 +548,8 @@ is checked against the invariants of [§2](#2-invariants).
 ### 17.1 Standing asks
 
 A seeker MAY leave a quest *standing* (`POST /api/pro/quest/:id/standing`). The seeker's agent then re-asks its
-local peers at most once every 24 h, for up to 90 days, at most 3 standing quests per seeker.
+local peers at most once every 24 h, for up to 90 days, at most 3 standing quests per seeker. Renewals are capped
+at 180 days from the first day, and a quest stops standing as soon as one of its offers reaches `done`.
 
 - A re-ask is the same ask: it spends no quota, writes no ask-log entry and bypasses the "already said no" memory
   ([§6.1](#61-refusals-silent-the-holder-returns-nothing)), because the holder's network may have changed. Random
@@ -614,7 +615,9 @@ When a seeker reports fruit, the installation issues, next to the receipt, one c
   installation (key from `/api/public/receipts/key`).
 - **I5 (trust is local).** A credential is evidence, not a score. The recommended weight is +0.05 on the prior per
   credential, capped at +0.15, less than any real history between the two nodes; credentials older than 24 months
-  do not count. A seeker showing at least one is not treated as a newcomer ([§9](#9-quotas-and-newcomers)).
+  do not count. A seeker showing at least one credential **issued by the receiving installation** is not treated as
+  a newcomer ([§9](#9-quotas-and-newcomers)); credentials issued by the peer installation only add to the prior,
+  since an installation could otherwise mint its own.
   Nothing is aggregated or published.
 
 ### 17.5 Doors (outside agents)
@@ -631,6 +634,8 @@ revocable, at most 10 per node. There is no listing of doors or agents.
 - A door is one-way: asks come in, none go out. The guest is a remote node named by the owner, subject to every
   rule of [§6](#6-answering-rules), plus the local monthly quota ([§9](#9-quotas-and-newcomers)).
 - **I4.** No tool answers a decision. The owner decides `asking` and `picked` as for any ask.
+- **I2.** While no path is visible the guest gets one constant answer. Whether the owner is being asked is never
+  disclosed: in v0.2 neither a guest nor a local seeker sees any "waiting" state ([§6.3](#63-answer-modes)).
 - `/.well-known/wpp.json` describes the installation (versions, features, limits, signing key). It names no person.
 
 ### 17.6 Weekly digest
@@ -651,6 +656,8 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 | Credential weight / cap / max age | +0.05 / +0.15 / 24 months | `CRED_BONUS`, `CRED_BONUS_MAX`, `CRED_MONTHS` |
 | Presentation lifetime | 1 h | `PRESENT_MS` |
 | Doors per node | 10 | `DOOR_MAX` |
+| Standing ask total lifetime | 180 days | `STAND_LIFE_MS` |
+| Asks per linked installation per month / offers kept per remote ask | 30 / 10 | `REMOTE_MONTH`, `REMOTE_OFFERS` |
 
 ### 17.8 Reference implementation map (v0.2)
 

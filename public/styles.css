@@ -13,7 +13,7 @@
   color-scheme:light;
   --bg:#F6F7F9; --card:#FFFFFF; --line:#E3E6EB; --line2:#D3D8E0; --nav:#FFFFFF; --input:#FFFFFF;
   --tx:#14171D; --tx2:#3A404B; --mut:#5F6878; --dim:#8A93A3; --on-tx:#FFFFFF;
-  --amber:#C77A12; --teal:#1F8A96; --red:#D64545; --green:#2E9A44; --violet:#7651E0; --pink:#B8459F;
+  --amber:#9A5B00; --teal:#1A7480; --red:#C33636; --green:#1F7A33; --violet:#7651E0; --pink:#B8459F;
   --map-edge:#B3BAC6; --map-edge-me:#DADFE6; --map-edge-lit:#3A404B; --glow:#EDEFF3;
   --tv-bg:#EEE8FF; --tv:#5A3FC0; --tt-bg:#DDF3F5; --tt:#16707A; --ta-bg:#FCEFD9; --ta:#8A5300; --tg-bg:#E0F4E3; --tg:#22733A; --tr-bg:#FBE3E3; --tr:#A73333;
   --frost:#4F7FCC; --t-ok:#B49A68; --t-look:#8E99AE; --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
@@ -22,7 +22,7 @@
   color-scheme:light;
   --bg:#F6F7F9; --card:#FFFFFF; --line:#E3E6EB; --line2:#D3D8E0; --nav:#FFFFFF; --input:#FFFFFF;
   --tx:#14171D; --tx2:#3A404B; --mut:#5F6878; --dim:#8A93A3; --on-tx:#FFFFFF;
-  --amber:#C77A12; --teal:#1F8A96; --red:#D64545; --green:#2E9A44; --violet:#7651E0; --pink:#B8459F;
+  --amber:#9A5B00; --teal:#1A7480; --red:#C33636; --green:#1F7A33; --violet:#7651E0; --pink:#B8459F;
   --map-edge:#B3BAC6; --map-edge-me:#DADFE6; --map-edge-lit:#3A404B; --glow:#EDEFF3;
   --tv-bg:#EEE8FF; --tv:#5A3FC0; --tt-bg:#DDF3F5; --tt:#16707A; --ta-bg:#FCEFD9; --ta:#8A5300; --tg-bg:#E0F4E3; --tg:#22733A; --tr-bg:#FBE3E3; --tr:#A73333;
   --frost:#4F7FCC; --t-ok:#B49A68; --t-look:#8E99AE; --banner-bg:#EFEAFF; --banner-bd:#D6CCFA; --banner-tx:#3F2A99; --danger-bd:#F1C6C6; --toast-act:#B9A6FF; --shadow:rgba(20,23,29,.15);
@@ -38,6 +38,8 @@ textarea{min-height:90px;resize:vertical}
 ::placeholder{color:var(--dim);font-style:italic;opacity:1}
 label{display:block;font-size:12px;color:var(--mut);margin:12px 0 6px}
 h1{font-family:'Space Grotesk',sans-serif;font-size:28px;font-weight:700;margin:2px 0 4px}
+/* un nombre larguísimo sin espacios se corta en vez de ensanchar la pantalla */
+h1,h2,.card,.banner,.sub{overflow-wrap:anywhere}
 h2{font-family:'Space Grotesk',sans-serif;font-size:18px;margin:0 0 8px}
 /* App instalada en iPhone: la barra de estado y la Dynamic Island quedan arriba del contenido, no encima */
 .wrap{max-width:560px;margin:0 auto;padding:calc(20px + var(--safe-t)) max(16px, var(--safe-r)) calc(100px + var(--safe-b)) max(16px, var(--safe-l))}
@@ -107,7 +109,8 @@ h2{font-family:'Space Grotesk',sans-serif;font-size:18px;margin:0 0 8px}
 .upd{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top, 0px));background:var(--tx);color:var(--on-tx);padding:8px 8px 8px 14px;border-radius:12px;font-size:14px;font-weight:600;z-index:40;width:max-content;max-width:min(94vw,520px);display:flex;align-items:center;gap:10px;box-shadow:0 6px 24px rgba(0,0,0,.28)}
 .upd button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:6px 8px;min-height:36px;white-space:nowrap;cursor:pointer}
 .upd .upd-x{color:inherit;opacity:.7;font-size:20px;line-height:1;padding:6px 10px}
-.toast button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:4px 0;white-space:nowrap}
+.toast button{background:none;border:none;color:var(--toast-act);font-weight:700;font-size:14px;padding:4px 0;white-space:nowrap;flex:none}
+.toast>span,.toast{overflow-wrap:anywhere}
 .login{max-width:360px;margin:calc(20vh + var(--safe-t)) auto 0;padding:0 20px}
 svg text{font-family:Inter,sans-serif}
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11px;color:var(--mut);margin:4px 0 12px}

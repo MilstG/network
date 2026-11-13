@@ -145,3 +145,10 @@ test('viajes compartidos: solo fechas con forma de fecha y lugares de largo razo
   assert.equal(A.tripOk({ ...ok, city: 'x'.repeat(81) }), false); assert.equal(A.tripOk({ ...ok, city: { a: 1 } }), false);
   assert.equal(A.tripOk({ ...ok, city: '', country: '' }), false); assert.equal(A.tripOk(null), false);
 });
+
+test('en pie: si ya hubo una presentación, deja de estarlo', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const st = { since: new Date(now).toISOString(), until: new Date(now + A.STAND_MS).toISOString(), checkedAt: new Date(now).toISOString() };
+  assert.equal(A.standingOn({ standing: st, offers: [{ state: 'oculta' }, { state: 'disponible' }] }, now), true);
+  for (const state of ['hecha', 'fruto', 'sin_fruto']) assert.equal(A.standingOn({ standing: st, offers: [{ state }] }, now), false, state);
+  assert.equal(A.STAND_LIFE_MS, 180 * 864e5); assert.ok(A.REMOTE_MONTH >= 10);
+});

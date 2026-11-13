@@ -96,6 +96,16 @@ async function migrate() {
     CREATE UNIQUE INDEX IF NOT EXISTS items_user_email ON items((data->>'email')) WHERE kind='user';
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS items_kind_updated ON items(kind, updated_at)`);
+  // Lo que se busca seguido por un dato de adentro: con quién fue cada encuentro, de quién es cada consulta entre agentes,
+  // las respuestas de Claude guardadas, los tokens, el uso de IA por cuenta y lo compartido por cada uno
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS items_interaction_contacts ON items USING gin ((data->'contactIds')) WHERE kind='interaction';
+    CREATE INDEX IF NOT EXISTS items_questlog_from ON items((data->>'from')) WHERE kind='questlog';
+    CREATE INDEX IF NOT EXISTS items_questlog_to ON items((data->>'to')) WHERE kind='questlog';
+    CREATE INDEX IF NOT EXISTS items_aicache_key ON items((data->>'key')) WHERE kind='aicache';
+    CREATE INDEX IF NOT EXISTS items_token_hash ON items((data->>'hash')) WHERE kind IN ('apitoken','invite');
+    CREATE INDEX IF NOT EXISTS items_owner ON items((data->>'owner')) WHERE kind IN ('tripshare','cred');
+  `);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
   await pool.query(`
     INSERT INTO items(kind, data)
@@ -156,6 +166,22 @@ const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; /
 const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord firma el cuerpo tal cual llega: hay que verificarlo sin interpretar
 app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
+// Respuestas comprimidas: la app son ~1 MB de texto y los datos de una red grande, varios MB de JSON
+app.use(require('compression')());
+// ---------- encabezados de seguridad ----------
+// La app arma la pantalla con texto de muchas fuentes (otras personas, archivos importados, Claude). Si alguna vez algo
+// se escapara mal, esta política hace que el navegador no ejecute nada que no sea de la app: solo scripts propios y los
+// pocos que van escritos dentro de las páginas (por su huella). Nada de afuera, salvo las tipografías.
+const CSP = (() => {
+  const dir = path.join(__dirname, 'public'); const hashes = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.html'))) for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) hashes.add(`'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+  return ["default-src 'self'", `script-src 'self' ${[...hashes].join(' ')}`, "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' data: https://fonts.gstatic.com", "img-src 'self' data: blob: https:", "connect-src 'self'", "worker-src 'self'", "manifest-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+})();
+app.use((req, res, next) => {
+  res.set('content-security-policy', CSP).set('x-content-type-options', 'nosniff').set('x-frame-options', 'DENY').set('referrer-policy', 'no-referrer');
+  if (req.secure) res.set('strict-transport-security', 'max-age=15552000');
+  next();
+});
 // Idioma del pedido, y los errores en ese idioma
 app.use((req, res, next) => {
   req.lang = langOf(req); req.__ = i18n.to(req.lang);
@@ -188,10 +214,11 @@ const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secu
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_WINDOW_MS = 15 * 60e3;
 const loginFails = new Map(); // ip -> { count, first }
-function loginBlocked(ip) {
+const LOGIN_ACCT_FAILS = 20;
+function loginBlocked(ip, max = LOGIN_MAX_FAILS) {
   const f = loginFails.get(ip);
   if (f && Date.now() - f.first > LOGIN_WINDOW_MS) { loginFails.delete(ip); return false; }
-  return !!f && f.count >= LOGIN_MAX_FAILS;
+  return !!f && f.count >= max;
 }
 function loginFailed(ip) {
   const f = loginFails.get(ip);
@@ -209,20 +236,21 @@ async function startSession(req, res, uid = 0) {
 app.post('/api/login', async (req, res, next) => {
   try {
     const ip = req.ip || 'unknown';
-    if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
-    const email = String(req.body?.email || '').trim().toLowerCase(), pw = String(req.body?.password || '');
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 200), pw = String(req.body?.password || '');
+    const acct = 'cuenta:' + (email || 'admin'); // por cuenta: 20 fallos en 15 minutos, vengan de donde vengan
+    if (loginBlocked(ip) || loginBlocked(acct, LOGIN_ACCT_FAILS)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
     let uid = 0;
     if (email) { // invitado: mail y contraseña
       const u = await userByEmail(email);
       if (!u) await scrypt(pw, 'sin-cuenta'); // que tarde lo mismo exista o no la cuenta
       const good = !!u && (await checkPassword(pw, u)); // el aviso de pausa, solo a quien puso bien su contraseña
-      if (!good || u.status !== 'active') { loginFailed(ip); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
+      if (!good || u.status !== 'active') { loginFailed(ip); loginFailed(acct); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
       uid = u.id;
     } else if (!APP_PASSWORD || !safeEq(pw, APP_PASSWORD)) {
-      loginFailed(ip);
+      loginFailed(ip); loginFailed(acct);
       return res.status(401).json({ error: 'Contraseña incorrecta' });
     }
-    loginFails.delete(ip);
+    loginFails.delete(ip); loginFails.delete(acct);
     await startSession(req, res, uid);
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -273,7 +301,8 @@ async function findTenant(check) {
   return null;
 }
 const asTenant = (check, handler) => async (req, res, next) => {
-  try { const uid = await findTenant(() => check(req)); return runAs(uid || 0, () => handler(req, res, next)); } catch (e) { next(e); }
+  try { if (limited(req, 'tenant', 1200, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' }); // buscar de quién es un token recorre todas las redes: primero el tope
+    const uid = await findTenant(() => check(req)); return runAs(uid || 0, () => handler(req, res, next)); } catch (e) { next(e); }
 };
 const byApiToken = async (req) => { const tok = bearer(req); if (typeof tok !== 'string' || !/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 LIMIT 1`, [sha256(tok)])).rows.length > 0; };
 const byOptin = async (req) => !!(await optinByToken(req.params.token));
@@ -281,7 +310,7 @@ const byRequestLink = async (req) => { const l = await requestLink(); return !!(
 const bearer = (req) => (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || req.query.token;
 // Límite simple por IP para lo público (atajos, link de pedidos)
 const hits = new Map();
-function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); const now = Date.now(); const h = (hits.get(k) || []).filter((t) => now - t < ms); h.push(now); hits.set(k, h); return h.length > max; }
+function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); const now = Date.now(); const h = (hits.get(k) || []).filter((t) => now - t < ms); if (h.length <= max) h.push(now); hits.set(k, h); return h.length > max; }
 setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (!h.some((t) => now - t < 3600e3)) hits.delete(k); }, 600e3).unref();
 
 // Atajo de Siri / cualquier app: POST /api/hook/capture  (Authorization: Bearer red_…)  {"text": "…"} o texto plano
@@ -301,7 +330,7 @@ app.post('/api/public/discord/interactions', (req, res) => (integrations ? integ
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
-const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024 } });
+const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024, fields: 60, parts: 200 } }); // sin tope de campos, un solo pedido podía ocupar toda la memoria
 app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: false, limit: '10mb' }), asTenant(byApiToken, async (req, res, next) => {
   try {
     if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
@@ -393,7 +422,7 @@ app.post('/api/public/ext/:token', asTenant(byRequestLink, async (req, res, next
     const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
     const b = req.body || {}; if (b.website) return res.json({ ok: true });
     const name = String(b.name || '').trim().slice(0, 120), contact = String(b.contact || '').trim().slice(0, 160);
-    const strip = (v, n) => String(v || '').replace(/\+?\d[\d\s().-]{6,}\d/g, '').replace(/\S+@\S+/g, '').trim().slice(0, n); // sin teléfonos ni mails de terceros
+    const strip = (v, n) => String(v || '').slice(0, 2000).replace(/\+?\d[\d\s().-]{6,}\d/g, '').replace(/\S+@\S+/g, '').trim().slice(0, n); // sin teléfonos ni mails de terceros
     const people = (Array.isArray(b.people) ? b.people : []).slice(0, 8).map((x) => ({ name: strip(x?.name, 80), role: strip(x?.role, 160), relation: strip(x?.relation, 80), city: strip(x?.city, 80) })).filter((x) => x.role);
     if (!name || !people.length) return res.status(400).json({ error: 'Completá tu nombre y al menos a qué se dedica una persona' });
     const { contact: cs } = await loadAll(); const cd = core.digits(contact); const ce = contact.toLowerCase();
@@ -821,7 +850,9 @@ setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if 
 // rpID y origen salen del mismo host (el público si hay proxy) para que no se contradigan
 // La dirección pública de la app, para los links que salen por mail (si no está APP_ORIGIN): la última con la que se entró
 let knownOrigin = null;
-function rememberOrigin(req) { if (process.env.APP_ORIGIN) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
+// Solo la fija un pedido de quien administra: es la que va en los mails con links para decidir y en lo que se firma,
+// así que no puede salir de un encabezado que manda cualquier cuenta.
+function rememberOrigin(req) { if (process.env.APP_ORIGIN || !isAdmin()) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
 const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
@@ -857,6 +888,7 @@ const fedAuth = (handler) => async (req, res) => {
     if (limited(req, 'fed', 600, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     const link = await runAs(0, () => agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1]));
     if (!link) return res.status(401).json({ error: 'Vínculo inválido' });
+    if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
     res.json(await runAs(0, () => handler(link, req)));
   } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); if (!e.status) console.error('fed', e); }
 };
@@ -1051,7 +1083,7 @@ app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
 app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(i18n.resolveAll(await runAs(0, () => agents.decisionView(req.params.token)), req.lang)); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
-app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
+app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD).set('cache-control', 'no-store'); next(); }); // los datos de cada uno no se guardan en ningún caché intermedio
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.use('/api', (req, res, next) => authed(req).then((who) => {
   if (!who) return res.status(401).json({ error: 'No autorizado' });
@@ -1181,8 +1213,11 @@ async function budgetNotice(level, spent, budget) {
       : { title: tx('IA: 80 % del presupuesto del mes'), body: tx('Van US$ {0} de {1}.', spent.toFixed(2), budget), url: '/#/admin' });
   });
 }
+// Sin elegir nada, la instalación tiene un presupuesto de IA por mes: sin eso, el gasto no tenía techo. Vacío (0) lo saca.
+const AI_BUDGET_DEFAULT = +process.env.AI_BUDGET_DEFAULT || 30;
+const aiBudgetOf = async () => { const v = await adminSetting('aiBudget'); return v == null ? AI_BUDGET_DEFAULT : +v || 0; };
 async function budgetGate(bg) {
-  const b = +(await adminSetting('aiBudget')); if (!(b > 0)) return;
+  const b = await aiBudgetOf(); if (!(b > 0)) return;
   const sp = await monthSpend(); const pct = sp.total / b;
   if (pct >= 0.8) budgetNotice(pct >= 1 ? 100 : 80, sp.total, b).catch((e) => console.error('aviso de presupuesto', e.message));
   if (pct < 1) return;
@@ -1209,7 +1244,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       users: out,
       community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -1319,7 +1354,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
     if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
     const usd = (v) => (v === '' || v == null ? null : /^\d{1,6}([.,]\d{1,2})?$/.test(String(v).trim()) ? +String(v).trim().replace(',', '.') : NaN);
-    if ('aiBudget' in req.body) { const v = usd(req.body.aiBudget); if (Number.isNaN(v)) return res.status(400).json({ error: 'El presupuesto tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiBudget', v || null); await setSetting('aiBudgetNoticed', null); budgetNoticed = ''; }
+    if ('aiBudget' in req.body) { const v = usd(req.body.aiBudget); if (Number.isNaN(v)) return res.status(400).json({ error: 'El presupuesto tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiBudget', v || 0); await setSetting('aiBudgetNoticed', null); budgetNoticed = ''; }
     if ('aiBudgetHard' in req.body) await setSetting('aiBudgetHard', !!req.body.aiBudgetHard);
     if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
     if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
@@ -1461,6 +1496,8 @@ app.post('/api/account/password', async (req, res, next) => {
     if (next2.length < 8) return res.status(400).json({ error: 'La contraseña nueva tiene que tener al menos 8 caracteres' });
     const salt = crypto.randomBytes(16).toString('hex');
     await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { salt, hash: await scrypt(next2, salt) }]);
+    // las demás sesiones de esa cuenta dejan de valer (queda la de este dispositivo)
+    await gq(`DELETE FROM items WHERE kind='session' AND (data->>'uid')::int = $1 AND data->>'hash' <> $2`, [u.id, sha256(String(req.cookies.sid || ''))]);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -1665,7 +1702,7 @@ async function keepOptinAnswers(id, data) {
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
-function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
+function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; delete d.quest; delete d.source; } if (kind === 'contact') { delete d.peerNode; delete d.joined; delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
 // Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
@@ -1768,7 +1805,7 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
     // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
     if (req.params.kind === 'intro') await keepOptinAnswers(Number(req.params.id), data);
-    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff', 'selfPending', 'selfDeclined'], intro: ['followupPushed', 'optin'] }[req.params.kind];
+    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff', 'selfPending', 'selfDeclined', 'peerNode', 'joined'], intro: ['followupPushed', 'optin', 'quest'] }[req.params.kind]; // quest: a qué pedido de la red de agentes pertenece una intro (da acceso a su recibo)
     const sql = own
       ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
@@ -2016,19 +2053,25 @@ async function anthropicPost(body) {
   }
 }
 // Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
+// uid → pedidos a Claude en curso (cada uno vale hasta que se anota su uso, o 2 minutos si falló)
+const aiFlying = { m: new Map(), get(uid) { const now = Date.now(); const xs = (this.m.get(uid) || []).filter((t) => t > now); this.m.set(uid, xs); return xs.length; }, add(uid) { this.m.set(uid, [...(this.m.get(uid) || []), Date.now() + 120e3]); }, done(uid) { const xs = this.m.get(uid) || []; xs.shift(); if (!xs.length) this.m.delete(uid); } };
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
   const u = await userById(uid); const cap = await aiCapOf(u);
   const { rows } = await gq(`SELECT count(*)::int AS n FROM items WHERE kind='usage' AND (data->>'uid')::int = $1 AND NOT (data ? 'bg') AND NOT (data ? 'follow') AND created_at >= date_trunc('month', now())`, [uid]);
-  if (rows[0].n >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
+  // lo que está en curso también cuenta: el uso se anota cuando Claude contesta, y varios pedidos a la vez pasaban todos
+  const flying = aiFlying.get(uid) || 0;
+  if (rows[0].n + flying >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
   // además del tope de consultas, uno en dólares: un pedido largo al copiloto cuesta bastante más que una pregunta
   const capUsd = await guestCapUsd();
   if (capUsd != null && ((await monthSpend()).by.get(uid) || 0) >= capUsd) throw Object.assign(new Error('Llegaste al tope de IA de este mes. Tu Red sigue andando sin IA y el mes que viene vuelve.'), { status: 429 });
+  aiFlying.add(uid);
 }
 function logUsage(model, usage, opts) {
   const u = usage || {}; const st = als.getStore() || {};
   const row = { uid: st.uid || 0, route: opts.route || st.route || 'tarea', model, in: +u.input_tokens || 0, out: +u.output_tokens || 0, cr: +u.cache_read_input_tokens || 0, cw: +u.cache_creation_input_tokens || 0 };
   if (opts.bg) row.bg = true; if (opts.follow) row.follow = true; if (opts.batch) row.batch = true;
+  if (row.uid && !opts.bg && !opts.follow) aiFlying.done(row.uid); // ya quedó anotado: deja de contar como "en curso"
   const est = costEst(model, { tin: row.in, tout: row.out, cr: row.cr, cw: row.cw }) * (opts.batch ? 0.5 : 1); spend.total += est; spend.by.set(row.uid, (spend.by.get(row.uid) || 0) + est); // el corte no espera al próximo recuento
   gq(`INSERT INTO items(kind,data) VALUES ('usage',$1)`, [row]).catch((e) => console.error('uso', e.message));
 }
@@ -2853,12 +2896,14 @@ async function pushAll(payload0) {
 app.get('/api/push/key', async (req, res, next) => { try { res.json({ key: (await vapid()).publicKey }); } catch (e) { next(e); } });
 app.post('/api/push/subscribe', async (req, res, next) => {
   try {
-    const sub = req.body; if (!sub?.endpoint) return res.status(400).json({ error: 'Suscripción inválida' });
+    const sub = req.body; if (typeof sub?.endpoint !== 'string' || !/^https:\/\/[^\s]{8,1000}$/.test(sub.endpoint)) return res.status(400).json({ error: 'Suscripción inválida' });
     await pool.query(`DELETE FROM items WHERE kind='pushsub' AND data->>'endpoint'=$1`, [sub.endpoint]);
     await insert('pushsub', sub);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
+// Al cerrar sesión, ese dispositivo deja de recibir avisos de esta cuenta
+app.post('/api/push/unsubscribe', async (req, res, next) => { try { const ep = String(req.body?.endpoint || ''); if (ep) await pool.query(`DELETE FROM items WHERE kind='pushsub' AND data->>'endpoint'=$1`, [ep]); res.json({ ok: true }); } catch (e) { next(e); } });
 app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: tx('Las notificaciones funcionan.'), url: '/#/resumen' }) }); } catch (e) { next(e); } });
 
 // ---------- calendario (ICS) ----------
@@ -2867,7 +2912,7 @@ async function calendarPoll() {
   const url = icsEnv() || (await getSetting('icsUrl'));
   if (!url) return { added: 0 };
   if (!isAdmin()) await assertPublicUrl(url); // un invitado no puede hacer que el servidor lea direcciones internas
-  const r = await fetch(url, { redirect: isAdmin() ? 'follow' : 'error' }); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
+  const r = await fetch(url, { redirect: isAdmin() ? 'follow' : 'error', signal: AbortSignal.timeout(15e3) }); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
   const evs = parseIcs(await r.text());
   tstate().calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
@@ -2970,7 +3015,9 @@ async function todayItems(date) {
   return out;
 }
 // las tareas periódicas corren una vez por cada red (la del dueño y la de cada invitado activo)
-async function tickAll() { try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } }
+// Una vuelta a la vez: si la anterior no terminó (una red lenta, muchas cuentas), esta se saltea en vez de encimarse
+let ticking = false;
+async function tickAll() { if (ticking) return; ticking = true; try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } finally { ticking = false; } }
 async function tick() {
   try {
     const ts = tstate();
@@ -3082,7 +3129,7 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
 app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
 // Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
-app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, () => agents.wellKnown(rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
+app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------
@@ -3100,7 +3147,8 @@ const sendIndex = (req, res) => res.set('cache-control', 'public, max-age=0').ty
 app.get(['/', '/index.html'], sendIndex);
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, sendIndex);
-app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
+// Un error de la base (trae un código de Postgres) no se le muestra a nadie: queda en el registro
+app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: (!err.status && /^[0-9A-Z]{5}$/.test(String(err.code || '')) ? '' : err.message) || 'Error' }); });
 
 // Al arrancar: verifica que DATA_KEY sea la clave con la que se cifró (una marca en public) y cifra lo que todavía
 // esté en claro, en la red del dueño y en la de cada invitado. Si los datos están cifrados y la clave falta o es otra,

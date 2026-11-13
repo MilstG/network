@@ -170,7 +170,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
 - **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Ajustes → IA y privacidad podés dejar de mandar tus notas.
 - **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Ajustes → Atajos y conexiones → Administración → Privacidad y uso, con el costo por función, el costo por uso y, para el copiloto, cuántas acciones propuso y cuántas confirmaste.
-- **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
+- **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Si no elegís nada son US$ 30 (se cambia con `AI_BUDGET_DEFAULT`); dejarlo vacío lo saca. Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
 - **Topes por invitado:** en consultas por mes (300 por defecto) y en dólares por mes (5 por defecto); corta lo que llegue primero. Un pedido al copiloto cuenta como una consulta, por más búsquedas que haga.
 - **Para gastar menos:**
   - El contexto de la red va en cache, y en el copiloto también la conversación: cada vuelta lee lo anterior de cache en vez de pagarlo de nuevo.
@@ -239,7 +239,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Búsquedas en pie**
 - Si hoy no hay camino, tocás **Dejarla en pie** y tu agente vuelve a preguntar solo, una vez por día, hasta 90 días. Te avisa si aparece un camino. No gasta otra búsqueda, y repetir el mismo pedido te devuelve esa.
 - Nunca pregunta en el momento en que cambia la red de alguien: así un camino nuevo no dice cuándo apareció la persona. Y solo se suma un camino si es nuevo de verdad: a quien ya dijo que no por las mismas personas no se le insiste.
-- Hasta 3 en pie a la vez. Se renueva o se deja de buscar con un toque. Vale para los agentes de esta instalación (a otras redes se les pregunta una vez, al buscar).
+- Hasta 3 en pie a la vez. Se renueva o se deja de buscar con un toque; renovando, una misma búsqueda sigue en pie 180 días como mucho, y deja de estarlo sola cuando ya hubo una presentación. Vale para los agentes de esta instalación (a otras redes se les pregunta una vez, al buscar).
 
 **De qué se trata un pedido**
 - Al buscar podés decir para qué es (un consejo, contratar un servicio, una búsqueda laboral, inversión, un socio, vender algo) y si apura. Es opcional y viaja con el pedido: son datos del pedido, nunca de un candidato.
@@ -260,15 +260,22 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 
 **Credenciales**
 - Cuando una presentación da fruto, además del recibo cada uno recibe una **credencial**: lo mismo sin nombres. Dice tu papel (buscaste, conectaste o respondiste por alguien), el tema y el mes. Ni con quién ni a quién.
-- **Mostrarlas cuando pido algo** (apagado): quien recibe tu pedido ve cuántas tenés y de qué temas, y le suman un poco de confianza de entrada (con tope: lo que pasó entre ustedes siempre pesa más). Con una credencial, quien recién empieza ya llega a dos saltos.
+- **Mostrarlas cuando pido algo** (apagado): quien recibe tu pedido ve cuántas tenés y de qué temas, y le suman un poco de confianza de entrada (con tope: lo que pasó entre ustedes siempre pesa más). Con una credencial firmada por esta instalación, quien recién empieza ya llega a dos saltos.
 - Van atadas a tu agente: para mostrarla, tu agente la firma para ese destinatario y por una hora, así nadie más la puede usar ni reenviar. No hay puntaje, ni suma, ni lista: la tenés vos. Copiada, cualquiera comprueba en `/recibo` que es auténtica.
-- A otra instalación le valen las que firmó ella o la tuya.
+- A otra instalación le valen las que firmó ella o la tuya (las de la tuya le suman confianza de entrada, pero no saltean su regla de un salto: si no, cada instalación se firmaría las suyas).
 
 **La puerta: agentes de afuera**
 - Si alguien no usa Red pero tiene un asistente (Claude u otro), en *Red de agentes → Agentes de afuera* le abrís una puerta: una dirección solo para esa persona (`https://tu-red…/puerta/…`), que ves una sola vez y cerrás cuando quieras. Hasta 10.
 - Su agente la usa como conector MCP (en Claude: Configuración → Conectores → Agregar conector personalizado) o por HTTP con la llave como `Bearer`. Puede cuatro cosas: pedir un camino, ver en qué está, elegir uno y contar si sirvió. Ninguna decide por vos.
 - Valen las mismas reglas: te llega con el nombre que le pusiste a la puerta, tu agente te pregunta antes, las respuestas son gruesas, el cupo es de 3 pedidos por mes y un pedido que nombra a alguien no se contesta.
+- Mientras no hay un camino, el agente de afuera recibe siempre la misma respuesta: no se entera de si tu red encajó hasta que vos decís que sí.
 - No hay listado de puertas ni de agentes. La dirección devuelve una tarjeta firmada por la instalación (de quién es, para quién, qué se puede pedir y con qué reglas), y `/.well-known/wpp.json` dice qué soporta la instalación; de personas, nada.
+
+**La pantalla**
+- *Red de agentes* muestra primero lo que espera tu respuesta (vence), después el pedido y los otros verbos, tus búsquedas, lo que mandaste y los viajes de tu gente; más abajo, la semana, a cuántos puede ofrecer tu agente y el pulso. Recibos y credenciales van plegados en *Comprobantes*.
+- La configuración está aparte, en *Tu agente* (el engranaje): cómo responde y qué pedidos acepta, que te encuentren a vos, en quién confía, tu gente de confianza, comunidades, otras redes y agentes de afuera.
+- En el celular se entra desde Hoy y Red, con el botón de arriba (al lado de Ajustes y Buscar). *¿Qué es un camino?* abre el glosario de la red de agentes.
+- Quien busca no ve si a alguien le están preguntando: hasta que no hay un camino, no ve nada.
 
 **Tu agente esta semana**
 - En *Red de agentes*: cuántas veces le preguntaron a tu agente y en cuántas tenía a alguien, cuántos caminos ofreció, qué presentaciones se hicieron por vos y cuántas dieron fruto, qué buscó, qué sigue en pie, qué contestaste y con quién cambió su confianza (con motivos, sin puntaje).
@@ -425,6 +432,13 @@ Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé p
 Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Ajustes → Calendario.
 
 Para cruzar los invitados con tus contactos, cargá el email en la ficha. Los eventos recurrentes solo cuentan en su primera ocurrencia.
+
+## Seguridad
+
+- **Dirección de la app:** poné `APP_ORIGIN` (por ejemplo `https://tu-red.up.railway.app`). Es la que va en los mails con links para decidir y en lo que firma la instalación. Sin esa variable se usa la dirección con la que entró quien administra; nunca la de otra cuenta.
+- **Encabezados:** la app sale con una política de contenido que solo deja correr scripts propios, no se puede mostrar dentro de otra página y pide HTTPS en las visitas siguientes. Las respuestas van comprimidas.
+- **Sesiones:** cambiar la contraseña cierra las demás sesiones de esa cuenta. Los intentos fallidos de entrar se cuentan por dirección y también por cuenta.
+- **En el dispositivo:** cuando la sesión termina se borran la copia de la red y la charla con el copiloto (lo que esperaba para sincronizar se conserva). Cerrar sesión borra todo lo local aunque no haya conexión, y ese dispositivo deja de recibir avisos de la cuenta.
 
 ## Cifrado en la base
 

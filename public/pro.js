@@ -1,7 +1,7 @@
 /* Red PRO — la red de agentes ("un GPS de personas"). Solo existe si quien administra prendió PRO; con PRO apagado
    este archivo no dibuja nada y Red queda como siempre. Usa lo que define app.js (S, api, esc, openSheet…). */
 (function () {
-  const { S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
+  const { I, S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
   const on = () => !!(S.me && S.me.pro);
   const TAG = `<span class="tag pro-tag">${__('PRO')}</span>`;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -30,7 +30,7 @@
     S.proBusy = true;
     try { S.pro = await api('GET', '/api/pro'); S.proAt = Date.now(); S.proErr = ''; if (S.data.pro) S.data.pro.inbox = (S.pro.inbox || []).length; }
     catch (e) { S.proErr = e.message; S.proAt = Date.now(); } finally { S.proBusy = false; } // con error, reintenta en 20 s, no en cada dibujo
-    if (['agentes', 'hoy', 'bienvenida'].includes(route()[0])) render();
+    if (['agentes', 'hoy', 'bienvenida', 'conectar'].includes(route()[0])) render();
   }
   const refresh = async () => { await loadPro(true); };
 
@@ -80,7 +80,7 @@
   // ---------- otros verbos: preguntar, pasar una oportunidad, pedir una referencia ----------
   // Lo que te toca contestar (sigs) y lo que mandaste vos (signals). Quien manda nunca ve a cuántos les llegó.
   const VERB = { ask: { name: __('Preguntarle a tu gente'), tag: __('Pregunta') }, pass: { name: __('Pasar una oportunidad'), tag: __('Oportunidad') }, vouch: { name: __('Pedir una referencia'), tag: __('Referencia') } };
-  const sigTitle = (x) => (x.verb === 'ask' ? __('{0} le pregunta a su gente', esc(x.who)) : x.verb === 'pass' ? __('{0} pasa una oportunidad', esc(x.who)) : __('{0} te pide que respondas por {1}', esc(x.who), esc(firstName(x.who))));
+  const sigTitle = (x) => (x.verb === 'ask' ? __('{0} le pregunta a su gente', esc(x.who)) : x.verb === 'pass' ? __('{0} pasa una oportunidad', esc(x.who)) : __('{0} te pide una referencia', esc(x.who)));
   const sigCard = (x, i) => `<button class="banner" style="margin:0 0 8px" data-act="pro-sig" data-i="${i}"><b>${sigTitle(x)}</b><br>${x.verb === 'vouch' ? __('Ante {0}: {1}', esc(x.audience), esc(x.text)) : `"${esc(x.text)}"`}</button>`;
   function sheetSig(i) {
     const x = (S.pro.sigs || [])[i]; if (!x) return; const no = (label) => `<button class="btn grow" data-act="pro-siganswer" data-id="${x.id}" data-ok="0">${label}</button>`;
@@ -149,8 +149,8 @@
   }
   function questBlock(q) {
     let b = `<div class="row" style="margin-top:14px"><span class="grow small b" style="line-height:1.4">"${esc(q.need)}"</span><button class="btn sm" data-act="pro-close" data-q="${q.id}" aria-label="${__('Archivar la búsqueda: {0}', esc(q.need))}">${__('Archivar')}</button></div>${briefLine(q.brief)}`;
-    if (q.offers.length) b += `<div class="tiny muted" style="margin:2px 0 8px">${__('{0}. No ves quién es la persona hasta que todos en el camino digan que sí.', plural(q.offers.length, __('camino'), __('caminos')))}</div>` + q.offers.map((o) => offerCard(q, o)).join('');
-    else b += `<div class="card small muted" style="margin-top:6px">${q.waiting ? __('Tu agente preguntó y hay gente que tiene que dar su OK antes de contestarte. Te aviso si aparece un camino.') : __('Por ahora nadie de tu red de confianza llega a alguien así.')}</div>`;
+    if (q.offers.length) b += `<div class="tiny muted" style="margin:2px 0 8px">${q.offers.some((o) => o.revealed) ? plural(q.offers.length, __('camino'), __('caminos')) : __('{0}. No ves quién es la persona hasta que todos en el camino digan que sí.', plural(q.offers.length, __('camino'), __('caminos')))}</div>` + q.offers.map((o) => offerCard(q, o)).join('');
+    else b += `<div class="card small muted" style="margin-top:6px">${__('Tu agente ya preguntó. Todavía no hay un camino: algunos agentes le consultan a su dueño antes de contestar. Si aparece uno, te aviso.')}</div>`;
     return b + standRow(q);
   }
 
@@ -274,39 +274,43 @@
       ${li(__('Deja una búsqueda en pie.'), __('Si hoy no hay camino, vuelve a preguntar todos los días.'))}
       ${li(__('Pregunta, pasa oportunidades y pide referencias.'), __('Con los botones de acá abajo. Les llega solo a quienes corresponde.'))}
       ${li(__('Avisa por dónde anda tu gente.'), __('Cada uno elige qué viaje contar.'))}
-      ${li(__('Le abre la puerta al asistente de alguien.'), __('Para quien no usa Red: está al final, en Agentes de afuera.'))}
+      ${li(__('Le abre la puerta al asistente de alguien.'), __('Para quien no usa Red: está en Tu agente (el engranaje), en Agentes de afuera.'))}
       <div class="tiny muted" style="line-height:1.45">${__('Lo de siempre no cambia: nadie ve la red de nadie, y cada presentación la decidís vos.')}</div>
       <button class="btn sm" data-act="pro-news-ok">${__('Entendido')}</button></div>`;
   }
 
   function vAgentes() {
-    let b = header(__('Red de agentes'), TAG);
+    const sub = route()[1] === 'ajustes'; // la configuración (cómo responde, tu gente, otras redes) va en su propia pantalla
+    let b = header(sub ? __('Tu agente') : __('Red de agentes'), sub ? TAG : `<button class="icon-btn" data-go="agentes/ajustes" aria-label="${__('Cómo responde tu agente')}">${I.gear}</button>`);
     if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
     const P = S.pro;
     if (!P || !P.enabled) { loadPro(); return shell(b + (S.proErr ? `<div class="card small">${esc(S.proErr)}</div><button class="btn full" data-act="pro-reload">${__('Reintentar')}</button>` : '<div class="empty"><span class="spin"></span></div>'), 'agentes'); }
+    if (sub) return shell(b + settingsBlock(P) + `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`, 'agentes').replace('class="fab"', 'class="fab hidden"');
+    // primero lo que espera tu respuesta (vence), después pedir, y al final lo que es para mirar
+    const sigs = P.sigs || [];
+    if (P.inbox.length + sigs.length) b += `<div class="section" style="margin-top:4px">${__('Para vos · {0}', P.inbox.length + sigs.length)}</div>` + P.inbox.map(inboxCard).join('') + sigs.map(sigCard).join('');
     b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
     <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea>
     <details class="tiny"><summary style="cursor:pointer;color:var(--tx2);padding:4px 0">${__('Para qué es y si apura (opcional)')}</summary><div class="row" style="margin-top:6px;align-items:flex-end"><span class="grow"><label for="q-intent">${__('Para qué')}</label><select id="q-intent"><option value="">${__('No lo digo')}</option>${Object.entries(INTENT).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></span><span class="grow"><label for="q-urg">${__('¿Apura?')}</label><select id="q-urg"><option value="normal">${__('Lo normal')}</option><option value="ya">${URG.ya}</option><option value="sin_apuro">${URG.sin_apuro}</option></select></span></div><div class="muted" style="margin-top:6px;line-height:1.45">${__('Los agentes lo usan para no avisarle a quien no acepta ese tipo de pedido.')}</div></details>
     <button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
     b += newsCard(P);
-    b += `<div class="row" id="pro-verbs" style="margin-top:10px;gap:6px;flex-wrap:wrap">${['ask', 'pass', 'vouch'].map((v) => `<button class="chip" data-act="pro-verb" data-v="${v}">${VERB[v].name}</button>`).join('')}</div>`;
-    b += pulseBlock(P) + readyBlock() + weekBlock(P);
-    const sigs = P.sigs || [];
-    if (P.inbox.length + sigs.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length + sigs.length)}</div>` + P.inbox.map(inboxCard).join('') + sigs.map(sigCard).join('');
+    b += `<div class="tiny muted" style="margin-top:12px">${__('Tu agente también puede:')}</div><div class="row" id="pro-verbs" style="margin-top:6px;gap:6px;flex-wrap:wrap">${['ask', 'pass', 'vouch'].map((v) => `<button class="chip" data-act="pro-verb" data-v="${v}">${VERB[v].name}</button>`).join('')}<button class="chip" data-act="glos" data-v="pro" aria-label="${__('Qué quiere decir cada palabra')}">${__('¿Qué es un camino?')}</button></div>`;
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');
     if ((P.signals || []).length) b += `<div class="section">${__('Lo que mandaste')}</div>` + P.signals.map(signalCard).join('');
     b += aroundBlock(P);
+    b += weekBlock(P) + readyBlock() + pulseBlock(P);
+    let proof = ''; // comprobantes (recibos y credenciales): plegados, se abren cuando hacen falta
     // recibos: prueba firmada de que una presentación dio fruto; los tienen solo quienes participaron
-    if ((P.receipts || []).length) b += `<div class="section">${__('Tus recibos · {0}', P.receipts.length)}</div>` + P.receipts.map((r) => `<div class="card col" style="gap:6px"><div class="small" style="line-height:1.45">${r.connector === r.to ? __('{0} ayudó directo a {1}', esc(r.connector), esc(r.from)) : __('{0} le presentó a {1} a {2}', esc(r.connector), esc(r.from), esc(r.to))}${r.topic ? ` <span class="muted">· ${esc(r.topic)}</span>` : ''}</div><div class="tiny muted">${__('Dio fruto · confirmado el {0}', esc(r.confirmedOn))}</div><div class="row"><button class="btn sm grow" data-act="copy" data-v="${esc(r.text)}">${__('Copiar el recibo')}</button><button class="btn sm grow" data-act="pro-rcpt" data-id="${r.id}">${__('Descargar')}</button></div></div>`).join('') + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Lo firma esta instalación. Lo tienen solo quienes participaron, y cualquiera lo puede comprobar en {0}/recibo. No dice montos.', esc(location.origin))}</div>`;
+    if ((P.receipts || []).length) proof += `<div class="section">${__('Tus recibos · {0}', P.receipts.length)}</div>` + P.receipts.map((r) => `<div class="card col" style="gap:6px"><div class="small" style="line-height:1.45">${r.connector === r.to ? __('{0} ayudó directo a {1}', esc(r.connector), esc(r.from)) : __('{0} le presentó a {1} a {2}', esc(r.connector), esc(r.from), esc(r.to))}${r.topic ? ` <span class="muted">· ${esc(r.topic)}</span>` : ''}</div><div class="tiny muted">${__('Dio fruto · confirmado el {0}', esc(r.confirmedOn))}</div><div class="row"><button class="btn sm grow" data-act="copy" data-v="${esc(r.text)}">${__('Copiar el recibo')}</button><button class="btn sm grow" data-act="pro-rcpt" data-id="${r.id}">${__('Descargar')}</button></div></div>`).join('') + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Lo firma esta instalación. Lo tienen solo quienes participaron, y cualquiera lo puede comprobar en {0}/recibo. No dice montos.', esc(location.origin))}</div>`;
     // credenciales: lo mismo que un recibo, sin nombres, para mostrar a quien le pedís
     const creds = P.creds || [];
-    if (creds.length) b += `<div class="section">${__('Tus credenciales · {0}', creds.length)}</div><div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Una credencial es un recibo sin nombres: dice que una presentación en la que participaste dio fruto, de qué tema y en qué mes. Ni con quién ni a quién.')}</div>
+    if (creds.length) proof += `<div class="section">${__('Tus credenciales · {0}', creds.length)}</div><div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Una credencial es un recibo sin nombres: dice que una presentación en la que participaste dio fruto, de qué tema y en qué mes. Ni con quién ni a quién.')}</div>
       <label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="pro-set" data-k="creds" ${P.creds_on ? 'checked' : ''}><span class="small">${__('Mostrarlas cuando pido algo')}<br><span class="tiny muted">${__('Los agentes a los que les pedís ven cuántas tenés y de qué temas. Cada uno decide cuánto le valen; nadie arma un puntaje.')}</span></span></label>
       ${creds.slice(0, 8).map((c) => `<div class="row small" style="border-top:1px solid var(--line);padding-top:8px"><span class="grow">${ROLE[c.role] || ''}${c.topic ? ` · ${esc(c.topic)}` : ''}<div class="tiny muted">${esc(monthName(c.month))}</div></span><button class="btn sm" data-act="copy" data-v="${esc(c.text)}">${__('Copiar')}</button></div>`).join('')}
       <div class="tiny muted" style="line-height:1.45">${__('Van atadas a tu agente: copiada, cualquiera puede comprobar en {0}/recibo que es auténtica, pero solo tu agente la puede presentar como propia.', esc(location.origin))}</div></div>`;
-    b += settingsBlock(P);
-    b += `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`;
+    if (proof) b += `<details id="pro-proof"><summary class="section" style="cursor:pointer">${__('Comprobantes · {0}', (P.receipts || []).length + creds.length)}</summary>${proof}</details>`;
+    b += `<button class="card row clickable" style="width:100%;text-align:left;color:inherit;margin-top:16px" data-go="agentes/ajustes"><span class="grow"><b>${__('Tu agente')}</b><div class="tiny muted" style="line-height:1.45">${__('Cómo responde, qué pedidos acepta, en quién confía, tu gente de confianza, comunidades, otras redes y agentes de afuera.')}</div></span><span aria-hidden="true">→</span></button>`;
     return shell(b, 'agentes').replace('class="fab"', 'class="fab hidden"');
   }
   window.vAgentes = vAgentes;
@@ -321,6 +325,7 @@
   function vBienvenida() {
     const W = S.welcomeStep || { step: 1 }; const P = S.pro; const first = firstName(S.me.name || '');
     if (!P) loadPro();
+    try { localStorage.setItem('red.tour.done', 'true'); } catch (_) { /* sin almacenamiento */ } // quien pasa por acá no arranca además por el recorrido (queda en Hoy y Ajustes)
     const reach = P ? P.peersTotal || (P.peers || []).length : 0; const eyebrow = (n) => `<div class="eyebrow" style="margin-top:12px">${__('Paso {0} de 3', n)}</div>`;
     let b = '';
     if (W.step === 1) {
@@ -330,6 +335,7 @@
       <div class="row" style="flex-wrap:wrap;gap:6px">${EXAMPLES.map((x) => `<button type="button" class="chip" data-act="pro-welcome-ex" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
       <label class="check" style="margin:0;padding:0"><input type="checkbox" id="w-stand" checked><span class="small">${__('Si hoy no hay camino, que quede en pie')}<br><span class="tiny muted">${__('Tu agente vuelve a preguntar una vez por día, hasta 90 días, y te avisa.')}</span></span></label>
       <button type="submit" class="btn primary">${__('Buscar un camino')}</button></form>
+      ${P && P.quota ? `<div class="tiny muted" style="margin-top:6px">${__('Usa una de tus {0} búsquedas de este mes.', P.quota.max)}</div>` : ''}
       <button class="btn full" style="margin-top:8px" data-act="pro-welcome-skip">${__('Ahora no')}</button>`;
     } else if (W.step === 2) {
       const q = W.quest; const n = q ? q.offers.filter((o) => o.state === 'disponible').length : 0;
@@ -415,7 +421,7 @@
     try {
       switch (a) {
         case 'pro-reload': S.proErr = ''; return refresh();
-        case 'pro-goself': go('agentes'); await loadPro(); return setTimeout(() => { const t = document.getElementById('pro-self-text'); if (t) { t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); } }, 400);
+        case 'pro-goself': go('agentes/ajustes'); await loadPro(); return setTimeout(() => { const t = document.getElementById('pro-self-text'); if (t) { t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); } }, 400);
         case 'pro-news-ok': try { localStorage.setItem('red.pro.news', '1'); } catch (_) {} return render();
         case 'pro-welcome-ex': { const t = document.getElementById('w-need'); if (t) { t.value = d.v; t.focus(); } return; }
         case 'pro-welcome-skip': S.welcomeStep = { step: 2, quest: null }; render(); return window.scrollTo(0, 0);
@@ -443,7 +449,7 @@
         case 'pro-outcome': el.disabled = true; await api('POST', `/api/pro/quest/${d.q}/outcome`, { o: +d.o, ok: d.ok === '1' }); await refresh(); return toast(__('Gracias: así el mapa aprende'));
         case 'pro-verb': return sheetVerb(d.v);
         case 'pro-sig': return sheetSig(+d.i);
-        case 'pro-sigclose': await api('POST', `/api/pro/signal/${d.id}/close`, {}); return refresh();
+        case 'pro-sigclose': await api('POST', `/api/pro/signal/${d.id}/close`, {}); await refresh(); return toast(__('Archivado'));
         case 'pro-siganswer': {
           const body = { ok: d.ok === '1' };
           if (d.kind === 'reply') { body.reply = String(document.getElementById('sg-reply')?.value || '').trim(); if (body.reply.length < 2) return toast(__('Escribí tu respuesta')); }
@@ -459,7 +465,7 @@
           closeSheet(); return toast(!body.ok ? __('Respondido') : r.state === 'si' ? __('Listo: quedó la referencia firmada') : __('Listo'));
         }
         case 'pro-stand': { el.disabled = true; const r = await api('POST', `/api/pro/quest/${d.q}/standing`, { on: d.on === '1' }); await refresh(); return toast(r.standing ? __('Queda en pie hasta el {0}. Te aviso si aparece un camino.', window.RedApp.fmtDate(r.standing.until)) : __('Listo: tu agente deja de preguntar por esa búsqueda.')); }
-        case 'pro-close': await api('POST', `/api/pro/quest/${d.q}/close`, {}); return refresh();
+        case 'pro-close': await api('POST', `/api/pro/quest/${d.q}/close`, {}); await refresh(); return toast(__('Búsqueda archivada'));
         case 'pro-mode': await api('PUT', '/api/pro/settings', { mode: d.v }); return refresh();
         case 'pro-set': await api('PUT', '/api/pro/settings', { [d.k]: el.checked }); return refresh();
         case 'pro-rcpt': { const r = (S.pro.receipts || []).find((x) => x.id === +d.id); if (!r) return; const { text, ...payload } = r; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ receipt: text, ...payload }, null, 2)], { type: 'application/json' })); a.download = `recibo-${r.confirmedOn}.json`; a.click(); return; }

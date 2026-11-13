@@ -29,6 +29,8 @@ const ASK_MS = 72 * 3600e3, AVAIL_MS = 14 * 864e5, ACCEPT_MS = 21 * 864e5;
 // que dura "lo que busca" alguien). Nunca en el momento en que cambia una red: así un camino nuevo no dice cuándo
 // apareció la persona. Como mucho 3 a la vez por persona.
 const STAND_MS = 90 * 864e5, STAND_EVERY_MS = 24 * 3600e3, STAND_MAX = 3;
+const STAND_LIFE_MS = 180 * 864e5; // renovando, una misma búsqueda sigue en pie como mucho 180 días: no es una consulta permanente
+const REMOTE_MONTH = 30, REMOTE_OFFERS = 10; // por un vínculo con otra instalación: pedidos por mes, y caminos que se guardan por pedido
 const QUEST_BASE = 3, QUEST_MAX = 10; // búsquedas por mes: base, y tope con lo ganado ayudando
 const PAIR_CAP = 20; // consultas por mes de una persona al agente de otra
 const DUP = 0.6; // parecido (Jaccard) a partir del cual dos pedidos cuentan como el mismo
@@ -159,7 +161,8 @@ const topicOf = (c) =>core.norm(((c && c.rubros) || []).filter((r) => r && r.nam
 // Tema de un pedido, entre los temas en los que ya hay historial
 function topicFor(need, topics) { const nw = new Set(toks(need)); let best = '', n = 0; (topics || []).forEach((t) => { const k = toks(t).filter((x) => nw.has(x)).length; if (k > n) { n = k; best = t; } }); return best; }
 // ¿Sigue en pie? (la dejaron en pie y todavía no venció)
-const standingOn = (q, now = Date.now()) => !!(q && !q.closed && q.standing && Date.parse(q.standing.until) > now);
+const DONE_STATES = ['hecha', 'fruto', 'sin_fruto'];
+const standingOn = (q, now = Date.now()) => !!(q && !q.closed && q.standing && Date.parse(q.standing.until) > now && !(q.offers || []).some((o) => DONE_STATES.includes(o.state))); // ya hubo una presentación: no hay nada que esperar
 // ¿Le toca la vuelta de hoy?
 const standingDue = (q, now = Date.now()) => standingOn(q, now) && now - (Date.parse(q.standing.checkedAt) || 0) >= STAND_EVERY_MS;
 const VISIBLE = new Set(['disponible', 'elegida', 'aceptada', 'hecha', 'fruto', 'sin_fruto', 'rechazada', 'vencida']);
@@ -346,6 +349,10 @@ module.exports = function makeAgents(d) {
   const NOISE = process.env.PRO_NOISE != null ? +process.env.PRO_NOISE : 0.08;
   const SYNC_MS = process.env.PRO_SYNC_MS != null ? +process.env.PRO_SYNC_MS : 60e3; // cada cuánto se le pregunta a otra instalación por una búsqueda
   const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
+  // De a uno por clave (un solo proceso): dos pedidos a la vez de la misma persona no pasan los dos el mismo cupo, y dos
+  // respuestas sobre el mismo pedido no se pisan.
+  const queues = new Map();
+  const serial = (key, fn) => { const prev = queues.get(key) || Promise.resolve(); const run = prev.catch(() => {}).then(fn); const tail = run.catch(() => {}); queues.set(key, tail); tail.then(() => { if (queues.get(key) === tail) queues.delete(key); }); return run; };
   const enabled = async () => !!(await adminSetting('pro'));
   const isRemote = (n) => String(n)[0] === 'r';
   const uidOf = (n) => +String(n).slice(1);
@@ -377,7 +384,7 @@ module.exports = function makeAgents(d) {
   const credsOf = async (node) => (await gq(`SELECT id, data FROM items WHERE kind='cred' AND data->>'owner'=$1 ORDER BY id DESC LIMIT 50`, [node])).rows.map((r) => ({ id: r.id, text: r.data.text, ...r.data.payload })).filter((c) => credFresh(c));
   // Lo que muestra quien pide, si eligió mostrarlo: a los de acá se les dice cuántas y de qué temas (la base ya sabe que
   // son suyas); a otra instalación viajan firmadas para ella.
-  const shownBy = async (node) => (isRemote(node) || !(await prefs(node)).creds ? null : shownOf(await credsOf(node)));
+  const shownBy = async (node) => { if (isRemote(node) || !(await prefs(node)).creds) return null; const s = shownOf(await credsOf(node)); return { ...s, own: s.n }; };
   const presentTo = async (node, aud) => { const k = await agentKey(node); return (await credsOf(node)).slice(0, CRED_SHOW).map((c) => present(k, c.text, normAud(aud))); };
   // La clave con la que firma otra instalación (se pide una vez por hora, como mucho)
   const peerKeys = new Map();
@@ -392,9 +399,11 @@ module.exports = function makeAgents(d) {
   async function shownFrom(link, list) {
     if (!Array.isArray(list) || !list.length || !link.url) return null;
     const me = normAud(process.env.APP_ORIGIN || (await adminSetting('origin')) || ''); if (!me) return null;
-    const ours = (await receiptKey()).pub; const theirs = await peerKey(link); const seen = new Set(); const ok = [];
-    for (const t of list.slice(0, CRED_SHOW)) { if (typeof t !== 'string' || t.length > 4000) continue; const p = checkPresentation(ours, t, me) || (theirs && checkPresentation(theirs, t, me)); if (p && !seen.has(p.id)) { seen.add(p.id); ok.push(p); } }
-    return ok.length ? shownOf(ok) : null;
+    // own: las que firmó esta instalación. Las de la otra suman confianza de entrada, pero no alcanzan para saltear la
+    // regla de quien recién empieza: si no, cualquier instalación se firmaría las suyas.
+    const ours = (await receiptKey()).pub; const theirs = await peerKey(link); const seen = new Set(); const ok = []; const checkedOurs = new Set();
+    for (const t of list.slice(0, CRED_SHOW)) { if (typeof t !== 'string' || t.length > 4000) continue; const mine = checkPresentation(ours, t, me); const p = mine || (theirs && checkPresentation(theirs, t, me)); if (p && !seen.has(p.id)) { seen.add(p.id); ok.push(p); if (mine) checkedOurs.add(p.id); } }
+    return ok.length ? { ...shownOf(ok), own: ok.filter((p) => checkedOurs.has(p.id)).length } : null;
   }
   const receiptsOf = async (node) => (await rowsOf('receipt')).filter((r) => (r.parties || []).includes(node)).sort((a, b) => b.id - a.id).map((r) => ({ id: r.id, text: r.text, ...r.payload }));
 
@@ -586,7 +595,7 @@ module.exports = function makeAgents(d) {
     const slots = [];
     const remoteAsk = async (node, via, hop) => {
       const l = ctx.P.get(node).link;
-      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '', brief: ctx.brief, ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && r.qid) return { remote: { node, via, qid: r.qid }, offers: (r.offers || []).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
+      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '', brief: ctx.brief, ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && Number.isInteger(r.qid)) return { remote: { node, via, qid: r.qid }, offers: (Array.isArray(r.offers) ? r.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
       catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
       return null;
     };
@@ -640,9 +649,10 @@ module.exports = function makeAgents(d) {
     if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
     // credenciales: las que eligió mostrar quien pide (o las que llegaron, ya comprobadas, de otra instalación)
     const shown = opts.shown || (opts.behalf ? null : await shownBy(asker)); Object.assign(ctx, { asker, shown, bonus: credBonus(shown && shown.n) });
-    if (!isRemote(asker) || ctx.P.get(asker)?.link?.guest) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
-    const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !(shown && shown.n) && (await newcomer(asker, ctx))); // quien muestra una credencial ya no llega a un solo salto
-    const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, ...(shown && shown.n ? { shown } : {}), at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
+    if (isRemote(asker) && !ctx.P.get(asker)?.link?.guest) { if ((await quotaOf(asker, Q)).used >= REMOTE_MONTH) throw fail('Esa red ya hizo sus pedidos de este mes.', 429); }
+    else { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
+    const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !(shown && shown.own) && (await newcomer(asker, ctx))); // quien muestra una credencial firmada acá ya no llega a un solo salto
+    const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, ...(shown && shown.n ? { shown: { n: shown.n, topics: shown.topics } } : {}), at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => askDecision(o.holder, quest, o, 'pre'));
     return quest;
   }
@@ -652,7 +662,9 @@ module.exports = function makeAgents(d) {
     const Q = await quests(); const q = Q.find((x) => x.id === +qid && x.from === asker && !x.closed); if (!q || isRemote(asker)) throw fail('Esa búsqueda ya no existe.', 404);
     if (!on) { delete q.standing; await save('quest', q.id, q); return { ok: true, standing: null }; }
     if (!standingOn(q) && Q.filter((x) => x.from === asker && !x.closed && standingOn(x)).length >= STAND_MAX) throw fail(`Podés tener hasta ${STAND_MAX} búsquedas en pie. Dejá de buscar alguna para sumar otra.`, 409);
-    const now = Date.now(); q.standing = { since: (q.standing && q.standing.since) || new Date(now).toISOString(), until: new Date(now + STAND_MS).toISOString(), checkedAt: (q.standing && q.standing.checkedAt) || new Date(now).toISOString() };
+    const now = Date.now(); const since = (q.standing && q.standing.since) || new Date(now).toISOString(); const until = Math.min(now + STAND_MS, Date.parse(since) + STAND_LIFE_MS);
+    if (until <= now) throw fail('Esa búsqueda ya estuvo en pie todo lo que se puede. Si sigue haciendo falta, buscá de nuevo.', 409);
+    q.standing = { since, until: new Date(until).toISOString(), checkedAt: (q.standing && q.standing.checkedAt) || new Date(now).toISOString() };
     await save('quest', q.id, q); return { ok: true, standing: { until: q.standing.until.slice(0, 10) } };
   }
   // La vuelta diaria: se les pregunta de nuevo a los agentes de esta instalación. Solo se suma un camino si es nuevo de
@@ -671,7 +683,10 @@ module.exports = function makeAgents(d) {
     if (add.some((o) => o.state === 'disponible')) notify(asker, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
     return add.length;
   }
-  const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength, state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || null, why: ro.why || '' });
+  // Lo que contesta otra instalación se guarda solo con la forma esperada: estados conocidos, textos cortos de una línea
+  const remoteOk = (ro) => !!ro && Number.isInteger(ro.id) && ro.id > 0 && VISIBLE.has(ro.state);
+  const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength === 'cercano' ? 'cercano' : 'conocido', state: ro.state, deadline: typeof ro.deadline === 'string' && !isNaN(Date.parse(ro.deadline)) ? new Date(Date.parse(ro.deadline)).toISOString() : null,
+    revealed: ro.revealed && typeof ro.revealed === 'object' ? { holder: oneLine(ro.revealed.holder, 80), target: oneLine(ro.revealed.target, 80) } : null, why: oneLine(ro.why, 200) });
 
   // --- lo que ve cada uno ---
   const firstOf = (o) => (o.via && o.via[0]) || o.holder; // por quién sale el camino desde quien busca
@@ -687,7 +702,7 @@ module.exports = function makeAgents(d) {
     // los eslabones después del primero: quien responde por vos → … → quien presenta, y el salto de más de otra red
     const chain = [...(o.via || []), o.holder]; const links = chain.slice(1).map((n, i) => { const r = ctx.L.get(chain[i] + '>' + n); return r ? trustOf(r) : null; });
     if (o.far) links.push(null);
-    return { ...out, by: name, reason: reasonOf(row, name, { topic }), trust: Math.round(100 * trust), rank: offerScore(trust, links), waiting: o.state === 'elegida' ? ctx.P.get(o.via && o.via.length && !(o.vouch || {})[o.via[0]] ? o.via[0] : o.holder)?.name || '' : '' };
+    return { ...out, by: name, reason: reasonOf(row, name, { topic }), trust: Math.round(100 * trust), rank: offerScore(trust, links), waiting: o.state === 'elegida' ? name : '' }; // a quién se espera: siempre el primero del camino (a dos saltos, quien presenta no se nombra hasta que la presentación está hecha)
   }
   // Lo que le toca decidir a `uid`
   async function inboxOf(uid, Q, ctx) {
@@ -725,7 +740,7 @@ module.exports = function makeAgents(d) {
       })() : {}),
       enabled: true, ...pf, standMax: STAND_MAX, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, peersTotal: all.length, community: !!ctx.P.get(me)?.community, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
-      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
+      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       sigs: await sigInbox(uid, SG, ctx.P), signals: signalsOf(me, SG, ctx.P), verbMonth: Object.fromEntries(VERBS.map((v) => [v, { used: SG.filter((s) => s.from === me && s.verb === v && String(s.date || '').slice(0, 7) === localDate().slice(0, 7)).length, max: VERB_MONTH[v] }])), around: await around(uid, ctx.P),
       week: await weekFor(uid, { ...ctx, Q, SG }),
       receipts: await receiptsOf(me), creds: (await credsOf(me)).map(({ id, text, role, topic, month }) => ({ id, text, role, topic, month })), creds_on: pf.creds,
@@ -797,8 +812,7 @@ module.exports = function makeAgents(d) {
     const skip = []; for (const n of [q.from, ...(o.via || [])]) { const c = await contactFor(uid, n, ctx.P); if (c) skip.push(c); }
     const seeker = isRemote(q.from) ? null : await knownKeys(uidOf(q.from));
     const c = cand && !skip.includes(cand) ? await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id=$1`, [cand])).rows.map((r) => ({ id: r.id, ...r.data }))[0]) : null;
-    if (!c || !pickable(c)) throw fail('Elegí a quién de tu red presentarías.');
-    if (seeker && seeker.size && contactKeys(c).some((k) => seeker.has(k))) throw fail('A esa persona ya la tiene quien busca: elegí a otra.');
+    if (!c || !pickable(c) || (seeker && seeker.size && contactKeys(c).some((k) => seeker.has(k)))) throw fail('Con esa persona no se puede armar este camino: elegí a otra.');
     await runAs(uid, async () => {
       if (what && !c.canHelp) { await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1 AND kind='contact'`, [c.id, { canHelp: what }]); c.canHelp = what; }
       const m = await metIn(); const vig = await vigIn(m);
@@ -867,14 +881,14 @@ module.exports = function makeAgents(d) {
     for (const [r, pending] of due) {
       const res = await pending; if (!res) continue;
       try {
-        for (const ro of res.offers || []) {
-          const cur = q.offers.find((o) => o.remote && o.holder === r.node && o.remote.q === r.qid && o.remote.o === ro.id);
-          if (!cur) { q.offers.push({ id: Math.max(0, ...q.offers.map((o) => o.id)) + 1, ...fromRemote(r.node, r.via, r.qid, ro) }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
+        for (const ro of (Array.isArray(res.offers) ? res.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS)) {
+          const cur = q.offers.find((o) => o.remote && o.holder === r.node && o.remote.q === r.qid && o.remote.o === ro.id); const n = fromRemote(r.node, r.via, r.qid, ro);
+          if (!cur) { if (q.offers.filter((o) => o.remote && o.holder === r.node).length >= REMOTE_OFFERS) continue; q.offers.push({ id: Math.max(0, ...q.offers.map((o) => o.id)) + 1, ...n }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
           if (['fruto', 'sin_fruto'].includes(cur.state)) continue;
-          const was = cur.state; Object.assign(cur, { state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || cur.revealed || null, why: ro.why || '' });
-          if (was !== 'hecha' && ro.state === 'hecha') cur.doneAt = new Date().toISOString();
-          if (was !== 'hecha' && ro.state === 'hecha') { await bump(ctx.L, q.from, firstOf(cur), 'kept'); notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', ro.revealed?.holder || '', ro.revealed?.target || '') }); }
-          if (!['rechazada', 'vencida'].includes(was) && ['rechazada', 'vencida'].includes(ro.state) && !/prefirió que no|pasar el pedido/.test(ro.why || '')) await bump(ctx.L, q.from, firstOf(cur), 'broken');
+          const was = cur.state; Object.assign(cur, { state: n.state, deadline: n.deadline, revealed: n.revealed || cur.revealed || null, why: n.why });
+          // "hecha" cuenta (y suma confianza) solo para un camino que quien busca eligió: la otra red no se la da sola
+          if (was !== 'hecha' && ro.state === 'hecha') { cur.doneAt = new Date().toISOString(); if (cur.pickedAt) { await bump(ctx.L, q.from, firstOf(cur), 'kept'); notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', n.revealed?.holder || '', n.revealed?.target || '') }); } }
+          if (!['rechazada', 'vencida'].includes(was) && ['rechazada', 'vencida'].includes(ro.state) && !/prefirió que no|pasar el pedido/.test(n.why || '')) await bump(ctx.L, q.from, firstOf(cur), 'broken');
         }
       } catch (e) { console.error('red de agentes: no pude traer el estado de otra red:', e.message); }
     }
@@ -916,6 +930,7 @@ module.exports = function makeAgents(d) {
     await gq(`DELETE FROM items WHERE kind='questlog' AND created_at < now() - interval '60 days'`);
     // lo que ya no sirve: preguntas, oportunidades y referencias viejas (una referencia vale 90 días) y viajes que pasaron
     await gq(`DELETE FROM items WHERE kind='signal' AND created_at < now() - interval '100 days'`);
+    await gq(`DELETE FROM items WHERE kind='quest' AND data->>'from' LIKE 'r%' AND created_at < now() - interval '180 days'`); // los pedidos de otras redes no se guardan para siempre
     await gq(`DELETE FROM items WHERE kind='tripshare' AND data->>'to' < $1`, [localDate()]);
   }
 
@@ -931,6 +946,7 @@ module.exports = function makeAgents(d) {
     return j;
   }
   async function newLink(uid, origin, contactId) {
+    if ((await links()).filter((l) => +l.owner === uid && l.status === 'pendiente').length >= 10) throw fail('Tenés 10 códigos sin usar. Desconectá alguno para generar otro.', 409);
     const token = crypto.randomBytes(18).toString('base64url'); const code = Buffer.from(JSON.stringify({ u: origin, t: token })).toString('base64url');
     const l = await create('fedlink', { owner: uid, status: 'pendiente', tokenHash: sha256(token), code, contactId: +contactId || null, createdAt: new Date().toISOString() });
     return { id: l.id, code };
@@ -967,7 +983,7 @@ module.exports = function makeAgents(d) {
   async function fedAsk(link, b) {
     if (!(await enabled())) throw fail('PRO apagado', 403);
     const behalf = link.guest ? '' : String(b.behalf || '').slice(0, 80); // por una puerta pide una sola persona: no hay "en nombre de"
-    const q = await createQuest('r' + link.id, b.need, { brief: b.brief, shown: behalf ? null : await shownFrom(link, b.creds), behalf, maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
+    const q = await askS('r' + link.id, b.need, { brief: b.brief, shown: behalf ? null : await shownFrom(link, b.creds), behalf, maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
     const ctx = { P: await people(), L: await ledger() };
     return { qid: q.id, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
   }
@@ -1006,7 +1022,7 @@ module.exports = function makeAgents(d) {
     }
     const s = await create('signal', { verb, from: me, text, ...extra, at: new Date().toISOString(), date: localDate(), to });
     const name = P.get(me)?.name || 'Alguien'; const body = text.slice(0, 110);
-    to.forEach((x) => notify(x.node, verb === 'ask' ? { title: tx('{0} le pregunta a su gente', name), body, tag: 'sig-' + s.id } : verb === 'pass' ? { title: tx('{0} pasa una oportunidad', name), body, tag: 'sig-' + s.id } : { title: tx('{0} te pide que respondas por {1}', name, String(name).split(/\s+/)[0]), body: tx('Ante {0}: {1}', extra.audience, body), tag: 'sig-' + s.id }));
+    to.forEach((x) => notify(x.node, verb === 'ask' ? { title: tx('{0} le pregunta a su gente', name), body, tag: 'sig-' + s.id } : verb === 'pass' ? { title: tx('{0} pasa una oportunidad', name), body, tag: 'sig-' + s.id } : { title: tx('{0} te pide una referencia', name), body: tx('Ante {0}: {1}', extra.audience, body), tag: 'sig-' + s.id }));
     return { id: s.id };
   }
   async function answerSignal(uid, id, b = {}) {
@@ -1059,8 +1075,10 @@ module.exports = function makeAgents(d) {
     if (!(await enabled())) return; const me = U(uid); const today = localDate();
     const mine = (await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='trip' AND (data->>'share')::boolean IS TRUE`)).rows.map((r) => ({ trip: r.id, city: r.data.city || '', country: r.data.country || '', from: r.data.from || '', to: r.data.to || r.data.from || '' })))).filter((t) => tripOk(t) && t.to >= today);
     const key = (t) => [t.trip, t.city, t.country, t.from, t.to].join('|'); const want = new Map(mine.map((t) => [key(t), t]));
-    for (const r of (await gq(`SELECT id, data FROM items WHERE kind='tripshare' AND data->>'owner'=$1`, [me])).rows) { if (want.has(key(r.data))) want.delete(key(r.data)); else await gq(`DELETE FROM items WHERE id=$1 AND kind='tripshare'`, [r.id]); }
-    const fresh = [...want.values()]; for (const t of fresh) await create('tripshare', { owner: me, ...t });
+    const told = new Set(); // viajes que ya se avisaron: cambiarles la fecha o la ciudad no vuelve a avisar
+    for (const r of (await gq(`SELECT id, data FROM items WHERE kind='tripshare' AND data->>'owner'=$1`, [me])).rows) { told.add(r.data.trip); if (want.has(key(r.data))) want.delete(key(r.data)); else await gq(`DELETE FROM items WHERE id=$1 AND kind='tripshare'`, [r.id]); }
+    const added = [...want.values()]; for (const t of added) await create('tripshare', { owner: me, ...t });
+    const fresh = added.filter((t) => !told.has(t.trip));
     if (!announce || !fresh.length) return;
     const P = await people(); const name = P.get(me)?.name || ''; const t = fresh[0];
     peersOf(me, P).filter((p) => !isRemote(p) && closeTo(me, p, P)).slice(0, 25).forEach((p) => notify(p, { title: tx('{0} va a estar en {1}', name, t.city || t.country), body: t.from === t.to ? tx('El {0}. Lo ves en la red de agentes.', t.from) : tx('Del {0} al {1}. Lo ves en la red de agentes.', t.from, t.to), tag: 'trip-' + me + '-' + t.trip }));
@@ -1069,7 +1087,9 @@ module.exports = function makeAgents(d) {
     const me = U(uid); const today = localDate(); const peers = new Set(peersOf(me, P).filter((p) => !isRemote(p))); if (!peers.size) return [];
     const rows = (await gq(`SELECT data FROM items WHERE kind='tripshare'`)).rows.map((r) => r.data).filter((t) => peers.has(t.owner) && tripOk(t) && t.to >= today); if (!rows.length) return [];
     const mine = await runAs(uid, async () => ({ trips: (await pool.query(`SELECT data FROM items WHERE kind='trip'`)).rows.map((r) => r.data).filter((t) => String(t.to || t.from || '') >= today), cities: (await pool.query(`SELECT data->>'city' AS city FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND COALESCE(data->>'city','') <> ''`)).rows.map((r) => core.norm(r.city)) }));
-    return rows.map((t) => ({ t, both: mine.trips.some((m) => overlap(m, t)) })).filter((x) => x.both || closeTo(me, x.t.owner, P))
+    // a quien solo comparte una comunidad se le muestra si coinciden en la misma ciudad (el país solo no alcanza)
+    const sameCity = (m, t) => !!core.norm(t.city) && core.norm(m.city) === core.norm(t.city);
+    return rows.map((t) => ({ t, both: mine.trips.some((m) => overlap(m, t)), city: mine.trips.some((m) => overlap(m, t) && sameCity(m, t)) })).filter((x) => closeTo(me, x.t.owner, P) || x.city)
       .map(({ t, both }) => ({ name: P.get(t.owner)?.name || '', city: t.city, country: t.country, from: t.from, to: t.to, both, there: t.city ? mine.cities.filter((c) => c === core.norm(t.city)).length : 0 }))
       .sort((a, b) => String(a.from).localeCompare(String(b.from))).slice(0, 20);
   }
@@ -1104,7 +1124,9 @@ module.exports = function makeAgents(d) {
     if (!(await enabled())) return null;
     return { wpp: ['0.1', WPP_VERSION], installation: origin, features: ['receipts', 'credentials', 'doors', 'brief', 'standing'], limits: { hops: 2, asksPerMonth: QUEST_BASE, pairAsksPer30Days: PAIR_CAP, needChars: [8, 300] }, keys: { receipts: { alg: 'Ed25519', key: b64u(rawPub((await receiptKey()).pub)), pem: (await receiptKey()).pub } }, verify: origin + '/api/public/receipts/verify' };
   }
-  const doorQuests = async (link) => { const ctx = { P: await people(), L: await ledger() }; const mine = (await quests()).filter((q) => q.from === 'r' + link.id && !q.closed).sort((a, b) => b.id - a.id).slice(0, 20); for (const q of mine) await sync(q, ctx); return mine.map((q) => ({ id: q.id, need: q.need, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)), waiting: q.offers.some((o) => o.state === 'preguntando') })); };
+  const doorQuests = async (link) => { const ctx = { P: await people(), L: await ledger() }; const mine = (await quests()).filter((q) => q.from === 'r' + link.id && !q.closed).sort((a, b) => b.id - a.id).slice(0, 20); for (const q of mine) await sync(q, ctx); return mine.map((q) => ({ id: q.id, need: q.need, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) })); };
+  // Sin camino a la vista se dice siempre lo mismo: si no, la respuesta contaría si la red del dueño encajó antes de que él decida
+  const NO_PATH = 'No paths yet. Owners are usually asked before anything is answered, so one may appear later: check list_paths. No answer never means nobody.';
   const doorLine = (o) => `  - path ${o.id}: ${o.hops} hop${o.hops > 1 ? 's' : ''}, ${o.strength === 'cercano' ? 'close relationship' : 'acquaintance'}, ${DOOR_STATE[o.state] || o.state}${o.revealed ? ` — introduced to ${o.revealed.target} by ${o.revealed.holder}` : ''}`;
   // Una herramienta llamada por la puerta → { text } o { error }
   async function doorCall(link, name, a = {}) {
@@ -1112,14 +1134,20 @@ module.exports = function makeAgents(d) {
       await touchDoor(link);
       if (name === 'find_path') {
         const r = await fedAsk(link, { need: a.need, hop: 1, brief: { intent: a.intent, urgency: a.urgency } }); const q = (await doorQuests(link)).find((x) => x.id === r.qid);
-        return { text: `Ask ${r.qid} sent.\n` + (q && q.offers.length ? q.offers.map(doorLine).join('\n') + '\nUse pick_path on an available path.' : q && q.waiting ? 'No paths yet: the owner is asked before anything is answered. Check list_paths later.' : 'No path for now. No answer never means nobody.') };
+        return { text: `Ask ${r.qid} sent.\n` + (q && q.offers.length ? q.offers.map(doorLine).join('\n') + '\nUse pick_path on an available path.' : NO_PATH) };
       }
-      if (name === 'list_paths') { const qs = await doorQuests(link); return { text: qs.length ? qs.map((q) => `[ask ${q.id}] "${q.need}"\n` + (q.offers.length ? q.offers.map(doorLine).join('\n') : q.waiting ? '  - no paths yet: the owner is deciding' : '  - no paths')).join('\n') : 'No asks yet. Use find_path.' }; }
-      if (name === 'pick_path') { await pick('r' + link.id, a.ask, a.path); return { text: 'Picked. The introducer has 48 hours to accept and then asks the third person, who decides for themselves. Check list_paths.' }; }
-      if (name === 'report_outcome') { await outcome('r' + link.id, a.ask, a.path, a.useful === true); return { text: 'Thanks: noted.' }; }
+      if (name === 'list_paths') { const qs = await doorQuests(link); return { text: qs.length ? qs.map((q) => `[ask ${q.id}] "${q.need}"\n` + (q.offers.length ? q.offers.map(doorLine).join('\n') : '  - no paths yet')).join('\n') : 'No asks yet. Use find_path.' }; }
+      if (name === 'pick_path') { await pickS('r' + link.id, a.ask, a.path); return { text: 'Picked. The introducer has 48 hours to accept and then asks the third person, who decides for themselves. Check list_paths.' }; }
+      if (name === 'report_outcome') { await outcomeS('r' + link.id, a.ask, a.path, a.useful === true); return { text: 'Thanks: noted.' }; }
       return { error: 'Unknown tool' };
     } catch (e) { if (!e.status) throw e; return { error: e.status === 429 ? 'Monthly quota used. Asks are limited so nobody can sweep a network.' : e.status === 404 ? 'That ask or path does not exist.' : e.status === 409 ? 'That path is not in a state that allows this.' : 'The ask needs more detail (8 to 300 characters, describing who you need).' }; }
   }
+
+  // las mismas operaciones, de a una por persona (cupos) o por pedido (respuestas)
+  const askS = (asker, need, opts) => serial('ask:' + asker, () => createQuest(asker, need, opts));
+  const pickS = (asker, q, o) => serial('q:' + +q, () => pick(asker, q, o));
+  const outcomeS = (asker, q, o, ok) => serial('q:' + +q, () => outcome(asker, q, o, ok));
+  const answerS = (uid, q, o, body) => serial('q:' + +q, () => answer(uid, q, o, body));
 
   // --- decidir con un toque, desde el link ---
   async function decisionFor(token) {
@@ -1154,7 +1182,7 @@ module.exports = function makeAgents(d) {
     const choice = String(b.choice || ''); if (!['yes', 'no', 'spam'].includes(choice) || (choice === 'spam' && t.k !== 'hold')) throw fail('Elegí una opción.');
     let candidate = +b.candidate || 0;
     if (t.k === 'hold' && choice === 'yes' && !candidate) candidate = (item.candidates || [])[0]?.id || 0; // un toque: la primera que propone tu agente
-    const r = await answer(t.u, t.q, t.o, { ok: choice === 'yes', spam: choice === 'spam', candidate });
+    const r = await answerS(t.u, t.q, t.o, { ok: choice === 'yes', spam: choice === 'spam', candidate });
     const done = choice === 'yes' ? (t.k === 'pre' ? 'Listo: le avisé que hay un camino.' : t.k === 'vouch' ? 'Listo: le pasaste el pedido.' : '') : choice === 'spam' ? 'Listo: lo marcaste como pedido basura.' : t.k === 'pre' ? 'Listo: no se entera de nada.' : t.k === 'vouch' ? 'Listo: no pasaste el pedido.' : 'Listo: le avisé que no encaja.';
     const selfYes = o.self && choice === 'yes';
     return { ok: true, done: selfYes ? (t.k === 'pre' ? 'Listo: sabe que podés ayudar. Si te elige, te pregunto antes de pasarle tu mail.' : 'Listo: le pasé tu nombre y tu mail.') : done, state: r.state, kind: t.k, open: t.k === 'hold' && choice === 'yes' && !o.self ? '/ok/' + token : '', target: t.k === 'hold' && choice === 'yes' ? (item.candidates.find((c) => c.id === candidate) || {}).name || '' : '' };
@@ -1164,9 +1192,9 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { weekFor, sendSignal, answerSignal, closeSignal, tripSync, newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
-    newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
+  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => sendSignal(uid, b)), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick,
+    newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pickS('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcomeS('r' + link.id, q, o, ok) };
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
