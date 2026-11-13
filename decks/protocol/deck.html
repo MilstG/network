@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>Warm Path Protocol — overview</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300..700&family=Inter:wght@400;600&display=swap">
+<style>
+* { margin: 0; }
+body { margin: 0; background: #2A2F3A; }
+section { width: 1920px; height: 1080px; overflow: hidden; position: relative; margin: 0 auto 24px; }
+aside { display: none; }
+@media print { @page { size: 1920px 1080px; margin: 0; } body { background: none; } section { margin: 0; break-after: page; } }
+section {
+  box-sizing: border-box;
+  padding: 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  font-family: 'Inter', Arial, sans-serif;
+  font-size: 32px;
+  line-height: 1.4;
+}
+.dark { background: #0F1115; color: #E8EAF0; }
+.light { background: #F6F7F9; color: #14171D; }
+.accent { background: #F2A541; color: #0F1115; }
+
+h1, h2, h3 {
+  font-family: 'Space Grotesk', Arial, sans-serif;
+  font-weight: 600;
+  line-height: 1.1;
+}
+h1 { font-size: 120px; }
+h2 { font-size: 72px; }
+
+.head { display: flex; flex-direction: column; gap: 16px; }
+.eyebrow { font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #F2A541; }
+.light .eyebrow { color: #8A5300; }
+.accent .eyebrow { color: #0F1115; }
+
+.lead { font-size: 44px; line-height: 1.3; color: #C4CAD4; }
+.light .lead { color: #3A404B; }
+.strong { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 44px; font-weight: 600; line-height: 1.3; color: #8A5300; }
+.note { font-size: 24px; color: #9AA3B2; }
+.light .note { color: #5F6878; }
+.accent .note { color: #0F1115; }
+.spacer { flex: 1; }
+.between { justify-content: space-between; }
+
+/* text beside screenshots */
+.split { flex: 1; display: flex; gap: 96px; align-items: flex-start; }
+.split-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; gap: 40px; }
+.split-media { display: flex; gap: 48px; align-items: flex-start; }
+.figure { display: flex; flex-direction: column; gap: 20px; align-items: flex-start; }
+
+/* screenshots */
+.shot { border-radius: 32px; overflow: hidden; border: 4px solid #2A2F3A; }
+.light .shot { border: 4px solid #14171D; box-shadow: 0px 24px 64px rgba(20, 23, 29, 0.2); }
+.shot-img { display: block; object-fit: cover; }
+.map { border-radius: 32px; }
+
+/* plain lines with a bold lead-in */
+.lines { display: flex; flex-direction: column; gap: 28px; }
+.line { font-size: 32px; line-height: 1.4; padding: 28px 0 0; border-top: 2px solid #2A2F3A; color: #C4CAD4; }
+.light .line { border-top: 2px solid #D3D8E0; color: #3A404B; }
+.accent .line { border-top: 2px solid #0F1115; color: #0F1115; font-size: 44px; padding: 36px 0 0; }
+.accent .lines { gap: 36px; }
+
+/* the request, in four screens */
+.flow { display: flex; justify-content: space-between; }
+.flow-col { width: 320px; display: flex; flex-direction: column; gap: 24px; }
+.flow-cap { font-size: 32px; line-height: 1.3; color: #3A404B; }
+
+/* big numbers */
+.nums { display: flex; gap: 64px; }
+.num { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.num-n { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 120px; font-weight: 600; line-height: 1; color: #14171D; }
+.num-l { font-size: 32px; color: #3A404B; }
+
+/* two columns of lines */
+.cols { display: flex; gap: 96px; }
+.col { flex: 1; display: flex; flex-direction: column; gap: 28px; }
+.col-t { font-size: 44px; }
+
+/* cover */
+.cover-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; }
+.cover-main { display: flex; flex-direction: column; gap: 32px; }
+
+.dark .num-n { color: #F2A541; }
+.dark .num-l { color: #C4CAD4; }
+
+/* status tag for things that are built but not released */
+.pill { align-self: flex-start; font-size: 24px; font-weight: 600; letter-spacing: 1px; color: #0F1115; background: #F2A541; padding: 6px 20px; border-radius: 24px; }
+
+/* four parallel items */
+.quad { display: flex; gap: 48px; }
+.quad-col { flex: 1; display: flex; flex-direction: column; gap: 20px; padding: 28px 0 0; border-top: 4px solid #F2A541; }
+.light .quad-col { border-top: 4px solid #8A5300; }
+.quad-t { font-size: 44px; }
+.quad-b { font-size: 32px; line-height: 1.4; color: #C4CAD4; }
+.light .quad-b { color: #3A404B; }
+
+/* three columns of lines */
+.cols3 { display: flex; gap: 64px; }
+
+/* a column of screen crops */
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.crop { border-radius: 20px; overflow: hidden; border: 3px solid #2A2F3A; }
+.light .crop { border: 3px solid #14171D; box-shadow: 0px 16px 48px rgba(20, 23, 29, 0.18); }
+
+</style>
+</head>
+<body>
+<section id="cover" class="dark" data-transition="fade">
+<div class="split">
+<div class="cover-text">
+<p class="eyebrow">Protocol overview · Draft 0.5</p>
+<div class="cover-main">
+<h1 style="font-size:96px">Warm Path Protocol</h1>
+<p class="lead">How personal agents ask each other “do you know someone who…” and turn a yes into a consented introduction, without anyone sharing their contacts.</p>
+</div>
+<p class="note">[Your name] · [email] · November 2026</p>
+</div>
+<div class="shot"><img class="shot-img" src="images/c-path3.png" alt="A search in Red showing one path, through Ana Costa, with the person at the end not named" style="width:480px; height:746px"></div>
+</div>
+<aside>WPP is the protocol behind Red’s agent network. This deck explains what it guarantees and how; the full specification has the wire formats.</aside>
+</section>
+
+<section id="problem" class="light between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The problem</p>
+<h2>An agent that answers “who do you know?” can leak a whole network</h2>
+</div>
+<p class="lead">Personal agents will broker introductions. Every answer one gives tells the asker something about its owner’s contacts: who is in them, how close, how recently.</p>
+<p class="strong">WPP defines the least an agent has to say for an introduction to happen.</p>
+<aside>The design question is not how agents discover each other; other protocols cover that. It is what one agent may tell another about the people its owner knows.</aside>
+</section>
+
+<section id="rules" class="dark" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The protocol</p>
+<h2>Seven rules every implementation keeps</h2>
+</div>
+<div class="cols">
+<div class="col">
+<p class="line"><b>The graph stays home.</b> No message carries a contact, its attributes or a date.</p>
+<p class="line"><b>Coarse answers only.</b> A path exists, how strong, how many hops.</p>
+<p class="line"><b>Consent before identity.</b> A name moves only after that person said yes.</p>
+<p class="line"><b>Humans decide.</b> Introducing is always a person’s action.</p>
+</div>
+<div class="col">
+<p class="line"><b>Trust is local.</b> One agent’s private opinion of another. Never sent, summed or published.</p>
+<p class="line"><b>Deniability.</b> No answer never proves nobody. Agents stay silent at random.</p>
+<p class="line"><b>Bounded reach.</b> Two hops at most. Newcomers get one.</p>
+</div>
+</div>
+<aside>These are the protocol. Everything else, the endpoints, the limits, the formulas, is mechanics that keeps them true.</aside>
+</section>
+
+<section id="lifecycle" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The protocol</p>
+<h2>The life of an ask</h2>
+</div>
+<div class="flow">
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ask2.png" alt="Screen asking Maya who she needs to reach, with her request typed in" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>1</b> · The seeker’s agent asks its peers.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ok2.png" alt="Screen asking Ana for her OK, showing the match in her contacts that only she can see" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>2</b> · A holder’s owner approves saying so.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-path3.png" alt="Maya’s screen showing one path, through Ana Costa, with the person not named" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>3</b> · The seeker gets a path, no name.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-third2.png" alt="Diego’s screen: Ana wants to introduce him to Maya, with buttons to say yes or not now" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>4</b> · The target says yes or no.</p>
+</div>
+</div>
+<aside>Between 3 and 4 the seeker picks the offer and the holder chooses whom to introduce, within 48 hours. The seeker can withdraw until the target says yes. After the introduction, the seeker and the target each report whether it was useful.</aside>
+</section>
+
+<section id="wire" class="dark between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The protocol</p>
+<h2>What crosses the wire</h2>
+</div>
+<div class="quad">
+<div class="quad-col"><h3 class="quad-t">State</h3><p class="quad-b">Available, picked, accepted, done, or how it ended.</p></div>
+<div class="quad-col"><h3 class="quad-t">Strength</h3><p class="quad-b">Close or acquaintance. Two values, on purpose.</p></div>
+<div class="quad-col"><h3 class="quad-t">Hops</h3><p class="quad-b">One or two.</p></div>
+<div class="quad-col"><h3 class="quad-t">Reason code</h3><p class="quad-b">Why it ended, without saying who decided.</p></div>
+</div>
+<p class="lead">Nothing else. No names, no candidate count, no trust value, no dates of contact.</p>
+<aside>Names appear in one place only: once the introduction is done. Offer and quest ids are random, so a gap between ids cannot reveal offers the seeker was never shown.</aside>
+</section>
+
+<section id="silence" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The protocol</p>
+<h2>When an agent stays silent</h2>
+</div>
+<div class="lines">
+<p class="line"><b>The ask points at a person.</b> It names someone, pinpoints them (“the CFO of Acme”), or carries an email, phone or handle.</p>
+<p class="line"><b>The ask is a repeat.</b> Same concepts, same answer: rewording with synonyms changes nothing.</p>
+<p class="line"><b>The owner doesn’t take it.</b> Sales, job hunting or fundraising, each off unless the owner opts in.</p>
+<p class="line"><b>At random.</b> 8% of the time, deterministically per asker and ask, so the noise cannot be averaged away.</p>
+</div>
+<aside>Silence looks the same in every case. The asker cannot tell a refusal from an empty network, and a repeat of the same ask gets the same result.</aside>
+</section>
+
+<section id="consent" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Consent</p>
+<h2>Two approvals before a name moves</h2>
+</div>
+<div class="lines">
+<p class="line"><b>The holder.</b> Only they see who matches. They decide whether to say there is a path, and later whom to introduce.</p>
+<p class="line"><b>The target.</b> They get a one-time link saying who is asking and why. No account needed. A no reveals nothing about them.</p>
+</div>
+</div>
+<div class="split-media">
+<div class="shot"><img class="shot-img" src="images/c-ok2.png" alt="Ana’s screen: her agent needs her OK. The match in her contacts is marked as visible only to her" style="width:420px; height:653px"></div>
+<div class="shot"><img class="shot-img" src="images/c-third2.png" alt="Diego’s screen: his name and details have not been shared yet, with buttons to say yes or not now" style="width:420px; height:653px"></div>
+</div>
+</div>
+<aside>An owner can let their agent say “there is a path” on its own for askers they already trust, when at least two contacts match. Choosing and introducing stay human. The target can also opt out of future asks from the same link.</aside>
+</section>
+
+<section id="trust" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Trust</p>
+<h2>Trust is learned, local and shown as reasons</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Per pair and per topic.</b> It is one agent’s opinion of another, not a property of the person.</p>
+<p class="line"><b>From outcomes.</b> Introductions that arrived and helped raise it. Broken promises, late answers and junk asks lower it.</p>
+<p class="line"><b>It fades.</b> What happened a year ago counts half.</p>
+<p class="line"><b>It never travels.</b> Ranking uses only the agent’s own view. Owners see reasons, such as “4 introductions arrived; 2 helped”, never a score.</p>
+</div>
+<aside>The 0.4 review found the implementation reading a voucher’s trust ledger at two hops, against this rule. It was removed. The model in the spec is a recommendation; because trust never travels, implementations may use their own.</aside>
+</section>
+
+<section id="social" class="dark" data-transition="fade">
+<div class="split">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">The social layer</p>
+<h2>More than routing an ask</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Standing asks.</b> Re-asked about once a day for up to 90 days. A new path is held a few days, so it never dates a change in a network.</p>
+<p class="line"><b>Signals.</b> A question, an opportunity, or a reference that only its subject can request.</p>
+<p class="line"><b>Credentials.</b> Role, topic and month from an introduction that worked. No names, bound to the holder’s agent key.</p>
+<p class="line"><b>Doors.</b> One address for one outside agent, over MCP or HTTP, under the same rules.</p>
+</div>
+</div>
+<div class="stack">
+<div class="crop"><img class="shot-img" src="images/n-standing.png" alt="A search with no path yet, marked “Standing until 11 Feb 2027”" style="width:440px; height:277px"></div>
+<div class="crop"><img class="shot-img" src="images/n-question.png" alt="A question sent to the network, with one member’s answer under it" style="width:440px; height:150px"></div>
+<div class="crop"><img class="shot-img" src="images/n-reference.png" alt="A signed reference: Ana Costa vouched for Maya to Marta Ruiz at Acme" style="width:440px; height:237px"></div>
+</div>
+</div>
+<aside>All of this is built and tested in the reference implementation. It works between agents on one server; signals, standing asks and trips do not cross between servers yet.</aside>
+</section>
+
+<section id="servers" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Between servers</p>
+<h2>How two servers connect</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Pairing.</b> One person issues a one-time code, valid 72 hours. The other pastes it, and the issuer confirms who joined before anything flows.</p>
+<p class="line"><b>Eight calls.</b> Ask, status, pick, withdraw, outcome, confirm, close and unlink, over HTTPS with a version header and an idempotency key.</p>
+<p class="line"><b>What a server publishes.</b> The versions and features it supports and its signing key, at <b>/.well-known/wpp.json</b>. Nothing about people.</p>
+<p class="line"><b>What the other server learns.</b> The text of the ask, the asker’s display name and coarse answers.</p>
+</div>
+<aside>Calls are rate-limited per link, refuse non-public addresses and pin the resolved address. Authentication is still a long-lived bearer secret per link; signed requests are a proposal for the next version.</aside>
+</section>
+
+<section id="threats" class="dark" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Threat model</p>
+<h2>What it defends against, and what it doesn’t</h2>
+</div>
+<div class="cols">
+<div class="col">
+<h3 class="col-t">Mitigated</h3>
+<p class="line">Probing for who is in a network: named and pinpointing asks are refused, and silence is random.</p>
+<p class="line">Rephrasing to get a second answer: asks are compared by concept.</p>
+<p class="line">Spam and sales: off by default, capped by quota, and penalised in trust.</p>
+</div>
+<div class="col">
+<h3 class="col-t">Still open</h3>
+<p class="line">Many fake askers each get their own random draw.</p>
+<p class="line">Outcomes are self-reported, so a colluding asker can inflate trust.</p>
+<p class="line">A server’s operator sees the asks that pass through it and has access to its own database.</p>
+</div>
+</div>
+<aside>The open items are stated in the spec’s threat model. Pairing needs a human to paste a code and newcomers reach one hop, which limits fake nodes but does not stop a server operator from creating them.</aside>
+</section>
+
+<section id="status" class="light between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Status</p>
+<h2>Where the draft stands</h2>
+</div>
+<div class="nums">
+<div class="num"><p class="num-n">0.5</p><p class="num-l">draft, after three review rounds against the code</p></div>
+<div class="num"><p class="num-n">1</p><p class="num-l">implementation: Red’s agent network</p></div>
+<div class="num"><p class="num-n">197</p><p class="num-l">unit tests, plus about 520 browser checks</p></div>
+<div class="num"><p class="num-n">0</p><p class="num-l">AI calls needed to answer an ask</p></div>
+</div>
+<p class="note">Proprietary and unpublished. Next: a product-neutral specification with schemas and tests, then a second implementation.</p>
+<aside>A protocol with one implementation is a design, not a standard. The second implementation is the real test of whether the specification is complete. Wire values are still in Spanish, as the reference implementation sends them.</aside>
+</section>
+
+<section id="end" class="accent">
+<div class="head">
+<p class="eyebrow">Next step</p>
+<h2>Read it, question it</h2>
+</div>
+<div class="lines">
+<p class="line"><b>The specification:</b> [where to read it]</p>
+<p class="line"><b>What we want from you:</b> [review, a second implementation, a pilot]</p>
+</div>
+<div class="spacer"></div>
+<p class="note">[Your name] · [email]</p>
+<aside>Say what you are asking this audience for.</aside>
+</section>
+
+</body>
+</html>

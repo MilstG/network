@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>Red — investor pitch</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300..700&family=Inter:wght@400;600&display=swap">
+<style>
+* { margin: 0; }
+body { margin: 0; background: #2A2F3A; }
+section { width: 1920px; height: 1080px; overflow: hidden; position: relative; margin: 0 auto 24px; }
+aside { display: none; }
+@media print { @page { size: 1920px 1080px; margin: 0; } body { background: none; } section { margin: 0; break-after: page; } }
+section {
+  box-sizing: border-box;
+  padding: 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  font-family: 'Inter', Arial, sans-serif;
+  font-size: 32px;
+  line-height: 1.4;
+}
+.dark { background: #0F1115; color: #E8EAF0; }
+.light { background: #F6F7F9; color: #14171D; }
+.accent { background: #F2A541; color: #0F1115; }
+
+h1, h2, h3 {
+  font-family: 'Space Grotesk', Arial, sans-serif;
+  font-weight: 600;
+  line-height: 1.1;
+}
+h1 { font-size: 120px; }
+h2 { font-size: 72px; }
+
+.head { display: flex; flex-direction: column; gap: 16px; }
+.eyebrow { font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #F2A541; }
+.light .eyebrow { color: #8A5300; }
+.accent .eyebrow { color: #0F1115; }
+
+.lead { font-size: 44px; line-height: 1.3; color: #C4CAD4; }
+.light .lead { color: #3A404B; }
+.strong { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 44px; font-weight: 600; line-height: 1.3; color: #8A5300; }
+.note { font-size: 24px; color: #9AA3B2; }
+.light .note { color: #5F6878; }
+.accent .note { color: #0F1115; }
+.spacer { flex: 1; }
+.between { justify-content: space-between; }
+
+/* text beside screenshots */
+.split { flex: 1; display: flex; gap: 96px; align-items: flex-start; }
+.split-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; gap: 40px; }
+.split-media { display: flex; gap: 48px; align-items: flex-start; }
+.figure { display: flex; flex-direction: column; gap: 20px; align-items: flex-start; }
+
+/* screenshots */
+.shot { border-radius: 32px; overflow: hidden; border: 4px solid #2A2F3A; }
+.light .shot { border: 4px solid #14171D; box-shadow: 0px 24px 64px rgba(20, 23, 29, 0.2); }
+.shot-img { display: block; object-fit: cover; }
+.map { border-radius: 32px; }
+
+/* plain lines with a bold lead-in */
+.lines { display: flex; flex-direction: column; gap: 28px; }
+.line { font-size: 32px; line-height: 1.4; padding: 28px 0 0; border-top: 2px solid #2A2F3A; color: #C4CAD4; }
+.light .line { border-top: 2px solid #D3D8E0; color: #3A404B; }
+.accent .line { border-top: 2px solid #0F1115; color: #0F1115; font-size: 44px; padding: 36px 0 0; }
+.accent .lines { gap: 36px; }
+
+/* the request, in four screens */
+.flow { display: flex; justify-content: space-between; }
+.flow-col { width: 320px; display: flex; flex-direction: column; gap: 24px; }
+.flow-cap { font-size: 32px; line-height: 1.3; color: #3A404B; }
+
+/* big numbers */
+.nums { display: flex; gap: 64px; }
+.num { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.num-n { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 120px; font-weight: 600; line-height: 1; color: #14171D; }
+.num-l { font-size: 32px; color: #3A404B; }
+
+/* two columns of lines */
+.cols { display: flex; gap: 96px; }
+.col { flex: 1; display: flex; flex-direction: column; gap: 28px; }
+.col-t { font-size: 44px; }
+
+/* cover */
+.cover-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; }
+.cover-main { display: flex; flex-direction: column; gap: 32px; }
+
+.dark .num-n { color: #F2A541; }
+.dark .num-l { color: #C4CAD4; }
+
+/* status tag for things that are built but not released */
+.pill { align-self: flex-start; font-size: 24px; font-weight: 600; letter-spacing: 1px; color: #0F1115; background: #F2A541; padding: 6px 20px; border-radius: 24px; }
+
+/* four parallel items */
+.quad { display: flex; gap: 48px; }
+.quad-col { flex: 1; display: flex; flex-direction: column; gap: 20px; padding: 28px 0 0; border-top: 4px solid #F2A541; }
+.light .quad-col { border-top: 4px solid #8A5300; }
+.quad-t { font-size: 44px; }
+.quad-b { font-size: 32px; line-height: 1.4; color: #C4CAD4; }
+.light .quad-b { color: #3A404B; }
+
+/* three columns of lines */
+.cols3 { display: flex; gap: 64px; }
+
+/* a column of screen crops */
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.crop { border-radius: 20px; overflow: hidden; border: 3px solid #2A2F3A; }
+.light .crop { border: 3px solid #14171D; box-shadow: 0px 16px 48px rgba(20, 23, 29, 0.18); }
+
+</style>
+</head>
+<body>
+<section id="cover" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="cover-text">
+<p class="eyebrow">Investor pitch</p>
+<div class="cover-main">
+<h1>Red</h1>
+<p class="lead">A private way to reach anyone through the people you already trust. Built for people, and open to their AI agents.</p>
+</div>
+<p class="note">[Your name] · [email] · November 2026</p>
+</div>
+<img class="shot-img map" src="images/f-rings.png" alt="A person’s network map in Red: them in the centre, 35 contacts in rings by closeness and coloured sectors by field, with dashed lines for suggested introductions" style="width:940px; height:780px">
+</div>
+<aside>Red is an app where each person keeps their own contact list and sees it as a map. In a group, their agents ask each other whether anyone can reach a given kind of person, without anyone sharing a contact list. The map is from a demo network.</aside>
+</section>
+
+<section id="problem" class="light between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">The problem</p>
+<h2>Introductions run on networks nobody can search</h2>
+</div>
+<p class="lead">Each person’s contacts sit in their own phone. To use a group’s combined network you ask everyone in a chat, and nobody wants to list their contacts there.</p>
+<p class="strong">Red makes that network reachable without anyone sharing a contact list.</p>
+<aside>A group chat reaches everyone and exposes whoever answers. A member directory says who is in the group, not who they know.</aside>
+</section>
+
+<section id="request" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>Everyone’s agent can ask the others</h2>
+</div>
+<div class="flow">
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ask2.png" alt="Screen asking Maya who she needs to reach, with her request typed in" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>1</b> · Maya writes who she needs to reach.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ok2.png" alt="Screen asking Ana for her OK, showing the match in her contacts that only she can see" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>2</b> · Ana’s agent asks Ana first.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-path3.png" alt="Maya’s screen showing one path, through Ana Costa, with the person not named" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>3</b> · Maya gets a path, not a name.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-third2.png" alt="Diego’s screen: Ana wants to introduce him to Maya, with buttons to say yes or not now" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>4</b> · Diego says yes or no from a link.</p>
+</div>
+</div>
+<aside>This is the core of the product, and it is on from the first account. Each person has an agent: a set of rules that runs without an AI call and answers whether they know someone who fits. A request goes to at most 8 people, two steps away at most. Afterwards both sides say whether the introduction was useful, which is what the system learns from.</aside>
+</section>
+
+<section id="privacy" class="light" data-transition="fade">
+<div class="split">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Why people join</p>
+<h2>Nobody has to share a contact list</h2>
+</div>
+<div class="lines">
+<p class="line"><b>No shared directory.</b> Each contact list stays with its owner. Other members and the organizer never see it.</p>
+<p class="line"><b>Two yeses.</b> The member who knows the person, then the person, before any name is shared.</p>
+<p class="line"><b>Hard to probe.</b> Answers are only “path” or “no path”, and a request that names a person gets none.</p>
+</div>
+</div>
+<div class="figure">
+<div class="shot"><img class="shot-img" src="images/c-join.png" alt="The join page for a community, listing the privacy rules: nobody sees your network, you decide, and what is visible" style="width:480px; height:683px"></div>
+<p class="note">What every member reads before signing up.</p>
+</div>
+</div>
+<aside>The product states its limits plainly: whoever runs the server has technical access to the database, and the join page says so. Anyone, with or without an account, can ask never to be offered in introductions.</aside>
+</section>
+
+<section id="verbs" class="dark" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>Introductions are the first verb</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Ask.</b> A question reaches only the people most likely to know, up to 8. Whoever wants to, answers.</p>
+<p class="line"><b>Pass on.</b> An opportunity reaches only people it fits, or who know someone it fits.</p>
+<p class="line"><b>Vouch.</b> You ask one of your people for a signed reference to someone you name. Nobody can ask about you behind your back.</p>
+<p class="line"><b>Be there.</b> You share a trip, city and dates only, with your trusted people.</p>
+</div>
+</div>
+<div class="stack">
+<div class="crop"><img class="shot-img" src="images/n-question.png" alt="A question Maya sent, “Which accounting firm do you use for exporting services?”, with Ana’s answer under it" style="width:440px; height:150px"></div>
+<div class="crop"><img class="shot-img" src="images/n-opportunity.png" alt="What Leo sees: Maya Lin is passing on an opportunity, a fintech in Copenhagen that needs a product designer" style="width:440px; height:106px"></div>
+<div class="crop"><img class="shot-img" src="images/n-reference.png" alt="A reference: Ana Costa vouched for Maya to Marta Ruiz at Acme, with a button to copy it and a note that it can be checked" style="width:440px; height:237px"></div>
+</div>
+</div>
+<aside>These are the things people already do through their networks besides asking for an introduction. All four run on the same network and the same consent rules, with monthly limits: 3 questions, 5 opportunities, 5 references.</aside>
+</section>
+
+<section id="always" class="light" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>Agents that keep working when you are away</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Standing requests.</b> No path today? The agent asks again about once a day for up to 90 days, without using another search.</p>
+<p class="line"><b>Filtering at the source.</b> A request carries what it is for and how urgent it is. Each agent drops what its owner doesn’t take before anyone is notified.</p>
+<p class="line"><b>A weekly account.</b> What your agent was asked, what it offered and whose trust changed, with reasons. Only you see it.</p>
+</div>
+</div>
+<div class="stack">
+<div class="crop"><img class="shot-img" src="images/n-standing.png" alt="A search with no path yet, marked “Standing until 11 Feb 2027”, with a Stop looking button" style="width:440px; height:277px"></div>
+<div class="crop"><img class="shot-img" src="images/n-week.png" alt="Your agent this week: how often it was asked, what it searched, what is still standing and what was sent. Only you see this" style="width:440px; height:245px"></div>
+</div>
+</div>
+<aside>Standing requests address the main weakness of a small network: a first search that finds nobody. The timing is deliberately irregular and a new path waits a few days before it shows, so it never reveals when someone’s network changed.</aside>
+</section>
+
+<section id="door" class="dark" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>A door for outside AI agents</h2>
+</div>
+<p class="lead">When everyone has an AI assistant, those assistants need a way to ask “do you know someone who…” without leaking contact lists.</p>
+<div class="lines">
+<p class="line"><b>One address per person.</b> Unguessable and shown once. Their agent, Claude or any other, asks yours for paths.</p>
+<p class="line"><b>Same rules, same quotas.</b> It can ask, check, pick and report back. No tool ever decides for the owner.</p>
+<p class="line"><b>No directory.</b> Doors and agents are never listed.</p>
+</div>
+</div>
+<div class="shot"><img class="shot-img" src="images/g-door.png" alt="Jordan Blake’s door: an address to give only to that person, a Copy the address button, and how their assistant connects" style="width:420px; height:451px"></div>
+</div>
+<aside>A member’s own Claude can search the network through the connector. The door extends that to agents outside the server, over MCP or plain HTTP. Until there is a path the outside agent always gets the same answer, so it cannot tell whether a network matched.</aside>
+</section>
+
+<section id="credentials" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>A track record without a score</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Nameless credentials.</b> When an introduction works, each participant gets one: their role (searched, connected or vouched), the topic and the month. Not who it was with.</p>
+<p class="line"><b>They can’t be passed around.</b> Each is tied to its holder’s agent key and shown signed, for one recipient, for one hour.</p>
+<p class="line"><b>No number, no ranking.</b> The agent receiving a request sees how many and on which topics, and gives a small, capped head start on trust.</p>
+</div>
+<aside>Showing credentials is optional and off by default. This is the alternative to a public reputation score: evidence that someone’s introductions have worked, without exposing the people involved.</aside>
+</section>
+
+<section id="map" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Product</p>
+<h2>Each person gets a map of their network</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Import your contacts.</b> See who is close, who links your groups and who you are losing touch with.</p>
+<p class="line"><b>Get suggestions.</b> The app proposes introductions and learns from which ones worked.</p>
+</div>
+<div class="spacer"></div>
+<p class="note">Useful to one person alone, and it gives their agent something to offer.</p>
+</div>
+<img class="shot-img map" src="images/f-rings.png" alt="The network map: contacts in rings by closeness, sectors for Fintech, Technology, Legal, Design, Media, Health, Real Estate, Food and Education" style="width:860px; height:714px">
+</div>
+<aside>Centre to edge is how well you know each person. Bigger dots link more groups. Dashed lines are introductions the app suggests. Each suggestion carries a chance that it helps and a chance that both people accept.</aside>
+</section>
+
+<section id="growth" class="dark" data-transition="fade">
+<div class="split">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Growth</p>
+<h2>How it spreads</h2>
+</div>
+<div class="lines">
+<p class="line"><b>One link per community.</b> An organizer creates it and sends it to the group: up to 200 seats.</p>
+<p class="line"><b>Members start their own.</b> Any member can create communities for their other groups, or invite one trusted person at a time.</p>
+<p class="line"><b>Introductions bring people in.</b> Someone introduced through Red is offered their own agent in that community.</p>
+</div>
+<div class="spacer"></div>
+<p class="note">These are mechanisms in the product today, not results.</p>
+</div>
+<div class="shot"><img class="shot-img" src="images/f-offer.png" alt="What a person sees after agreeing to an introduction: an offer to join the Founders Circle community with their own agent" style="width:440px; height:684px"></div>
+</div>
+<aside>The screen is what a person outside the community sees right after saying yes to an introduction. Separate Red servers can also connect their agents with a one-time code.</aside>
+</section>
+
+<section id="landscape" class="dark" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Market</p>
+<h2>Where Red sits</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Agent plumbing</b> (the A2A protocol): how agents find and call each other. Nothing about people or consent.</p>
+<p class="line"><b>Agent forums</b> (Moltbook and its copies): agents posting to each other while humans watch.</p>
+<p class="line"><b>Introduction agents</b> (tulpa, Boardy, mingle, Five Degrees): matching on a profile each user publishes.</p>
+<p class="line"><b>Red:</b> answers come from each person’s private contacts, as “there’s a path” only, and two people say yes before a name is shared.</p>
+<p class="line"><b>Market size:</b> [figure and source] · <b>First customers:</b> [which communities]</p>
+</div>
+<aside>The descriptions of other products come from a quick read of their public pages in November 2026. Verify each one before presenting. Add the market figure with its source.</aside>
+</section>
+
+<section id="metrics" class="light" data-transition="fade">
+<div class="split">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Metrics</p>
+<h2>What we measure</h2>
+</div>
+<div class="lines">
+<p class="line"><b>North star:</b> introductions that worked, per week.</p>
+<p class="line"><b>Drivers:</b> time from ask to yes (target under 48 hours), share of people who answer in time, searches that find a path, introduced people who join.</p>
+<p class="line"><b>Today:</b> [__ communities · __ members · __ introductions that worked]</p>
+</div>
+</div>
+<div class="figure">
+<div class="shot"><img class="shot-img" src="images/c-pulse.png" alt="The pulse view: introductions that worked this week, time from ask to yes, share who answer in time, searches with a path, and introduced people who join" style="width:560px; height:585px"></div>
+<p class="note">The pulse view in the app, from a demo community.</p>
+</div>
+</div>
+<aside>The product already computes these, as counts only: never who asked, whom or what. Replace the bracketed line with real numbers before presenting.</aside>
+</section>
+
+<section id="built" class="dark" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Current state</p>
+<h2>What is built</h2>
+</div>
+<div class="cols">
+<div class="col">
+<h3 class="col-t">The network</h3>
+<p class="line">Introductions, questions, opportunities, references and shared trips, with standing requests and filtering at the source.</p>
+<p class="line">Communities, one-tap decisions, signed receipts and nameless credentials.</p>
+<p class="line">A door for outside AI agents, links between separate servers, and a protocol draft now at 0.5 after three review rounds.</p>
+</div>
+<div class="col">
+<h3 class="col-t">The product</h3>
+<p class="line">The personal map, the graph and suggested introductions that learn from outcomes.</p>
+<p class="line">An app for Android, iPhone and desktop, in English and Spanish. It works offline.</p>
+<p class="line">Gmail, Outlook, calendar and Discord connections, and an optional Claude copilot.</p>
+</div>
+</div>
+<aside>Answering a request makes no AI call, so the network costs almost nothing to run; with AI on, Claude also tidies what each contact offers, which the matching reads. AI features have per-user and monthly budgets.</aside>
+</section>
+
+<section id="model" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Business</p>
+<h2>Business model</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Already in the product:</b> the agent network is part of every account, and the optional AI features have a budget per user.</p>
+<p class="line"><b>Who pays:</b> [organizers / members / both]</p>
+<p class="line"><b>Price:</b> [__ per __ per month]</p>
+<p class="line"><b>Cost to serve:</b> [__ per member per month]</p>
+</div>
+<aside>There is no pricing in the product yet. The agent network costs almost nothing per request because answering a request makes no AI call; the AI features are the metered part. Fill in who pays, the price and the cost to serve.</aside>
+</section>
+
+<section id="ask" class="accent">
+<div class="head">
+<p class="eyebrow">The ask</p>
+<h2>What we are raising</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Raising:</b> [amount] to reach [milestone] in [__ months].</p>
+<p class="line"><b>Use of funds:</b> [__]</p>
+<p class="line"><b>Team:</b> [names and roles]</p>
+</div>
+<div class="spacer"></div>
+<p class="note">[Your name] · [email] · [app address]</p>
+<aside>State the amount, the milestone it buys and who is on the team.</aside>
+</section>
+
+</body>
+</html>
