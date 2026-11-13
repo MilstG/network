@@ -147,3 +147,15 @@ test('pulso: intros con fruto por semana, del pedido al sí, y quién contesta a
   assert.equal(p.quests, 5); assert.equal(p.withPath, 2);
   assert.equal(A.weekStart(Date.parse('2026-11-15T23:00:00Z')), Date.parse('2026-11-09T00:00:00Z')); // las semanas arrancan el lunes
 });
+test('"¿conocés a alguien?": qué cuenta como un contacto sin datos', () => {
+  assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'phone', value: '1155550000' }] }), true, 'solo nombre y teléfono');
+  assert.equal(A.blankProfile({ name: 'Raúl Plomero' }), false, 'una pista en el nombre ya alcanza para buscar');
+  assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'email', value: 'r@acme.com' }] }), false, 'el mail de trabajo dice la empresa');
+  assert.equal(A.blankProfile({ name: 'Raúl', canHelp: 'impuestos' }), false);
+  assert.equal(A.blankProfile({ name: 'Raúl', rubros: [{ name: 'Seguros', role: '' }] }), false);
+  assert.equal(A.blankProfile({ name: 'Raúl', private: true }), false, 'los privados no se pueden elegir');
+  assert.equal(A.pickable({ name: 'Raúl', closeness: 1 }), true, 'elegirlo es decir que lo conoce: no hace falta historia');
+  for (const flag of ['private', 'noOffer', 'host', 'memberId', 'peerNode', 'deletedAt']) assert.equal(A.pickable({ name: 'Raúl', [flag]: 1 }), false, 'nunca: ' + flag);
+  assert.ok(A.BLIND_BLANKS >= 3 && A.BLIND_WEEK <= 3 && A.BLIND_PER_QUEST <= 3, 'pocas veces por semana y por pedido, y solo en redes con varios contactos sin datos');
+  assert.equal(A.pinpoints('el CFO de Globant', [{ name: 'Luis - CFO', methods: [{ type: 'email', value: 'luis@globant.com' }] }]), true, 'una pista también puede señalar a alguien: no se contesta');
+});

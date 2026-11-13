@@ -1189,11 +1189,57 @@
     const short = [...new Set(s.split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 2 && w.length <= 3 && !SHORT_STOP.has(w) && !/^\d+$/.test(w)))];
     return { terms, short, place };
   }
+  // ---------- pistas: a qué se dedica alguien que solo tiene nombre y teléfono ----------
+  // Mucha gente agenda "Juan Plomero", "Marta (abogada)", "Arq. Pérez" o "Laura - Globant", y un mail de trabajo dice la
+  // empresa (ana@globant.com). De ahí sale una pista para buscar. No se guarda ni cambia lo que cargaste: se lee al buscar.
+  const TITLE_HINT = { arq: 'arquitecto', ing: 'ingeniero', cdor: 'contador', cdora: 'contadora', cr: 'contador', cra: 'contadora', ctdor: 'contador', esc: 'escribano', escr: 'escribano', prof: 'profesor', profe: 'profesor', odont: 'odontologo', kine: 'kinesiologo', nutri: 'nutricionista', psico: 'psicologo', vet: 'veterinario', abog: 'abogado' };
+  // oficios que la gente pone al lado del nombre (además de los de los sinónimos)
+  const TRADES = new Set(('plomero plomera electricista gasista cerrajero pintor pintora mecanico mecanica jardinero jardinera peluquero peluquera manicura ' +
+    'kinesiologo kinesiologa fonoaudiologo fonoaudiologa carpintero carpintera herrero tornero sastre costurera modista ninera chofer remis remisero taxi taxista ' +
+    'flete fletero mudanzas fumigador vidriero techista albanil durlero tapicero zapatero relojero joyero florista panadero carnicero verdulero masajista ' +
+    'podologo podologa cosmetologa estilista barbero tatuador fotografo fotografa contador contadora abogado abogada escribano escribana arquitecto arquitecta ' +
+    'ingeniero ingeniera medico medica dentista odontologo odontologa veterinario veterinaria psicologo psicologa nutricionista pediatra traductor traductora ' +
+    'disenador disenadora programador programadora profesor profesora docente maestra maestro inmobiliaria seguros productor productora periodista chef cocinero cocinera ' +
+    'personal trainer entrenador entrenadora profe niñera ninera').split(' ').map((w) => norm(w)));
+  // apellidos que también son oficios: "Pedro Herrero" es un apellido, "Pedro herrero" o "Pedro (herrero)" no
+  const SURNAME_TOO = new Set(['herrero', 'sastre', 'pastor', 'molinero', 'carpintero', 'pintor', 'zapatero', 'tornero', 'florista', 'barbero', 'maestro', 'medina']);
+  const WEBMAIL = new Set(('gmail googlemail hotmail outlook live msn yahoo ymail icloud me mac aol proton protonmail gmx yandex mail zoho fibertel speedy arnet ' +
+    'ciudad uol bol terra hotmail live movistar telecentro personal claro tutanota hey fastmail qq').split(' '));
+  const TLD_PART = /^(com|net|org|gob|gov|edu|co|io|ar|es|mx|br|uy|cl|pe|py|bo|ec|ve|us|uk|de|fr|it|pt|ai|app|info|biz|tech|dev)$/;
+  function hintsOf(c) {
+    const out = { role: [], company: [] }; const raw = String((c && c.name) || '').trim();
+    // lo que va entre paréntesis o después de un separador ("Marta (abogada)", "Laura - Globant", "Pedro | contador")
+    const paren = [...raw.matchAll(/\(([^)]{2,40})\)/g)].map((m) => m[1]);
+    const base = raw.replace(/\([^)]*\)/g, ' ');
+    const sep = base.split(/\s+[-–—|\/·]\s+|\s*[|\/·]\s*/); const tail = sep.slice(1).filter((x) => x.trim().length >= 2);
+    // con coma solo si lo de después es un oficio o va en minúscula ("Ana, contadora"): "Gómez, Pedro" es apellido y nombre
+    const [head, ...after] = sep[0].split(/,\s+/);
+    after.forEach((t) => { const w = t.trim(); if (w.length >= 2 && (/^[a-zñáéíóú]/.test(w) || norm(w).split(/\s+/).some((x) => TRADES.has(x)))) tail.push(w); });
+    [...paren, ...tail].forEach((t) => out.role.push(t.trim()));
+    // títulos ("Arq. Pérez", "Cdora Gómez") y oficios al lado del nombre ("Juan Plomero", "Ana contadora")
+    const ws = head.split(/\s+/).filter(Boolean);
+    ws.forEach((w, i) => {
+      const k = norm(w).replace(/[^a-z0-9ñ]/g, '');
+      if (i === 0 && TITLE_HINT[k] && ws.length > 1) return out.role.push(TITLE_HINT[k]);
+      if (i === 0 || !TRADES.has(k)) return;
+      if (SURNAME_TOO.has(k) && /^[A-ZÁÉÍÓÚÑ]/.test(w)) return;
+      out.role.push(w.toLowerCase());
+    });
+    // la empresa, por el dominio de un mail que no es de correo gratuito
+    emailsOf(c || {}).forEach((e) => {
+      const parts = String(e).split('@')[1]; if (!parts) return; const labels = parts.split('.').filter((x) => x && !TLD_PART.test(x));
+      const lab = labels[labels.length - 1]; if (lab && lab.length >= 3 && !WEBMAIL.has(lab)) out.company.push(lab.replace(/[-_]+/g, ' '));
+    });
+    return { role: [...new Set(out.role)].join(', '), company: [...new Set(out.company)].join(', ') };
+  }
+
   // Qué dice cada contacto de sí, por campo. "hace": a qué se dedica; "afín": lo que le interesa o se menciona en notas.
-  const WHO_FIELDS = [['rubro', 3, 'hace'], ['empresa', 3, 'hace'], ['ofrece', 2.5, 'hace'], ['sector', 1.5, 'hace'], ['interes', 1, 'afin'], ['notas', 0.7, 'afin']];
+  // "pista": lo que se deduce de cómo lo agendaste (hintsOf), pesa menos que lo que cargaste.
+  const WHO_FIELDS = [['rubro', 3, 'hace'], ['empresa', 3, 'hace'], ['ofrece', 2.5, 'hace'], ['pista', 2, 'hace'], ['sector', 1.5, 'hace'], ['interes', 1, 'afin'], ['notas', 0.7, 'afin']];
   function whoText(c) {
-    const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', ');
+    const ai = c.ai || {}; const j = (...xs) => xs.flat().filter(Boolean).join(', '); const h = hintsOf(c);
     return {
+      pista: j(h.role, c.company ? '' : h.company),
       rubro: jobsOf(c).map((r) => jobLabel(r)).join(', '),
       ofrece: j(c.canHelp, ai.offers || []), sector: j(ai.sectors || []), interes: j(c.interests, ai.interests || []),
       notas: j(c.notes, (c.events || []).map((e) => e && e.text)), busca: j(c.seeks, ai.seeks || []),
@@ -1308,7 +1354,8 @@
   // Lo usan el agente (agents.js) y la app, para mostrarte cuántos de los tuyos puede ofrecer.
   const offerable = (c, encounters) => !!c && !!c.name && !c.deletedAt && !c.private && !c.noOffer && !isSample(c) && !c.host && !c.memberId && !c.peerNode && (encounters >= 1 || (c.closeness || 2) >= 3);
   // ¿Se sabe qué hace? Sin rubro, rol, empresa ni lo que ofrece, ningún pedido puede encajar con esa persona.
-  const knowsWhat = (c) => !!(c && (String(c.canHelp || '').trim() || String(c.company || '').trim() || (c.rubros || []).some((r) => r && (String(r.name || '').trim() || String(r.role || '').trim()))));
+  // Una pista en cómo lo agendaste ("Juan Plomero", un mail de trabajo) también dice qué hace (hintsOf).
+  const knowsWhat = (c) => !!(c && (String(c.canHelp || '').trim() || String(c.company || '').trim() || (c.rubros || []).some((r) => r && (String(r.name || '').trim() || String(r.role || '').trim())) || (() => { const h = hintsOf(c); return h.role || h.company; })()));
   // Cuánto de tu red puede usar tu agente hoy: total, ofrecibles y, de esos, cuántos no dicen qué hacen.
   function agentReadiness(contacts, interactions) {
     const n = new Map(); (interactions || []).forEach((i) => ((i && i.contactIds) || []).forEach((x) => n.set(+x, (n.get(+x) || 0) + 1)));
@@ -1350,5 +1397,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { sameRubro, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { hintsOf, sameRubro, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

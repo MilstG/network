@@ -235,7 +235,11 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')), vigAsk: !!a?.user && a.user.vig == null }); } catch (e) { next(e); } });
+// welcome: quien se acaba de sumar a una instalación con PRO arranca por "¿A quién necesitás llegar?" (una vez, en sus
+// primeras dos semanas; quien administra no)
+const welcomeFor = (u, pro) => !!u && pro && !u.welcomed && Date.now() - (Date.parse(u.acceptedAt) || 0) < 14 * 864e5;
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && !!(await adminSetting('pro')); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: !!a?.user?.community }); } catch (e) { next(e); } });
+app.post('/api/me/welcomed', async (req, res, next) => { try { const a = await authed(req); if (!a) return res.status(401).json({ error: 'Entrá de nuevo' }); if (a.uid) await gq(`UPDATE items SET data = data || jsonb_build_object('welcomed', $2::text) WHERE id=$1 AND kind='user'`, [a.uid, new Date().toISOString()]); res.json({ ok: true }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
@@ -417,6 +421,10 @@ const sharesVig = (u) => !!u && u.vig === true;
 // Versión 3: los nombres de los contactos no se comparten. Quien quiere se los muestra a quien lo invitó (names: true,
 // en Tu cuenta); sin elegir, o apagado, viajan sin nombre. Vale también para quien aceptó un aviso anterior.
 const sharesNames = (u) => !!u && u.names === true;
+// Quien entra con el link de la comunidad le muestra su red a quien organiza, como con una invitación personal (sin
+// nombres), pero la puede dejar de mostrar en Tu cuenta (netShare: false) y volver a prenderla. A los otros miembros no
+// se la muestra nunca. Con una invitación personal se comparte siempre, como dice ese aviso.
+const sharesNet = (u) => !!u && !(u.community && u.netShare === false);
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
 async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
@@ -545,6 +553,8 @@ const netCache = new Map(); // uid → { key, people, keys y priv (no salen del 
 // 'vieja', 'sin_registro'). Sale de sus encuentros, pero nunca viajan fechas ni lo que hablaron.
 async function memberNetwork(uid) {
   const usr = await userById(uid); const vig = sharesVig(usr); const names = sharesNames(usr); const today = localDate();
+  // la dejó de mostrar: no sale nada (ni cuántos contactos tiene). Lo mismo para la red extendida, la búsqueda y el copiloto.
+  if (!sharesNet(usr)) return { key: 'oculta', people: [], keys: [], priv: [], total: 0, privates: 0, vig: false, names: false, hidden: true };
   return runAs(uid, async () => {
     const k = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact', 'interaction')`)).rows[0];
     // NET_V: subirlo cada vez que cambia QUÉ se comparte de una red (no solo los datos). La app guarda la red extendida y
@@ -553,7 +563,7 @@ async function memberNetwork(uid) {
     const hit = netCache.get(uid); if (hit && hit.key === key) return hit;
     const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`);
     const cs = rows.filter((r) => !r.data.host && !core.isSample(r.data)).map((r) => ({ ...r.data, id: r.id })); // quien lo invitó no cuenta como "su red", y los contactos de ejemplo tampoco
-    const shown = usr && usr.community ? [] : cs.filter((c) => !c.private && c.name); // de una comunidad: su red no se comparte
+    const shown = cs.filter((c) => !c.private && c.name);
     const last = new Map(); let cads = null;
     if (vig) {
       const { rows: ints } = await pool.query(`SELECT data FROM items WHERE kind='interaction'`); cads = await getSetting('cadences');
@@ -1005,7 +1015,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, community: !!u.community, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, community: !!u.community, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, hidden: !!net.hidden, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
     const { rows: inv0 } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`); const inv = inv0.filter((r) => !r.data.community);
     const com = inv0.find((r) => r.data.community && Date.parse(r.data.expiresAt) > Date.now());
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
@@ -1147,9 +1157,21 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u) });
+    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, netShare: sharesNet(u) });
+  } catch (e) { next(e); }
+});// Quien entró con el link de la comunidad: mostrarle o no su red a quien organiza (empresa, rubro, qué ofrece, ciudad y
+// cercanía de cada contacto; sin nombres, teléfonos, mails ni notas)
+app.post('/api/account/share', async (req, res, next) => {
+  try {
+    const u = als.getStore().user; if (isAdmin() || !u.community) return res.status(400).json({ error: 'Esto lo elige quien entró con el link de la comunidad' });
+    const on = req.body.on === true;
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { netShare: on, netShareAt: new Date().toISOString() }]);
+    netCache.delete(u.id); memCache.clear();
+    if (on) runAs(0, () => pushAll({ title: tx('{0} te muestra su red', u.name), body: tx('Ya la ves en la red extendida, sin nombres.'), url: '/#/extendida' })).catch(() => {});
+    res.json({ ok: true, netShare: on });
   } catch (e) { next(e); }
 });
+
 // Compartir o no con quien te invitó si estás en contacto con cada persona (en rangos). Aceptarlo es aceptar el aviso 2.
 app.post('/api/account/vig', async (req, res, next) => {
   try {
