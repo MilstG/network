@@ -727,7 +727,7 @@
   "Cómo llegar a alguien": "How to reach someone",
   "Cómo llegar a alguien así": "How to reach someone like this",
   "Cómo llego mejor a {0}": "Best way to reach {0}",
-  "Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.": "Since you're just getting started, your searches reach one hop; after your first intro they reach two.",
+  "Como recién empezás, tus búsquedas llegan a un salto. Después de tu primera intro llegan a dos, por quien ya hizo una con vos o con esa misma gente.": "Since you're just getting started, your searches reach one hop. After your first intro they reach two, through anyone who has done an intro with you or with those same people.",
   "Cómo responde tu agente": "How your agent responds",
   "Cómo se llama": "Their name",
   "Cómo se mueve tu red": "How your network moves",
