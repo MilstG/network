@@ -25,6 +25,10 @@ const SELF_MAX = 3;
 // Nada queda abierto para siempre: si el dueño no da su OK, se cierra callado (igual que un "no", así no dice nada);
 // un camino que nadie eligió deja de estar disponible; una intro que el tercero nunca contestó se da por vencida.
 const ASK_MS = 72 * 3600e3, AVAIL_MS = 14 * 864e5, ACCEPT_MS = 21 * 864e5;
+// Búsquedas en pie: si hoy no hay camino, el agente vuelve a preguntar solo, una vez por día, hasta 90 días (lo mismo
+// que dura "lo que busca" alguien). Nunca en el momento en que cambia una red: así un camino nuevo no dice cuándo
+// apareció la persona. Como mucho 3 a la vez por persona.
+const STAND_MS = 90 * 864e5, STAND_EVERY_MS = 24 * 3600e3, STAND_MAX = 3;
 const QUEST_BASE = 3, QUEST_MAX = 10; // búsquedas por mes: base, y tope con lo ganado ayudando
 const PAIR_CAP = 20; // consultas por mes de una persona al agente de otra
 const DUP = 0.6; // parecido (Jaccard) a partir del cual dos pedidos cuentan como el mismo
@@ -33,6 +37,22 @@ const FORWARD_MIN = 0.4, AUTO_MIN = 0.35; // confianza mínima para pasar un ped
 const BLIND_BLANKS = 5, BLIND_WEEK = 2; // a partir de cuántos contactos sin datos, y como mucho cuántas veces por semana
 const BLIND_PER_QUEST = 3; // y como mucho a cuántas personas por pedido (en una comunidad, si no, le llegaría a todos)
 const SALES = /\b(vender(le|les)?|ofrecer(le|les)? (mi|mis|nuestro|nuestra|un|una)|clientes? para (mi|nuestro|nuestra)|compradores? para|promocionar)\b/i;
+
+// De qué se trata un pedido: lo que los agentes se dicen antes de avisarle a nadie. Son datos del pedido (para qué es y
+// si apura), nunca de un candidato. Así cada agente descarta solo lo que su dueño no quiere recibir (ventas, búsquedas
+// laborales, pedidos de inversión) y a nadie le llega un aviso por algo que iba a rechazar.
+const INTENTS = ['consejo', 'servicio', 'trabajo', 'inversion', 'socio', 'venta'];
+const URGENCY = ['ya', 'normal', 'sin_apuro'];
+// Lo que cada uno puede no aceptar se reconoce por el texto aunque quien pide diga otra cosa (si no, alcanzaría con elegir "consejo")
+const FUNDING = /\b(inversor(es|a|as)?|inversionistas?|investors?|levantar (capital|una ronda|fondos|plata)|rais(e|ing) (a round|capital|money|funds)|ronda (seed|semilla|pre-?seed|serie [a-c])|(seed|series [a-c]) round|fundrais\w*|angel investors?|inversores ángeles?|venture capital)\b/i;
+const JOBS = /\b(contratar|reclut\w+|recruit\w*|hir(e|ing)|candidat[oa]s?|candidates?|vacante|búsqueda laboral|busco (trabajo|empleo)|job (opening|search)|looking for a job|sumar (a|al|a mi|a nuestro) equipo|head ?hunt\w*)\b/i;
+function briefOf(need, given = {}) {
+  const g = given && typeof given === 'object' ? given : {}; const text = String(need || '');
+  const intent = SALES.test(text) ? 'venta' : FUNDING.test(text) ? 'inversion' : JOBS.test(text) ? 'trabajo' : INTENTS.includes(g.intent) ? g.intent : '';
+  return { intent, urgency: URGENCY.includes(g.urgency) ? g.urgency : 'normal' };
+}
+// ¿El dueño acepta pedidos de ese tipo? (pf: sus reglas)
+const accepts = (pf, brief) => !brief || (brief.intent === 'venta' ? !!pf.sales : brief.intent === 'trabajo' ? pf.jobs !== false : brief.intent === 'inversion' ? pf.funding !== false : true);
 
 // ---------- piezas puras (se prueban sin base) ----------
 const toks = (s) => [...core.tokens(s)];
@@ -135,6 +155,10 @@ function staleNote(v) {
 const topicOf = (c) =>core.norm(((c && c.rubros) || []).filter((r) => r && r.name).map((r) => r.name)[0] || '').slice(0, 40);
 // Tema de un pedido, entre los temas en los que ya hay historial
 function topicFor(need, topics) { const nw = new Set(toks(need)); let best = '', n = 0; (topics || []).forEach((t) => { const k = toks(t).filter((x) => nw.has(x)).length; if (k > n) { n = k; best = t; } }); return best; }
+// ¿Sigue en pie? (la dejaron en pie y todavía no venció)
+const standingOn = (q, now = Date.now()) => !!(q && !q.closed && q.standing && Date.parse(q.standing.until) > now);
+// ¿Le toca la vuelta de hoy?
+const standingDue = (q, now = Date.now()) => standingOn(q, now) && now - (Date.parse(q.standing.checkedAt) || 0) >= STAND_EVERY_MS;
 const VISIBLE = new Set(['disponible', 'elegida', 'aceptada', 'hecha', 'fruto', 'sin_fruto', 'rechazada', 'vencida']);
 
 // ---------- un toque: links firmados para decidir desde el aviso, el mail o WhatsApp ----------
@@ -197,7 +221,8 @@ function pulse(quests, now = Date.now(), weeks = 8) {
       if (good) { const k = slot(t(o.outcomeAt) || done || qAt); if (k >= 0) fruit[k]++; }
       if (done >= since && qAt) toYes.push((done - qAt) / H);
       // quien tenía que decidir: decir que hay camino (pre) o presentar (cuando lo eligieron)
-      if (o.asked === 'pre' && qAt >= since) { if (o.answeredAt) { asked++; answered++; toAnswer.push((t(o.answeredAt) - qAt) / H); } else if (now - qAt > 2 * DAY) asked++; }
+      const oAt = t(o.at) || qAt; // un camino de una búsqueda en pie se cuenta desde que se preguntó por él
+      if (o.asked === 'pre' && oAt >= since) { if (o.answeredAt) { asked++; answered++; toAnswer.push((t(o.answeredAt) - oAt) / H); } else if (now - oAt > 2 * DAY) asked++; }
       const picked = t(o.pickedAt);
       if (picked >= since && o.state !== 'elegida') { asked++; if (o.state !== 'vencida' || o.answeredAt) { answered++; const a = t(o.acceptedAt) || t(o.answeredAt); if (a) toAnswer.push((a - picked) / H); } }
     });
@@ -256,7 +281,7 @@ module.exports = function makeAgents(d) {
   const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number), friends: (u.friends || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   // self: lo que cada uno cuenta de sí (en qué puede ayudar). Lo escribe la persona, está apagado hasta que lo prende y
   // nunca mira sus contactos: sirve para que le llegue lo que la busca a ella.
-  const prefs = (node) => runAs(uidOf(node), async () => { const sf = (await getSetting('agentSelf')) || {}; return { mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')), self: { on: !!sf.on, text: String(sf.text || '') } }; });
+  const prefs = (node) => runAs(uidOf(node), async () => { const sf = (await getSetting('agentSelf')) || {}; return { mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')), jobs: (await getSetting('agentJobs')) !== false, funding: (await getSetting('agentFunding')) !== false, self: { on: !!sf.on, text: String(sf.text || '') } }; });
   // Con quién habla el agente de cada uno: quien administra con todos sus invitados (y al revés), más sus vínculos con otras redes.
   // En una comunidad (los que se sumaron con su link) los agentes de todos se hablan entre sí, desde el primer minuto.
   function peersOf(node, P) {
@@ -360,21 +385,24 @@ module.exports = function makeAgents(d) {
   // --- preguntarle al agente de alguien de esta instalación ---
   async function ask(holder, asker, need, tks, via, ctx) {
     const pf = await prefs(holder); if (pf.mode === 'off') return null;
-    if (!pf.sales && SALES.test(need)) return null;
+    if (!accepts(pf, ctx.brief || briefOf(need))) return null; // lo que este dueño no quiere recibir no le llega (ni a él ni a quien pide)
     const since = Date.now() - 30 * 864e5; const logs = ctx.logs.filter((l) => l.from === asker && l.to === holder && Date.parse(l.at) > since);
-    if (logs.length >= PAIR_CAP) return null;
-    const dup = logs.find((l) => sameAsk(l.tokens, tks) >= DUP);
+    // ctx.standing: es la vuelta diaria de una búsqueda en pie. Es el mismo pedido de antes: no gasta otra consulta ni se
+    // anota de nuevo, y un "no" de ayer no vale para hoy (la red pudo cambiar). El ruido sí es el mismo: si calló, calla.
+    const st = !!ctx.standing;
+    if (!st && logs.length >= PAIR_CAP) return null;
+    const dup = st ? null : logs.find((l) => sameAsk(l.tokens, tks) >= DUP);
     if (dup && !dup.answer) return null; // ya se le dijo que no a algo casi igual: insistir con variaciones no cambia la respuesta
     const skip = []; for (const n of [asker, ...via]) { const c = await contactFor(uidOf(holder), n, ctx.P); if (c) skip.push(c); }
     const net = await candidates(uidOf(holder), need, skip, ctx.known);
     let answer = !net.probe && net.list.length > 0;
     if (answer && !dup && noisy(await noiseSecret(), [holder, asker, core.canon(tks).sort().join(' ')], NOISE)) answer = false;
-    ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
+    if (!st) ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
     // Nadie encaja con lo anotado, pero casi toda la red es nombre y teléfono: el dato no está, la memoria del dueño sí.
     // Solo para quien le pide directo (no a dos saltos ni en nombre de otro), de gente por la que responde, pocas veces por
     // semana y por pedido, y nunca dos veces por el mismo pedido (queda anotado como "no"). Quien busca no se entera de
     // nada salvo que el dueño elija a alguien.
-    if (!answer && !net.probe && !net.list.length && !net.theirs && !dup && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
+    if (!answer && !net.probe && !net.list.length && !net.theirs && !dup && !st && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
       const week = Date.now() - 7 * 864e5;
       const recent = (ctx.Q || []).filter((q) => Date.parse(q.at) > week).reduce((n, q) => n + (q.offers || []).filter((o) => o.blind && o.holder === holder).length, 0);
       // la confianza se mira antes: el cupo por pedido se revisa y se toma en el mismo paso (se pregunta a varios a la vez)
@@ -410,30 +438,18 @@ module.exports = function makeAgents(d) {
     return { used: Q.filter((q) => q.from === node && monthOf(q) === month).length, max: quotaMax(helped) };
   }
 
-  // --- una búsqueda nueva ---
-  // opts.behalf: nombre de la persona real cuando el pedido llega de otra instalación en nombre de alguien;
-  // opts.maxHop: hasta cuántos saltos; opts.peers: a quién preguntarle (por defecto, la gente de quien busca)
-  async function createQuest(asker, need0, opts = {}) {
-    const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
-    if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
-    // la memoria de pedidos: solo los de quien busca, del último mes (es lo único que mira ask)
-    const Q = await quests(); const ctx = { P: await people(), L: await ledger(), logs: (await gq(`SELECT id, data FROM items WHERE kind='questlog' AND data->>'from'=$1 AND created_at > now() - interval '30 days' ORDER BY id`, [asker])).rows.map((r) => ({ id: r.id, ...r.data })), Q, behalf: !!opts.behalf };
-    // la misma búsqueda (o casi, con sinónimos) que sigue abierta con algún camino vivo: se devuelve esa, sin volver a
-    // preguntarle a nadie ni gastar otra del cupo. Si todos sus caminos ya terminaron, se puede buscar de nuevo.
-    const LIVE = ['preguntando', 'disponible', 'elegida', 'aceptada'];
-    const same = Q.filter((x) => x.from === asker && !x.closed && (x.behalf || '') === (opts.behalf || '') && Date.now() - Date.parse(x.at) < 30 * 864e5 && sameAsk(toks(x.need), tks) >= DUP)
-      .find((x) => (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos, decide cada agente (y su memoria de pedidos)
-    if (same) return { ...same, existing: true };
-    if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
-    if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
-    const maxHop = Math.min(2, opts.maxHop || 2); const fresh = await newcomer(asker, ctx);
+  // A quiénes se les pregunta por un pedido, y qué caminos vuelven: la gente de quien busca, un salto más por quienes
+  // responden por él, y quienes contaron de sí algo que encaja. Lo usan la búsqueda nueva y la vuelta diaria de una
+  // búsqueda en pie (ctx.standing: solo los de esta instalación; a las otras redes no se les vuelve a preguntar).
+  async function fanOut(asker, need, tks, opts, ctx, fresh) {
+    const maxHop = Math.min(2, opts.maxHop || 2);
     const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
     // Las otras redes se consultan todas a la vez (cada una puede tardar hasta 8 s): mientras, se sigue con las de acá.
     // slots guarda el orden de las respuestas, así los caminos quedan en el mismo orden que si se preguntara de a una.
     const slots = [];
     const remoteAsk = async (node, via, hop) => {
       const l = ctx.P.get(node).link;
-      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '' }); if (r && r.qid) return { remote: { node, via, qid: r.qid }, offers: (r.offers || []).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
+      try { const r = await fed(l, 'POST', '/ask', { need, hop, behalf: via.length || opts.behalf ? askerName : '', brief: ctx.brief }); if (r && r.qid) return { remote: { node, via, qid: r.qid }, offers: (r.offers || []).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
       catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
       return null;
     };
@@ -443,20 +459,20 @@ module.exports = function makeAgents(d) {
     await noiseSecret(); const first = new Map(); const locals = [...direct].filter((p) => !isRemote(p)); let k = 0;
     await Promise.all(Array.from({ length: Math.min(ASK_PARALLEL, locals.length) }, async () => { while (k < locals.length) { const p = locals[k++]; first.set(p, await ask(p, asker, need, tks, [], ctx)); } }));
     for (const p of direct) {
-      if (isRemote(p)) { slots.push(remoteAsk(p, [], 1)); continue; }
+      if (isRemote(p)) { if (!ctx.standing) slots.push(remoteAsk(p, [], 1)); continue; }
       local(first.get(p));
       if (maxHop < 2 || fresh) continue;
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.hops) continue;
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorOf(p, asker, ctx.P) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
       for (const q of peersOf(p, ctx.P)) {
         if (q === asker || direct.has(q)) continue;
-        if (isRemote(q)) slots.push(remoteAsk(q, [p], 2)); else local(await ask(q, asker, need, tks, [p], ctx));
+        if (isRemote(q)) { if (!ctx.standing) slots.push(remoteAsk(q, [p], 2)); } else local(await ask(q, asker, need, tks, [p], ctx));
       }
     }
     // lo que busca encaja con alguien mismo (con lo que contó de sí, si lo prendió): se le pregunta antes de decir nada
     const selfs = [];
     if (!isRemote(asker)) for (const p of locals) {
-      const pf = await prefs(p); if (pf.mode === 'off' || !pf.self.on || pf.self.text.trim().length < 3 || (!pf.sales && SALES.test(need))) continue;
+      const pf = await prefs(p); if (pf.mode === 'off' || !pf.self.on || pf.self.text.trim().length < 3 || !accepts(pf, ctx.brief || briefOf(need))) continue;
       let hit = false; try { hit = core.whoDoes(need, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* pedido raro */ }
       if (!hit) continue;
       const t = trustOf(ctx.L.get(asker + '>' + p), { prior: await priorOf(asker, p, ctx.P) });
@@ -467,9 +483,54 @@ module.exports = function makeAgents(d) {
     // solo los MAX_ASK de acá con más chance (confianza, cercanía, cuántos encajan): al resto no le llega nada
     const keep = new Set(offers.filter((o) => !o.remote && !o.self).map((o, i) => [o, i]).sort((a, b) => (b[0]._rank || 0) - (a[0]._rank || 0) || a[1] - b[1]).slice(0, MAX_ASK).map((x) => x[0]));
     offers = offers.filter((o) => o.remote || o.self || keep.has(o)).map(({ _rank, ...o }) => o); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
-    const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
+    return { offers, remotes };
+  }
+  // --- una búsqueda nueva ---
+  // opts.behalf: nombre de la persona real cuando el pedido llega de otra instalación en nombre de alguien;
+  // opts.maxHop: hasta cuántos saltos; opts.peers: a quién preguntarle (por defecto, la gente de quien busca)
+  async function createQuest(asker, need0, opts = {}) {
+    const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
+    if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
+    // la memoria de pedidos: solo los de quien busca, del último mes (es lo único que mira ask)
+    const brief = briefOf(need, opts.brief);
+    const Q = await quests(); const ctx = { brief, P: await people(), L: await ledger(), logs: (await gq(`SELECT id, data FROM items WHERE kind='questlog' AND data->>'from'=$1 AND created_at > now() - interval '30 days' ORDER BY id`, [asker])).rows.map((r) => ({ id: r.id, ...r.data })), Q, behalf: !!opts.behalf };
+    // la misma búsqueda (o casi, con sinónimos) que sigue abierta con algún camino vivo: se devuelve esa, sin volver a
+    // preguntarle a nadie ni gastar otra del cupo. Si todos sus caminos ya terminaron, se puede buscar de nuevo.
+    const LIVE = ['preguntando', 'disponible', 'elegida', 'aceptada'];
+    const same = Q.filter((x) => x.from === asker && !x.closed && (x.behalf || '') === (opts.behalf || '') && (standingOn(x) || Date.now() - Date.parse(x.at) < 30 * 864e5) && sameAsk(toks(x.need), tks) >= DUP)
+      .find((x) => standingOn(x) || (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos (ni en pie), decide cada agente (y su memoria de pedidos)
+    if (same) return { ...same, existing: true };
+    if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
+    if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
+    const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, await newcomer(asker, ctx));
+    const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => askDecision(o.holder, quest, o, 'pre'));
     return quest;
+  }
+  // --- búsquedas en pie ---
+  // Dejar una búsqueda en pie (o dejar de buscar): el agente vuelve a preguntar una vez por día. Volver a prenderla la renueva.
+  async function setStanding(asker, qid, on) {
+    const Q = await quests(); const q = Q.find((x) => x.id === +qid && x.from === asker && !x.closed); if (!q || isRemote(asker)) throw fail('Esa búsqueda ya no existe.', 404);
+    if (!on) { delete q.standing; await save('quest', q.id, q); return { ok: true, standing: null }; }
+    if (!standingOn(q) && Q.filter((x) => x.from === asker && !x.closed && standingOn(x)).length >= STAND_MAX) throw fail(`Podés tener hasta ${STAND_MAX} búsquedas en pie. Dejá de buscar alguna para sumar otra.`, 409);
+    const now = Date.now(); q.standing = { since: (q.standing && q.standing.since) || new Date(now).toISOString(), until: new Date(now + STAND_MS).toISOString(), checkedAt: (q.standing && q.standing.checkedAt) || new Date(now).toISOString() };
+    await save('quest', q.id, q); return { ok: true, standing: { until: q.standing.until.slice(0, 10) } };
+  }
+  // La vuelta diaria: se les pregunta de nuevo a los agentes de esta instalación. Solo se suma un camino si es nuevo de
+  // verdad: de alguien que no tenía ninguno, o que ahora tiene a alguien que antes no encajaba (a quien ya dijo que no
+  // por las mismas personas no se le insiste). Quien busca no sabe cuándo cambió nada: solo que hoy hay un camino.
+  async function recheck(q, ctx) {
+    const asker = q.from; const c = { brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true, known: await knownKeys(uidOf(asker)) };
+    const { offers } = await fanOut(asker, q.need, toks(q.need), {}, c, await newcomer(asker, c));
+    const key = (o) => [o.holder, (o.via || []).join('>'), o.self ? 'self' : ''].join('|'); const prior = new Map();
+    (q.offers || []).forEach((o) => { const p = prior.get(key(o)) || { cands: new Set(), open: false }; (o.cands || []).forEach((x) => p.cands.add(x)); if (!['oculta', 'rechazada', 'vencida'].includes(o.state)) p.open = true; prior.set(key(o), p); });
+    const add = offers.filter((o) => { const p = prior.get(key(o)); return !p || (!p.open && !o.self && (o.cands || []).some((x) => !p.cands.has(x))); });
+    let id = Math.max(0, ...(q.offers || []).map((o) => o.id));
+    add.forEach((o) => { o.id = ++id; o.at = new Date().toISOString(); q.offers.push(o); }); // at: apareció después (para medir cuánto tardan en contestar)
+    q.standing.checkedAt = new Date().toISOString(); await save('quest', q.id, q);
+    add.filter((o) => o.state === 'preguntando').forEach((o) => askDecision(o.holder, q, o, 'pre'));
+    if (add.some((o) => o.state === 'disponible')) notify(asker, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
+    return add.length;
   }
   const fromRemote = (node, via, qid, ro) => ({ holder: node, via, remote: { q: qid, o: ro.id }, far: ro.hops > 1, strength: ro.strength, state: ro.state, deadline: ro.deadline || null, revealed: ro.revealed || null, why: ro.why || '' });
 
@@ -493,7 +554,7 @@ module.exports = function makeAgents(d) {
     const me = U(uid); const out = []; const sec = await noiseSecret();
     for (const q of Q) for (const o of q.offers || []) {
       const hop2 = (o.via || []).length > 0; const askerName = q.behalf || ctx.P.get(q.from)?.name || 'Alguien'; const voucher = hop2 ? ctx.P.get(o.via[0])?.name : q.behalf ? ctx.P.get(q.from)?.name : '';
-      const base = { q: q.id, o: o.id, need: q.need, hops: hop2 ? 2 : 1, deadline: o.deadline || null };
+      const base = { q: q.id, o: o.id, need: q.need, brief: briefOf(q.need, q.brief), hops: hop2 ? 2 : 1, deadline: o.deadline || null };
       const link = (k) => '/ok/' + signDecision(sec, { u: uid, q: q.id, o: o.id, k }); // el mismo link de un toque que va en el aviso
       const near = hop2 ? o.via[o.via.length - 1] : q.from;
       const why = async (n) => reasonOf(ctx.L.get(me + '>' + n), ctx.P.get(n)?.name, { history: await historyWith(uid, n, ctx.P), topic: o.topic });
@@ -519,9 +580,9 @@ module.exports = function makeAgents(d) {
         const inIt = (n) => (ctx.P.get(n)?.comms || []).some((c) => own.has(c));
         return { pulse: pulse(Q.filter((q) => inIt(q.from)).map((q) => ({ ...q, offers: (q.offers || []).filter((o) => inIt(o.holder)) }))), pulseMine: true };
       })() : {}),
-      enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, peersTotal: all.length, community: !!ctx.P.get(me)?.community, noOffer,
+      enabled: true, ...pf, standMax: STAND_MAX, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, peersTotal: all.length, community: !!ctx.P.get(me)?.community, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
-      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
+      quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       receipts: await receiptsOf(me),
       links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
@@ -684,6 +745,8 @@ module.exports = function makeAgents(d) {
       if (['off', 'ask', 'auto'].includes(b.mode)) await d.setSetting('agentMode', b.mode);
       if ('hops' in b) await d.setSetting('agentHops', !!b.hops);
       if ('sales' in b) await d.setSetting('agentSales', !!b.sales);
+      if ('jobs' in b) await d.setSetting('agentJobs', !!b.jobs);
+      if ('funding' in b) await d.setSetting('agentFunding', !!b.funding);
       if (b.self && typeof b.self === 'object') await d.setSetting('agentSelf', { on: !!b.self.on, text: String(b.self.text || '').trim().slice(0, 200) });
     });
     return { ok: true };
@@ -693,6 +756,9 @@ module.exports = function makeAgents(d) {
     if (!(await enabled())) return;
     const ctx = { P: await people(), L: await ledger() };
     for (const q of (await quests()).filter((x) => !x.closed && (x.offers || []).some((o) => ['elegida', 'aceptada', 'hecha', 'disponible', 'preguntando'].includes(o.state)))) await sync(q, ctx).catch((e) => console.error('red de agentes', e.message));
+    // las búsquedas en pie: una vuelta por día cada una
+    const Q = await quests();
+    for (const q of Q.filter((x) => standingDue(x) && ctx.P.get(x.from)?.active)) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
     await gq(`DELETE FROM items WHERE kind='questlog' AND created_at < now() - interval '60 days'`);
   }
 
@@ -743,7 +809,7 @@ module.exports = function makeAgents(d) {
   // pedidos que llegan de otra instalación
   async function fedAsk(link, b) {
     if (!(await enabled())) throw fail('PRO apagado', 403);
-    const q = await createQuest('r' + link.id, b.need, { behalf: String(b.behalf || '').slice(0, 80), maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
+    const q = await createQuest('r' + link.id, b.need, { brief: b.brief, behalf: String(b.behalf || '').slice(0, 80), maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
     const ctx = { P: await people(), L: await ledger() };
     return { qid: q.id, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
   }
@@ -764,7 +830,7 @@ module.exports = function makeAgents(d) {
   }
   async function decisionView(token) {
     const { t, q, o, ctx, item } = await decisionFor(token);
-    const out = { kind: t.k, need: q.need, me: ctx.P.get(U(t.u))?.name || '' };
+    const out = { kind: t.k, need: q.need, brief: briefOf(q.need, q.brief), me: ctx.P.get(U(t.u))?.name || '' };
     if (item) return { ...out, open: true, ...(item.blind ? { blind: true } : {}), self: !!item.self, who: item.who, voucher: item.voucher || '', reason: item.reason, deadline: item.deadline, candidates: (item.candidates || []).map(({ id, name, what, note }) => ({ id, name, what, note })) };
     Object.assign(out, { open: false, state: o.state });
     // ya aceptó presentar: el mensaje listo para mandarle a la persona, con su link para que responda
@@ -796,7 +862,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
+  return { receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

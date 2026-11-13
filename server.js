@@ -1714,9 +1714,11 @@ app.post('/api/comms/:id/leave', proOn, memberOnly, pro(async (req) => {
   return { ok: true };
 }));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
-app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need, req.body?.brief); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
+// dejarla en pie: el agente vuelve a preguntar una vez por día, hasta 90 días (on: false deja de buscar)
+app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
 app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
@@ -2415,7 +2417,7 @@ async function toolEnv(extra = {}) {
   return {
     __: i18n.to(als.getStore()?.lang || 'es'), // el renglón de cada acción, en el idioma de quien la confirma
     today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
-    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // Red PRO: la red de agentes
+    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need, brief) => agents.createQuest(uidNow(), need, brief), stand: (id) => agents.setStanding(uidNow(), id, true) } : null, // Red PRO: la red de agentes
     data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
     insert: async (kind, data) => { const r = await insert(kind, data); touched(kind); return r; },
     patch: async (kind, id, fn) => {

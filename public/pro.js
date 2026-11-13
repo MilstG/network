@@ -11,6 +11,12 @@
   const arrow = '<span aria-hidden="true" style="color:var(--teal)">→</span>';
   const pathOf = (o) => `<div class="row" style="gap:6px;flex-wrap:wrap">${dot(S.me.name || __('Vos'), 'var(--tt-bg)', 'var(--tt)')}${arrow}${dot(o.by)}${arrow}${o.hops > 1 ? ghost + arrow : ''}${o.revealed ? dot(o.revealed.target, 'var(--tg-bg)', 'var(--tg)') : ghost}</div>`;
 
+  // De qué se trata un pedido (para qué es y si apura): lo que los agentes se dicen antes de avisarle a nadie
+  const INTENT = { consejo: __('Un consejo'), servicio: __('Contratar un servicio'), trabajo: __('Búsqueda laboral'), inversion: __('Inversión'), socio: __('Un socio'), venta: __('Vender algo') };
+  const URG = { ya: __('Para esta semana'), sin_apuro: __('Sin apuro') };
+  const briefText = (b) => [b && INTENT[b.intent], b && URG[b.urgency]].filter(Boolean).join(' · ');
+  const briefLine = (b) => (briefText(b) ? `<div class="tiny muted">${briefText(b)}</div>` : '');
+
   async function loadPro(force) {
     if (!on() || S.offline) return;
     // quien se acaba de sumar arranca por "¿A quién necesitás llegar?" (una vez)
@@ -38,7 +44,7 @@
     const x = (S.pro.inbox || [])[i]; if (!x) return;
     const act = (ok, label, cls = '', extra = '') => `<button class="btn grow ${cls}" data-act="pro-answer" data-q="${x.q}" data-o="${x.o}" data-ok="${ok ? 1 : 0}"${extra}>${label}</button>`;
     let b = `<h2>${titleOf(x)}</h2>`;
-    b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div><div class="tiny muted">${esc(x.reason)}</div></div>`;
+    b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div>${briefLine(x.brief)}<div class="tiny muted">${esc(x.reason)}</div></div>`;
     if (x.self) { // te busca a vos: con lo que contaste de vos, no con tus contactos
       b += x.kind === 'pre'
         ? `<p class="sub">${__('Encaja con lo que contaste de vos. Si aceptás, {0} ve que podés ayudar vos (con tu nombre). Si te elige, te pregunto antes de pasarle tu mail.', esc(firstName(x.who)))}</p><div class="row">${act(false, __('Ahora no'))}${act(true, __('Puedo ayudar'), 'primary')}</div>`
@@ -88,11 +94,19 @@
     } else if (o.why) b += `<div class="small muted">${esc(o.why)}</div>`;
     return b + '</div>';
   }
+  // En pie: si hoy no hay camino, tu agente vuelve a preguntar una vez por día (hasta 90 días) y te avisa si aparece uno
+  const daysLeft = (d) => Math.ceil((Date.parse(d + 'T23:59:59') - Date.now()) / 864e5);
+  function standRow(q) {
+    const st = (on, label, cls = '') => `<button class="btn sm ${cls}" data-act="pro-stand" data-q="${q.id}" data-on="${on}">${label}</button>`;
+    if (q.standing) return `<div class="card row" style="margin:6px 0 0;gap:8px"><span class="grow tiny" style="line-height:1.45"><b style="color:var(--teal)">${__('En pie hasta el {0}', window.RedApp.fmtDate(q.standing.until))}</b><br><span class="muted">${__('Tu agente vuelve a preguntar una vez por día y te avisa si aparece un camino.')}</span></span>${daysLeft(q.standing.until) <= 14 ? st(1, __('Renovar')) : ''}${st(0, __('Dejar de buscar'))}</div>`;
+    if (q.offers.some((o) => ['disponible', 'elegida', 'aceptada'].includes(o.state))) return '';
+    return `<div class="row" style="margin-top:6px"><span class="grow tiny muted" style="line-height:1.45">${__('¿No hay apuro? Dejala en pie: tu agente vuelve a preguntar una vez por día, hasta 90 días.')}</span>${st(1, __('Dejarla en pie'))}</div>`;
+  }
   function questBlock(q) {
-    let b = `<div class="row" style="margin-top:14px"><span class="grow small b" style="line-height:1.4">"${esc(q.need)}"</span><button class="btn sm" data-act="pro-close" data-q="${q.id}" aria-label="${__('Archivar la búsqueda: {0}', esc(q.need))}">${__('Archivar')}</button></div>`;
+    let b = `<div class="row" style="margin-top:14px"><span class="grow small b" style="line-height:1.4">"${esc(q.need)}"</span><button class="btn sm" data-act="pro-close" data-q="${q.id}" aria-label="${__('Archivar la búsqueda: {0}', esc(q.need))}">${__('Archivar')}</button></div>${briefLine(q.brief)}`;
     if (q.offers.length) b += `<div class="tiny muted" style="margin:2px 0 8px">${__('{0}. No ves quién es la persona hasta que todos en el camino digan que sí.', plural(q.offers.length, __('camino'), __('caminos')))}</div>` + q.offers.map((o) => offerCard(q, o)).join('');
     else b += `<div class="card small muted" style="margin-top:6px">${q.waiting ? __('Tu agente preguntó y hay gente que tiene que dar su OK antes de contestarte. Te aviso si aparece un camino.') : __('Por ahora nadie de tu red de confianza llega a alguien así.')}</div>`;
-    return b;
+    return b + standRow(q);
   }
 
   // ---------- tu agente: reglas, confianza y otras redes ----------
@@ -132,7 +146,7 @@
     const chk = (k, l, sub) => `<label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="pro-set" data-k="${k}" ${P[k] ? 'checked' : ''}><span class="small">${l}${sub ? `<br><span class="tiny muted">${sub}</span>` : ''}</span></label>`;
     let b = `<div class="section">${__('Cómo responde tu agente')}</div><div class="card col"><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="${__('Cómo responde tu agente')}">${MODES.map(([k, l]) => `<button style="height:auto;padding:8px 4px;line-height:1.3" class="${P.mode === k ? 'on' : ''}" data-act="pro-mode" data-v="${k}" aria-pressed="${P.mode === k}">${l}</button>`).join('')}</div>
       <div class="tiny muted" style="line-height:1.45">${P.mode === 'off' ? __('Tu agente no contesta pedidos de nadie. Vos podés seguir buscando.') : P.mode === 'auto' ? __('Dice que hay un camino sin consultarte, solo a gente en la que ya confiás. Presentar a alguien siempre lo decidís vos.') : __('Antes de decirle a alguien que hay un camino, te pregunta.')}</div>
-      ${chk('hops', __('Pasar pedidos un salto más'), __('Solo de gente por la que respondés.'))}${chk('sales', __('Aceptar pedidos de venta'))}</div>`;
+      ${chk('hops', __('Pasar pedidos un salto más'), __('Solo de gente por la que respondés.'))}${chk('sales', __('Aceptar pedidos de venta'))}${chk('jobs', __('Aceptar búsquedas laborales'))}${chk('funding', __('Aceptar pedidos de inversión'), __('Lo que no aceptás no te llega, y quien pide no se entera.'))}</div>`;
     // lo que contás de vos: así te llega lo que te busca a vos (nunca mira tus contactos)
     b += `<div class="section">${__('Que me encuentren a mí')}</div><div class="card col"><label class="check" style="margin:0;padding:0"><input type="checkbox" id="pro-self-on" ${P.self && P.self.on ? 'checked' : ''}><span class="small">${__('Avisame cuando alguien busque lo que hago yo')}<br><span class="tiny muted">${__('Te pregunto antes de decir que podés ayudar, y otra vez antes de pasar tu mail. Lo escribís vos; no mira tus contactos.')}</span></span></label>
       <label for="pro-self-text">${__('En qué podés ayudar vos')}</label><textarea id="pro-self-text" maxlength="200" style="min-height:60px" placeholder="${__('Ej: diseño de producto para fintech, armar equipos de ventas B2B')}">${esc((P.self && P.self.text) || '')}</textarea><button class="btn sm" data-act="pro-self">${__('Guardar')}</button></div>`;
@@ -189,7 +203,9 @@
     const P = S.pro;
     if (!P || !P.enabled) { loadPro(); return shell(b + (S.proErr ? `<div class="card small">${esc(S.proErr)}</div><button class="btn full" data-act="pro-reload">${__('Reintentar')}</button>` : '<div class="empty"><span class="spin"></span></div>'), 'agentes'); }
     b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
-    <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea><button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
+    <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea>
+    <details class="tiny"><summary style="cursor:pointer;color:var(--tx2);padding:4px 0">${__('Para qué es y si apura (opcional)')}</summary><div class="row" style="margin-top:6px;align-items:flex-end"><span class="grow"><label for="q-intent">${__('Para qué')}</label><select id="q-intent"><option value="">${__('No lo digo')}</option>${Object.entries(INTENT).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></span><span class="grow"><label for="q-urg">${__('¿Apura?')}</label><select id="q-urg"><option value="normal">${__('Lo normal')}</option><option value="ya">${URG.ya}</option><option value="sin_apuro">${URG.sin_apuro}</option></select></span></div><div class="muted" style="margin-top:6px;line-height:1.45">${__('Los agentes lo usan para no avisarle a quien no acepta ese tipo de pedido.')}</div></details>
+    <button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
     b += pulseBlock(P) + readyBlock();
     if (P.inbox.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length)}</div>` + P.inbox.map(inboxCard).join('');
@@ -256,7 +272,7 @@
     if (e.target.id !== 'fquest' && e.target.id !== 'fprolink') return;
     e.preventDefault(); const btn = e.target.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
     try {
-      if (e.target.id === 'fquest') { const need = document.getElementById('q-need').value.trim(); if (!need) return; const r = await api('POST', '/api/pro/quest', { need }); await refresh(); if (r && r.existing) { toast(__('Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.')); return; } const q = S.pro.quests[0]; toast(q && q.offers.length ? __('Tu agente encontró {0}', plural(q.offers.length, __('camino'), __('caminos'))) : __('Tu agente ya preguntó. Te aviso si aparece un camino.')); }
+      if (e.target.id === 'fquest') { const need = document.getElementById('q-need').value.trim(); if (!need) return; const r = await api('POST', '/api/pro/quest', { need, brief: { intent: document.getElementById('q-intent')?.value || '', urgency: document.getElementById('q-urg')?.value || 'normal' } }); await refresh(); if (r && r.existing) { toast(__('Ya tenías una búsqueda parecida abierta: es esa, y no gastaste otra.')); return; } const q = S.pro.quests[0]; toast(q && q.offers.length ? __('Tu agente encontró {0}', plural(q.offers.length, __('camino'), __('caminos'))) : __('Tu agente ya preguntó. Te aviso si aparece un camino.')); }
       else { const r = await api('POST', '/api/pro/links/join', { code: document.getElementById('pl-code').value.trim() }); closeSheet(); await refresh(); toast(__('Conectado con {0}', r.name || __('la otra red'))); }
     } catch (err) { toast(err.message); } finally { if (btn) btn.disabled = false; }
   });
@@ -284,6 +300,7 @@
         }
         case 'pro-pick': el.disabled = true; await api('POST', `/api/pro/quest/${d.q}/pick`, { o: +d.o }); await refresh(); return toast(__('Pedido enviado. Tienen 48 horas para contestar.'));
         case 'pro-outcome': el.disabled = true; await api('POST', `/api/pro/quest/${d.q}/outcome`, { o: +d.o, ok: d.ok === '1' }); await refresh(); return toast(__('Gracias: así el mapa aprende'));
+        case 'pro-stand': { el.disabled = true; const r = await api('POST', `/api/pro/quest/${d.q}/standing`, { on: d.on === '1' }); await refresh(); return toast(r.standing ? __('Queda en pie hasta el {0}. Te aviso si aparece un camino.', window.RedApp.fmtDate(r.standing.until)) : __('Listo: tu agente deja de preguntar por esa búsqueda.')); }
         case 'pro-close': await api('POST', `/api/pro/quest/${d.q}/close`, {}); return refresh();
         case 'pro-mode': await api('PUT', '/api/pro/settings', { mode: d.v }); return refresh();
         case 'pro-set': await api('PUT', '/api/pro/settings', { [d.k]: el.checked }); return refresh();
