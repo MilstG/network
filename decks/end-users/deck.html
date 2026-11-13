@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1920">
+<title>Red — for you</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300..700&family=Inter:wght@400;600&display=swap">
+<style>
+* { margin: 0; }
+body { margin: 0; background: #2A2F3A; }
+section { width: 1920px; height: 1080px; overflow: hidden; position: relative; margin: 0 auto 24px; }
+aside { display: none; }
+@media print { @page { size: 1920px 1080px; margin: 0; } body { background: none; } section { margin: 0; break-after: page; } }
+section {
+  box-sizing: border-box;
+  padding: 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  font-family: 'Inter', Arial, sans-serif;
+  font-size: 32px;
+  line-height: 1.4;
+}
+.dark { background: #0F1115; color: #E8EAF0; }
+.light { background: #F6F7F9; color: #14171D; }
+.accent { background: #F2A541; color: #0F1115; }
+
+h1, h2, h3 {
+  font-family: 'Space Grotesk', Arial, sans-serif;
+  font-weight: 600;
+  line-height: 1.1;
+}
+h1 { font-size: 120px; }
+h2 { font-size: 72px; }
+
+.head { display: flex; flex-direction: column; gap: 16px; }
+.eyebrow { font-size: 24px; font-weight: 600; letter-spacing: 2px; color: #F2A541; }
+.light .eyebrow { color: #8A5300; }
+.accent .eyebrow { color: #0F1115; }
+
+.lead { font-size: 44px; line-height: 1.3; color: #C4CAD4; }
+.light .lead { color: #3A404B; }
+.strong { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 44px; font-weight: 600; line-height: 1.3; color: #8A5300; }
+.note { font-size: 24px; color: #9AA3B2; }
+.light .note { color: #5F6878; }
+.accent .note { color: #0F1115; }
+.spacer { flex: 1; }
+.between { justify-content: space-between; }
+
+/* text beside screenshots */
+.split { flex: 1; display: flex; gap: 96px; align-items: flex-start; }
+.split-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; gap: 40px; }
+.split-media { display: flex; gap: 48px; align-items: flex-start; }
+.figure { display: flex; flex-direction: column; gap: 20px; align-items: flex-start; }
+
+/* screenshots */
+.shot { border-radius: 32px; overflow: hidden; border: 4px solid #2A2F3A; }
+.light .shot { border: 4px solid #14171D; box-shadow: 0px 24px 64px rgba(20, 23, 29, 0.2); }
+.shot-img { display: block; object-fit: cover; }
+.map { border-radius: 32px; }
+
+/* plain lines with a bold lead-in */
+.lines { display: flex; flex-direction: column; gap: 28px; }
+.line { font-size: 32px; line-height: 1.4; padding: 28px 0 0; border-top: 2px solid #2A2F3A; color: #C4CAD4; }
+.light .line { border-top: 2px solid #D3D8E0; color: #3A404B; }
+.accent .line { border-top: 2px solid #0F1115; color: #0F1115; font-size: 44px; padding: 36px 0 0; }
+.accent .lines { gap: 36px; }
+
+/* the request, in four screens */
+.flow { display: flex; justify-content: space-between; }
+.flow-col { width: 320px; display: flex; flex-direction: column; gap: 24px; }
+.flow-cap { font-size: 32px; line-height: 1.3; color: #3A404B; }
+
+/* big numbers */
+.nums { display: flex; gap: 64px; }
+.num { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+.num-n { font-family: 'Space Grotesk', Arial, sans-serif; font-size: 120px; font-weight: 600; line-height: 1; color: #14171D; }
+.num-l { font-size: 32px; color: #3A404B; }
+
+/* two columns of lines */
+.cols { display: flex; gap: 96px; }
+.col { flex: 1; display: flex; flex-direction: column; gap: 28px; }
+.col-t { font-size: 44px; }
+
+/* cover */
+.cover-text { flex: 1; align-self: stretch; display: flex; flex-direction: column; justify-content: space-between; }
+.cover-main { display: flex; flex-direction: column; gap: 32px; }
+
+.dark .num-n { color: #F2A541; }
+.dark .num-l { color: #C4CAD4; }
+
+/* status tag for things that are built but not released */
+.pill { align-self: flex-start; font-size: 24px; font-weight: 600; letter-spacing: 1px; color: #0F1115; background: #F2A541; padding: 6px 20px; border-radius: 24px; }
+
+/* four parallel items */
+.quad { display: flex; gap: 48px; }
+.quad-col { flex: 1; display: flex; flex-direction: column; gap: 20px; padding: 28px 0 0; border-top: 4px solid #F2A541; }
+.light .quad-col { border-top: 4px solid #8A5300; }
+.quad-t { font-size: 44px; }
+.quad-b { font-size: 32px; line-height: 1.4; color: #C4CAD4; }
+.light .quad-b { color: #3A404B; }
+
+/* three columns of lines */
+.cols3 { display: flex; gap: 64px; }
+
+/* a column of screen crops */
+.stack { display: flex; flex-direction: column; gap: 16px; }
+.crop { border-radius: 20px; overflow: hidden; border: 3px solid #2A2F3A; }
+.light .crop { border: 3px solid #14171D; box-shadow: 0px 16px 48px rgba(20, 23, 29, 0.18); }
+
+</style>
+</head>
+<body>
+<section id="cover" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="cover-text">
+<p class="eyebrow">For you</p>
+<div class="cover-main">
+<h1>Red</h1>
+<p class="lead">See who you know. Reach who you don’t. Share only what you choose.</p>
+</div>
+<p class="note">[Who is inviting you] · November 2026</p>
+</div>
+<img class="shot-img map" src="images/f-rings.png" alt="A network map in Red: you in the centre, 35 contacts in rings by closeness and coloured sectors by field, with dashed lines for suggested introductions" style="width:940px; height:780px">
+</div>
+<aside>Red is an app for the people you know: it maps them, helps you stay in touch, and lets you reach people beyond them through the ones you trust. Everything shown is the real app on a demo network with invented people.</aside>
+</section>
+
+<section id="problem" class="light between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Why</p>
+<h2>Your network is bigger than you can keep in your head</h2>
+</div>
+<p class="lead">Hundreds of contacts sit in your phone. You lose touch with people who matter, forget who does what, and never ask for the introduction that would have helped.</p>
+<p class="strong">Red keeps track of it, and does the asking for you.</p>
+<aside>Nobody manages this well by memory. The cost is invisible: the friend you stopped writing to, the person two steps away you never reached.</aside>
+</section>
+
+<section id="map" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Your network</p>
+<h2>Everyone you know, on one map</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Centre to edge:</b> how well you know each person.</p>
+<p class="line"><b>Coloured sectors:</b> the fields they work in.</p>
+<p class="line"><b>A glow or a dotted outline:</b> a relationship that is warm, or going cold.</p>
+<p class="line"><b>Dashed lines:</b> introductions worth making.</p>
+</div>
+<div class="spacer"></div>
+<p class="note">Only you see your map.</p>
+</div>
+<img class="shot-img map" src="images/f-rings.png" alt="The network map: contacts in rings by closeness, sectors for Fintech, Technology, Legal, Design, Media, Health, Real Estate, Food and Education" style="width:820px; height:681px">
+</div>
+<aside>Bigger dots are people who link more of your groups. You can also play back how your network grew month by month.</aside>
+</section>
+
+<section id="today" class="light" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Your network</p>
+<h2>Each morning, what is worth doing</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Who to write to</b> before the relationship goes cold, with a reason and a message ready.</p>
+<p class="line"><b>What you said you would do,</b> and when.</p>
+<p class="line"><b>Who you should introduce,</b> and why they fit.</p>
+</div>
+</div>
+<div class="shot"><img class="shot-img" src="images/u-today-top.png" alt="The Today screen: buttons to log a meeting, a contact or a to-do; requests waiting for a reply; a weekly round of people to message; and a question about whether two contacts know each other" style="width:480px; height:746px"></div>
+</div>
+<aside>After a coffee or a call you log it in one line, by typing or by voice. That is how Red knows who you are up to date with. Each item on this screen is settled with one tap or hidden for the day.</aside>
+</section>
+
+<section id="meet" class="dark" data-transition="fade">
+<div class="split" style="gap:64px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Your network</p>
+<h2>It tells you who should meet</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Who knows whom:</b> your contacts grouped into circles of people who know each other.</p>
+<p class="line"><b>Who should meet:</b> one person offers what another is looking for, with the chance it helps.</p>
+</div>
+</div>
+<div class="split-media">
+<img class="shot-img map" src="images/f-graph.png" alt="Your network as a graph: contacts grouped into circles of people who know each other" style="width:560px; height:570px">
+<div class="shot"><img class="shot-img" src="images/f-connect.png" alt="Suggested introductions: Omar Haddad and Kai Lund, chance it’s useful high; then two more pairs. Each has an Introduce button" style="width:380px; height:558px"></div>
+</div>
+</div>
+<aside>When you introduce two people, Red drafts the message and asks each of them first. It learns from which introductions worked and which made no sense.</aside>
+</section>
+
+<section id="reach" class="light" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Beyond your network</p>
+<h2>Reach people through people you trust</h2>
+</div>
+<div class="flow">
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ask2.png" alt="Screen asking who you need to reach, with a request typed in" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>1</b> · You write who you need to reach.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-ok2.png" alt="A friend’s screen: their agent asks for their OK, and only they see who matches" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>2</b> · A friend’s agent asks them first.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-path3.png" alt="Your screen showing one path through a friend, with the person not named" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>3</b> · You get a path, not a name.</p>
+</div>
+<div class="flow-col">
+<div class="shot"><img class="shot-img" src="images/c-third2.png" alt="The other person’s screen, with buttons to say yes or not now" style="width:320px; height:498px"></div>
+<p class="flow-cap"><b>4</b> · That person says yes or no.</p>
+</div>
+</div>
+<aside>Everyone on Red has an agent. Yours asks the agents of your trusted people, or of a community you belong to, whether they can reach someone. They answer only “there’s a path”. You get 3 searches a month, and more as you help others.</aside>
+</section>
+
+<section id="more" class="dark" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Beyond your network</p>
+<h2>Your agent does more than search</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Ask a question.</b> It reaches only the people most likely to know. Whoever wants to, answers.</p>
+<p class="line"><b>Pass on an opportunity.</b> It reaches only people it fits, or who know someone it fits.</p>
+<p class="line"><b>Ask for a reference.</b> Someone you trust vouches for you to a person you name.</p>
+<p class="line"><b>Share a trip.</b> City and dates only, with the people you choose.</p>
+</div>
+</div>
+<div class="stack">
+<div class="crop"><img class="shot-img" src="images/n-question.png" alt="A question, “Which accounting firm do you use for exporting services?”, with a friend’s answer under it" style="width:440px; height:150px"></div>
+<div class="crop"><img class="shot-img" src="images/n-opportunity.png" alt="An opportunity arriving: a fintech in Copenhagen needs a product designer" style="width:440px; height:106px"></div>
+<div class="crop"><img class="shot-img" src="images/n-reference.png" alt="A reference: Ana Costa vouched for Maya to Marta Ruiz at Acme, with a button to copy it" style="width:440px; height:237px"></div>
+</div>
+</div>
+<aside>You never learn how many people something reached or who stayed silent, and neither does anyone who sends to you. Nobody can ask about you behind your back: a reference exists only if you request it.</aside>
+</section>
+
+<section id="standing" class="light" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Beyond your network</p>
+<h2>It keeps working after you close the app</h2>
+</div>
+<div class="lines">
+<p class="line"><b>It keeps looking.</b> No path today? Your agent asks again about once a day for up to 90 days.</p>
+<p class="line"><b>It filters for you.</b> Sales pitches, job hunting and investment asks don’t reach you unless you say so.</p>
+<p class="line"><b>It reports back.</b> A weekly summary of what your agent was asked and what it did. Only you see it.</p>
+</div>
+</div>
+<div class="stack">
+<div class="crop"><img class="shot-img" src="images/n-standing.png" alt="A search with no path yet, marked “Standing until 11 Feb 2027”, with a Stop looking button" style="width:440px; height:277px"></div>
+<div class="crop"><img class="shot-img" src="images/n-week.png" alt="Your agent this week: how often it was asked, what it searched and what is still standing" style="width:440px; height:245px"></div>
+</div>
+</div>
+<aside>You decide how your agent behaves: it can stay out entirely, ask you before answering anyone (the default), or answer on its own for people you already trust.</aside>
+</section>
+
+<section id="privacy" class="dark" data-transition="fade">
+<div class="split" style="gap:96px">
+<div class="split-text">
+<div class="head">
+<p class="eyebrow">Privacy</p>
+<h2>Your contacts stay yours</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Nobody sees your contact list.</b> Not your friends, not a community organizer, not other members.</p>
+<p class="line"><b>Your agent asks you first.</b> Introducing someone is always your decision.</p>
+<p class="line"><b>The people you know are protected too.</b> Nobody is named to anyone until they say yes themselves.</p>
+</div>
+<div class="spacer"></div>
+<p class="note">Whoever runs the server has technical access to its database. The sign-up page says so.</p>
+</div>
+<div class="figure">
+<div class="shot"><img class="shot-img" src="images/c-join.png" alt="The sign-up page for a community, listing the privacy rules: nobody sees your network, you decide, and what is visible" style="width:460px; height:654px"></div>
+<p class="note">What you read before signing up.</p>
+</div>
+</div>
+<aside>You can mark any contact private or “do not offer”, and your agent never offers someone you have no history with. You can download your data or delete your account whenever you want.</aside>
+</section>
+
+<section id="start" class="light between" data-transition="fade">
+<div class="head">
+<p class="eyebrow">Getting started</p>
+<h2>Ten minutes to set up</h2>
+</div>
+<div class="nums">
+<div class="num"><p class="num-n">1</p><p class="num-l">Bring your contacts: Google, iCloud, Outlook, LinkedIn or your phone.</p></div>
+<div class="num"><p class="num-n">2</p><p class="num-l">Say what your five closest people do and what they are looking for.</p></div>
+<div class="num"><p class="num-n">3</p><p class="num-l">Log one meeting, or ask your agent for something.</p></div>
+</div>
+<p class="note">It installs as an app on Android, iPhone and desktop, in English and Spanish, and works offline.</p>
+<aside>The first time you open it, a two-minute tour shows everything on a sample network of 8 people, which you can delete with one tap. A contact with only a name and a phone number won’t match anything until you say what they do.</aside>
+</section>
+
+<section id="end" class="accent">
+<div class="head">
+<p class="eyebrow">Next step</p>
+<h2>Try it</h2>
+</div>
+<div class="lines">
+<p class="line"><b>Your link:</b> [invitation or community link]</p>
+<p class="line"><b>Questions:</b> [name and contact]</p>
+</div>
+<div class="spacer"></div>
+<p class="note">[Who is inviting you]</p>
+<aside>An account comes from an invitation by someone you trust or from a community’s link. Say which one this audience is getting.</aside>
+</section>
+
+</body>
+</html>
