@@ -53,7 +53,7 @@ Any conforming implementation MUST preserve these. They are the protocol; the re
 | I3 | **Consent before identity.** A target's name crosses a node boundary only after the target accepted that introduction and it was marked done. |
 | I4 | **Humans decide.** An agent MAY say "there is a path" on its own (auto mode), but choosing whom to introduce, and introducing, are always human actions. |
 | I5 | **Trust is local.** Trust is one node's private opinion of another, per topic. It is never transmitted, aggregated or published. |
-| I6 | **Deniability.** "No answer" never proves "nobody". Nodes stay silent at random, deterministically per ask. |
+| I6 | **Deniability.** "No answer" never proves "nobody". Nodes stay silent at random, deterministically per holder and set of candidates. |
 | I7 | **Bounded reach.** At most two hops from the seeker. Newcomers get one. |
 
 ---
@@ -425,8 +425,9 @@ A holder MUST return no offer when any of these hold:
    **identifier** (an email address, a phone number, a URL or an `@handle`) is refused the same way, whether or not
    it matches anyone: it asks about one person, not about a kind of person.
 7. **Random silence:** with probability 0.08 the holder stays silent even with candidates. The draw is
-   `HMAC-SHA256(installation_secret, holder | asker | sorted canonical tokens)`, so repeating the ask gives the same
-   result and the silence cannot be averaged away. Not drawn again when the same asker already got an answer to
+   `HMAC-SHA256(installation_secret, holder | sorted ids of the candidates found)`. It does not depend on who asks
+   or on the wording, so repeating the ask, rewording it or asking from many nodes gives the same result and the
+   silence cannot be averaged away. The draw changes only when the set of candidates does. Not drawn again when the same asker already got an answer to
    essentially the same need, so an answered ask does not turn silent when reworded.
 
 Every ask, answered or not, is logged (asker, holder, canonical tokens, answer) for 60 days to enforce rules 3 and 4.
@@ -589,8 +590,9 @@ owner.
 
 ## 9. Quotas and newcomers
 
-- A seeker gets **3 quests per month**, plus one per intro they helped complete as holder or voucher, up to 10.
-  Helping is how you earn reach.
+- A seeker gets **3 quests per month**, plus what they earned helping as holder or voucher, up to 10.
+  Helping is how you earn reach. Help given to the same seeker counts 1, then ½, then ¼ and so on, and the sum is
+  rounded down: intros for one seeker never add more than one quest, intros for different seekers add one each.
 - A **newcomer** (no completed intro as seeker or helper, and no peer with ≥ 3 recorded meetings with them) reaches
   only one hop. Remote nodes are newcomers until they complete an intro, or until they show a credential issued by
   the receiving installation ([§17.4](#174-credentials)).
@@ -659,10 +661,10 @@ still names no target. Receipts are issued only when seeker, holder and target a
 |---|---|---|
 | **Membership probing** ("is X in your network?") | Name and pinpoint refusals; random deterministic silence; ask-first default. | An attacker with many links and distinctive descriptions can still narrow down. Quotas bound the rate. |
 | **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. Naming a different place or company is a new ask by design; it still spends the per-pair cap. |
-| **Averaging out noise** | Noise is deterministic per (holder, asker, concepts). | Many Sybil askers each get an independent draw. |
+| **Averaging out noise** | Noise is deterministic per (holder, candidates found). Every asker and every wording gets the same draw. | A need that matches a different set of candidates is a new draw; the per-pair cap bounds how many. With 8 % noise a single silence is weak cover in any case. |
 | **Sybil nodes** | Pairing requires a human to paste a code; newcomers get one hop; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
-| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust. The target's key is created and held by the installation, so a full countersignature proves the target confirmed through their link on that installation, not that an independent person holds a key. |
+| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. Repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust, and one completed intro between them still lifts the newcomer rule. Several colluding seekers still earn one quest each. The target's key is created and held by the installation, so a full countersignature proves the target confirmed through their link on that installation, not that an independent person holds a key. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
 | **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. Requests are signed, bound to the address called, time-limited and single-use; the key is checked against the one the peer's address publishes, and can be rotated ([§5.5](#55-signed-requests-and-keys)). | The first exchange after pairing still uses a bearer secret. Request keys are stored in the installation's database: whoever copies it can sign as that installation until the key is rotated. A link to a peer older than 0.6 stays on its bearer secret. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
 | **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
@@ -769,7 +771,7 @@ them.
 | Picks in progress per quest | 1 | `LIVE_PICK` |
 | Auto mode: candidates needed | 2 | `AUTO_K` |
 | Target link lifetime | 45 days | `optinByToken` |
-| Quests per month | 3 + 1 per intro helped, max 10 | `QUEST_BASE`, `QUEST_MAX` |
+| Quests per month | 3 + help given (halving per seeker), max 10 | `QUEST_BASE`, `QUEST_MAX` |
 | Asks per pair per 30 days | 20 | `PAIR_CAP` |
 | Duplicate-ask threshold | Jaccard ≥ 0.6 on concepts | `DUP` |
 | Random silence | 8 % | `PRO_NOISE` |
@@ -837,7 +839,7 @@ at 180 days from the first day, and a quest stops standing as soon as one of its
 
 - A re-ask is the same ask: it spends no quota, writes no ask-log entry and bypasses the "already said no" memory
   ([§6.1](#61-refusals-silent-the-holder-returns-nothing)), because the holder's network may have changed. Random
-  silence is unchanged and deterministic per ask: a holder that stayed silent stays silent (I6).
+  silence is unchanged while the holder's candidates are the same: a holder that stayed silent stays silent (I6).
 - A new offer is added only if it is new: from a holder with no earlier offer, or with a candidate that was not in
   any earlier offer from that holder. A holder whose owner declined is not asked again about the same candidates.
 - **Holding period.** A new path found by a re-ask is not shown, and its owner is not asked, until it has been
@@ -987,6 +989,13 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 ---
 
 ## 18. Changelog
+
+### 0.6.1 (local rules; nothing changes on the wire)
+
+- **Random silence no longer depends on the asker** ([§6.1](#61-refusals-silent-the-holder-returns-nothing) rule 7).
+  The draw is keyed on the holder and the candidates it found, so many askers, or many wordings, share one draw.
+- **Quota earned by helping halves per seeker** ([§9](#9-quotas-and-newcomers)). Two nodes that complete intros
+  with each other again and again earn one extra quest, not seven.
 
 ### 0.6
 
