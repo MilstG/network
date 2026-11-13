@@ -758,7 +758,11 @@ app.post('/api/public/no-ofrecer', async (req, res, next) => {
 // Quien la agendó le manda el link desde la ficha. Lo que carga pisa lo anotado (lo anterior queda para volver atrás) y,
 // si lo permite, también les llega a las otras redes de esta instalación que la tienen con el mismo teléfono o mail.
 // Nunca se le dice quiénes son ni cuántos, y a esas redes no se les dice por quién llegó.
-const claimHashes = (c) => contactKeys(c).map((k) => sha256('claim|' + k));
+// Para decir "es la misma persona" en otra red hace falta más que en el resto de la app: los últimos 8 dígitos de un
+// teléfono se repiten entre países y ciudades (+54 11 4444 7788 y +34 91 4444 7788). Acá cuentan los últimos 10, y un
+// teléfono con menos dígitos no sirve; el mail, entero.
+const claimKeys = (c) => [...new Set([...core.phonesOf(c).map((p) => core.digits(p)).filter((d) => d.length >= 10).map((d) => 'q:' + d.slice(-10)), ...core.emailsOf(c).map((e) => 'e:' + e)])];
+const claimHashes = (c) => claimKeys(c).map((k) => sha256('claim|' + k));
 async function claimByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(token)) return null;
   const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND data->'claim'->>'token' = $1 AND NOT (data ? 'deletedAt') LIMIT 1`, [token]);
@@ -783,6 +787,20 @@ async function applySelfTo(r, profile, at) {
   if (ev) pushAll({ title: tx('{0} actualizó su ficha', String(out.name || '').split(/\s+/)[0]), body: ev, url: '/#/contacto/' + r.id, tag: 'self-' + r.id }).catch(() => {});
   return true;
 }
+// Lo que la persona contó por el link de otra red no se aplica solo: queda para que quien tiene este contacto diga si lo
+// usa (cualquiera con su teléfono podría haberse hecho pasar por ella). "No me propongan" sí se respeta enseguida, como en
+// /no-ofrecer: solo restringe. Devuelve si cambió algo.
+async function offerSelfTo(r, profile, at) {
+  const d = r.data; if (!d || d.deletedAt || d.selfOff) return false;
+  if ((d.self && String(d.self.at || '') >= String(at)) || (d.selfPending && String(d.selfPending.at || '') >= String(at)) || (d.selfDeclined && String(d.selfDeclined) >= String(at))) return false;
+  const out = { ...d };
+  if (profile.noOffer && !out.noOffer) { out.noOffer = true; out.noOfferBy = 'pedido propio'; }
+  const differs = lib.selfDiffers(d, profile); if (differs) out.selfPending = { ...lib.cleanSelf(profile), at };
+  if (JSON.stringify(out) === JSON.stringify(d)) return false;
+  await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, out]);
+  if (differs) { const tr = i18n.to(await langNow()); pushAll({ title: tr('{0} contó qué hace y qué busca', String(out.name || '').split(/\s+/)[0]), body: tr('Llegó por otro lado: fijate si lo usás.'), url: '/#/contacto/' + r.id, tag: 'self-' + r.id }).catch(() => {}); }
+  return true;
+}
 // En todas las redes: los contactos con alguno de esos teléfonos o mails (menos el de origen)
 async function eachClaimMatch(hashes, skip, fn) {
   if (!hashes.length) return;
@@ -798,17 +816,18 @@ async function applySharedClaims() {
   for (const r of rows) {
     const hs = claimHashes(r.data); if (!hs.length) continue;
     const cl = claims.filter((c) => (c.keys || []).some((k) => hs.includes(k))).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
-    if (cl && String(cl.at) > String(r.data.self?.at || '')) await applySelfTo(r, cl.profile, cl.at);
+    if (cl) await offerSelfTo(r, cl.profile, cl.at); // a quien la agendó después también le llega, para que diga si lo usa
   }
 }
 app.get('/ficha/:token', asTenant(byClaim, async (req, res, next) => { try { if (!(await claimByToken(req.params.token))) return res.status(404).send(req.__('Este link ya no existe.')); res.sendFile(path.join(__dirname, 'public', 'ficha.html')); } catch (e) { next(e); } }));
 app.get('/api/public/ficha/:token', asTenant(byClaim, async (req, res, next) => {
   try {
     const c = await claimByToken(req.params.token); if (!c) return res.status(404).json({ error: 'Este link ya no existe' });
-    const hs = claimHashes(c.d); const shared = (await sharedClaims(hs)).map((r) => r.data).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
-    // se completa solo con lo que escribió la persona: nunca con lo que anotó de ella quien la agendó
-    const mine = [c.d.self, shared && shared.profile && { ...shared.profile, at: shared.at }].filter(Boolean).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0] || null;
-    res.json({ from: (await getSetting('myName')) || '', you: String(c.d.name || '').split(/\s+/)[0], profile: mine ? Object.fromEntries([...lib.SELF_FIELDS, 'noOffer'].map((k) => [k, mine[k] || (k === 'noOffer' ? false : '')])) : null, at: mine?.at || null, spread: hs.length > 0, shared: !!shared });
+    const hs = claimHashes(c.d);
+    // se completa solo con lo que escribió la persona por ESTE link: nunca con lo que anotó de ella quien la agendó, ni con
+    // lo que contó por el link de otra red (quien tiene este link podría no ser ella: con su teléfono alcanzaba para verlo)
+    const mine = c.d.self || (c.d.selfOff && typeof c.d.selfOff === 'object' ? c.d.selfOff : null);
+    res.json({ from: (await getSetting('myName')) || '', you: String(c.d.name || '').split(/\s+/)[0], profile: mine ? Object.fromEntries([...lib.SELF_FIELDS, 'noOffer'].map((k) => [k, mine[k] || (k === 'noOffer' ? false : '')])) : null, at: mine?.at || null, spread: hs.length > 0 });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/ficha/:token', asTenant(byClaim, async (req, res, next) => {
@@ -820,7 +839,9 @@ app.post('/api/public/ficha/:token', asTenant(byClaim, async (req, res, next) =>
       const out = lib.forgetSelf(c.d); if (out) await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [c.id, out]);
       if (hs.length) {
         await gq(`DELETE FROM items WHERE kind='claim' AND data->'keys' ?| $1::text[]`, [hs]);
-        await eachClaimMatch(hs, here, async (r) => { const o = lib.forgetSelf(r.data); if (o) { await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, o]); scheduleTagging(); } });
+        // en las otras redes se retira lo que esperaba su OK; lo que su dueño ya aceptó es suyo (si no, quien tuviera un
+        // link de cualquier red podría borrarle a otra lo que la persona contó)
+        await eachClaimMatch(hs, here, async (r) => { if (!r.data.selfPending) return; const o = { ...r.data }; delete o.selfPending; await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, o]); });
       }
       scheduleTagging(); return res.json({ ok: true });
     }
@@ -835,7 +856,7 @@ app.post('/api/public/ficha/:token', asTenant(byClaim, async (req, res, next) =>
         const keys = [...new Set([...hs, ...old.flatMap((r) => r.data.keys || [])])];
         if (old.length) { await gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1`, [old[0].id, { keys, profile, at }]); if (old.length > 1) await gq(`DELETE FROM items WHERE kind='claim' AND id = ANY($1)`, [old.slice(1).map((r) => r.id)]); }
         else await gq(`INSERT INTO items(kind, data) VALUES ('claim', $1)`, [{ keys, profile, at }]);
-        await eachClaimMatch(hs, here, (r) => applySelfTo(r, profile, at));
+        await eachClaimMatch(hs, here, (r) => offerSelfTo(r, profile, at)); // en las otras redes, para que digan si lo usan
       }
     }
     res.json({ ok: true }); // sin decir a cuántas redes les llegó
@@ -1341,23 +1362,32 @@ app.post('/api/contacts/:id/claim', async (req, res, next) => {
   try {
     const e = await ensureClaim(+req.params.id, !!req.body?.renew); if (!e) return res.status(404).json({ error: 'No existe' });
     const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1`, [+req.params.id]);
-    res.json({ token: e.token, path: '/ficha/' + e.token, spread: contactKeys(rows[0].data).length > 0 });
+    res.json({ token: e.token, path: '/ficha/' + e.token, spread: claimKeys(rows[0].data).length > 0 });
   } catch (e) { next(e); }
 });
 app.post('/api/contacts/:id/self', async (req, res, next) => {
   try {
     const id = +req.params.id; const { rows } = await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' });
     const d = rows[0].data;
+    // lo que llegó por el link de otra red: usarlo o no (si no, no se vuelve a proponer lo mismo)
+    if (req.body?.pending === 'use' || req.body?.pending === 'drop') {
+      const p = d.selfPending; const base = { ...d }; delete base.selfPending;
+      if (p && req.body.pending === 'drop') base.selfDeclined = p.at;
+      await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1`, [id, base]);
+      if (p && req.body.pending === 'use') { delete base.selfDeclined; await applySelfTo({ id, data: base }, lib.cleanSelf(p), p.at); }
+      const r = await pool.query(`SELECT * FROM items WHERE id=$1`, [id]); return res.json(row(r.rows[0]));
+    }
     if (req.body?.use === false) { // vuelve a lo anotado; lo que había cargado queda guardado por si lo quiere de nuevo
       if (!d.self) return res.json(row({ id, data: d }));
       const out = { ...lib.forgetSelf(d), selfOff: { ...d.self } };
       const r = await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 RETURNING *`, [id, out]); scheduleTagging(); return res.json(row(r.rows[0]));
     }
     const base = { ...d }; const kept = typeof d.selfOff === 'object' ? d.selfOff : null; delete base.selfOff;
+    // vuelve lo que cargó por el link de esta red; lo más nuevo que haya contado por otro lado queda para que digas si lo usás
     const shared = (await sharedClaims(claimHashes(d))).map((x) => x.data).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
-    const best = [kept && { profile: kept, at: kept.at }, shared].filter(Boolean).sort((a, b) => String(b.at).localeCompare(String(a.at)))[0];
     await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1`, [id, base]);
-    if (best) await applySelfTo({ id, data: base }, lib.cleanSelf(best.profile), best.at);
+    if (kept) await applySelfTo({ id, data: base }, lib.cleanSelf(kept), kept.at);
+    if (shared) { const cur = (await pool.query(`SELECT data FROM items WHERE id=$1`, [id])).rows[0].data; await offerSelfTo({ id, data: cur }, shared.profile, shared.at); }
     const r = await pool.query(`SELECT * FROM items WHERE id=$1`, [id]); res.json(row(r.rows[0]));
   } catch (e) { next(e); }
 });
@@ -1465,7 +1495,7 @@ async function keepOptinAnswers(id, data) {
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
-function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
+function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
 // Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
@@ -1504,7 +1534,7 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
     // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
     if (req.params.kind === 'intro') await keepOptinAnswers(Number(req.params.id), data);
-    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff'], intro: ['followupPushed', 'optin'] }[req.params.kind];
+    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff', 'selfPending', 'selfDeclined'], intro: ['followupPushed', 'optin'] }[req.params.kind];
     const sql = own
       ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
