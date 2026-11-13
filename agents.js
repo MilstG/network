@@ -907,6 +907,9 @@ module.exports = function makeAgents(d) {
     const Q = await quests();
     for (const q of Q.filter((x) => standingDue(x) && ctx.P.get(x.from)?.active)) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
     await gq(`DELETE FROM items WHERE kind='questlog' AND created_at < now() - interval '60 days'`);
+    // lo que ya no sirve: preguntas, oportunidades y referencias viejas (una referencia vale 90 días) y viajes que pasaron
+    await gq(`DELETE FROM items WHERE kind='signal' AND created_at < now() - interval '100 days'`);
+    await gq(`DELETE FROM items WHERE kind='tripshare' AND data->>'to' < $1`, [localDate()]);
   }
 
   // ---------- vínculos entre instalaciones ----------
@@ -956,7 +959,8 @@ module.exports = function makeAgents(d) {
   // pedidos que llegan de otra instalación
   async function fedAsk(link, b) {
     if (!(await enabled())) throw fail('PRO apagado', 403);
-    const q = await createQuest('r' + link.id, b.need, { brief: b.brief, shown: b.behalf ? null : await shownFrom(link, b.creds), behalf: String(b.behalf || '').slice(0, 80), maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
+    const behalf = link.guest ? '' : String(b.behalf || '').slice(0, 80); // por una puerta pide una sola persona: no hay "en nombre de"
+    const q = await createQuest('r' + link.id, b.need, { brief: b.brief, shown: behalf ? null : await shownFrom(link, b.creds), behalf, maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
     const ctx = { P: await people(), L: await ledger() };
     return { qid: q.id, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
   }
@@ -981,16 +985,17 @@ module.exports = function makeAgents(d) {
       if ((await prefs(target)).mode !== 'off') to = [{ node: target, state: 'pendiente' }]; // si no participa, no le llega (y quien pide no se entera)
     } else {
       const brief = briefOf(text); const known = verb === 'pass' ? await knownKeys(uid) : null; const scored = [];
-      for (const p of peers) {
-        const pf = await prefs(p); if (pf.mode === 'off' || !accepts(pf, brief)) continue;
+      const look = async (p) => {
+        const pf = await prefs(p); if (pf.mode === 'off' || !accepts(pf, brief)) return;
         const c = await contactFor(uidOf(p), me, P); const net = await candidates(uidOf(p), text, c ? [c] : [], known);
-        if (net.probe) continue; // nombra a alguien de su red: sería preguntar por una persona
+        if (net.probe) return; // nombra a alguien de su red: sería preguntar por una persona
         let self = false; if (pf.self.on && pf.self.text.trim().length >= 3) { try { self = core.whoDoes(text, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* texto raro */ } }
         const t = trustOf(L.get(me + '>' + p), { prior: await priorOf(me, p, P) });
         if (verb === 'pass') { if (self || net.list.length) scored.push({ node: p, rank: t * (self ? 1.5 : 1), self, cands: net.list.map((x) => x.id) }); }
         else scored.push({ node: p, rank: t * (1 + (self ? 1 : 0) + Math.min(1, net.list.length / 3)) }); // a quien más puede saber: lo que hace, y el mundo en el que se mueve
-      }
-      to = scored.sort((a, b2) => b2.rank - a.rank).slice(0, MAX_ASK).map(({ rank, ...x }) => ({ ...x, state: 'pendiente' }));
+      };
+      let k = 0; await Promise.all(Array.from({ length: Math.min(ASK_PARALLEL, peers.length) }, async () => { while (k < peers.length) await look(peers[k++]); })); // de a varios a la vez (en una comunidad son muchos)
+      to = scored.sort((a, b2) => b2.rank - a.rank || a.node.localeCompare(b2.node)).slice(0, MAX_ASK).map(({ rank, ...x }) => ({ ...x, state: 'pendiente' }));
     }
     const s = await create('signal', { verb, from: me, text, ...extra, at: new Date().toISOString(), date: localDate(), to });
     const name = P.get(me)?.name || 'Alguien'; const body = text.slice(0, 110);

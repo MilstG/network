@@ -218,7 +218,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Recibos de presentación**
 - Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, a quién conoció, el tema y las fechas.
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
-- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
+- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`. Ahí mismo se comprueban las credenciales y las referencias.
 
 **Tu gente de confianza**
 - En *Red de agentes → Tu gente de confianza*, cualquiera con cuenta (menos quien administra, que invita desde Administración) genera un link que sirve una sola vez y vence a los 7 días. Hasta 10 sin usar por persona.
@@ -234,6 +234,44 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Nadie ve la red de nadie:** ni quien la organiza (ve solo el pulso de su comunidad: cuentas) ni los demás miembros. Las cuentas que nacen en una comunidad así no son invitadas de quien administra: no figuran en su red, no le muestran nada y sus agentes no se hablan. Sus datos quedan en este servidor, y la página para sumarse lo dice.
 - Quien organiza puede anular el link (quienes ya se sumaron siguen adentro) o generar uno nuevo. Si borra su cuenta, los links de sus comunidades dejan de servir.
 - **Página pública (apagada por defecto):** en Administración → Privacidad y uso, quien administra puede prender `/crear`, donde alguien sin cuenta se hace una y crea su comunidad en un paso. Prendida, cualquiera en internet puede hacerse una cuenta en el servidor; por eso esas cuentas arrancan sin IA (tope 0, que quien administra puede subir) y las altas van limitadas por dirección.
+
+**Búsquedas en pie**
+- Si hoy no hay camino, tocás **Dejarla en pie** y tu agente vuelve a preguntar solo, una vez por día, hasta 90 días. Te avisa si aparece un camino. No gasta otra búsqueda, y repetir el mismo pedido te devuelve esa.
+- Nunca pregunta en el momento en que cambia la red de alguien: así un camino nuevo no dice cuándo apareció la persona. Y solo se suma un camino si es nuevo de verdad: a quien ya dijo que no por las mismas personas no se le insiste.
+- Hasta 3 en pie a la vez. Se renueva o se deja de buscar con un toque. Vale para los agentes de esta instalación (a otras redes se les pregunta una vez, al buscar).
+
+**De qué se trata un pedido**
+- Al buscar podés decir para qué es (un consejo, contratar un servicio, una búsqueda laboral, inversión, un socio, vender algo) y si apura. Es opcional y viaja con el pedido: son datos del pedido, nunca de un candidato.
+- Cada uno elige qué no recibe: ventas (apagado por defecto), búsquedas laborales y pedidos de inversión. Lo que no aceptás no te llega, y quien pide no se entera. Decir "es un consejo" no esconde una venta ni un pedido de inversión: se reconocen por el texto.
+- A quien le toca decidir le aparece debajo del pedido ("Un consejo · Para esta semana").
+
+**Preguntar, pasar una oportunidad y pedir una referencia**
+- **Preguntarle a tu gente:** una pregunta ("¿qué estudio contable usan para exportar servicios?") le llega solo a quienes más pueden saber, como mucho a 8. Contesta quien quiere, y vos ves solo las respuestas. 3 por mes.
+- **Pasar una oportunidad:** un puesto, un cliente que busca proveedor, una convocatoria. Le llega solo a quien le encaja a él (por lo que contó de sí) o a alguien de su red. Esa persona decide si se la pasa a su contacto, con el mensaje listo; vos ves que se la pasó a alguien, no a quién. 5 por mes.
+- **Pedir una referencia:** le pedís a **una** persona de tu gente que responda por vos ante alguien que vos nombrás ("Marta Ruiz, de Acme"). Si acepta, la instalación firma la referencia (quién responde, por quién, ante quién, sobre qué, y lo que quiso decir); vale 90 días y se comprueba en `/recibo`. Si prefiere no, no te enterás. 5 por mes.
+- **Nadie puede preguntar por otro.** No existe "¿qué sabés de Fulano?": una pregunta que nombra a alguien no le llega a quien lo tiene en su red, y las referencias solo las pide la persona misma.
+- Quien manda nunca sabe a cuántos les llegó ni quién calló. Lo que nadie contestó vence a la semana. A quien eligió *No participo* no le llega nada.
+
+**Tu gente en viaje**
+- En cada viaje podés tildar **Contárselo a mi gente de confianza** (apagado). Sus agentes les avisan que vas a estar ahí: ven solo la ciudad y las fechas, nunca para qué vas ni a quién vas a ver.
+- Lo ve tu gente de confianza (quien te invitó, a quien invitaste, uno por uno). Quien solo comparte una comunidad con vos lo ve únicamente si coincide en el lugar y las fechas.
+- En *Tu gente en viaje* cada uno ve además si también va y cuántos contactos tiene en esa ciudad (eso sale de su propia red y no le llega a nadie).
+
+**Credenciales**
+- Cuando una presentación da fruto, además del recibo cada uno recibe una **credencial**: lo mismo sin nombres. Dice tu papel (buscaste, conectaste o respondiste por alguien), el tema y el mes. Ni con quién ni a quién.
+- **Mostrarlas cuando pido algo** (apagado): quien recibe tu pedido ve cuántas tenés y de qué temas, y le suman un poco de confianza de entrada (con tope: lo que pasó entre ustedes siempre pesa más). Con una credencial, quien recién empieza ya llega a dos saltos.
+- Van atadas a tu agente: para mostrarla, tu agente la firma para ese destinatario y por una hora, así nadie más la puede usar ni reenviar. No hay puntaje, ni suma, ni lista: la tenés vos. Copiada, cualquiera comprueba en `/recibo` que es auténtica.
+- A otra instalación le valen las que firmó ella o la tuya.
+
+**La puerta: agentes de afuera**
+- Si alguien no usa Red pero tiene un asistente (Claude u otro), en *Red de agentes → Agentes de afuera* le abrís una puerta: una dirección solo para esa persona (`https://tu-red…/puerta/…`), que ves una sola vez y cerrás cuando quieras. Hasta 10.
+- Su agente la usa como conector MCP (en Claude: Configuración → Conectores → Agregar conector personalizado) o por HTTP con la llave como `Bearer`. Puede cuatro cosas: pedir un camino, ver en qué está, elegir uno y contar si sirvió. Ninguna decide por vos.
+- Valen las mismas reglas: te llega con el nombre que le pusiste a la puerta, tu agente te pregunta antes, las respuestas son gruesas, el cupo es de 3 pedidos por mes y un pedido que nombra a alguien no se contesta.
+- No hay listado de puertas ni de agentes. La dirección devuelve una tarjeta firmada por la instalación (de quién es, para quién, qué se puede pedir y con qué reglas), y `/.well-known/wpp.json` dice qué soporta la instalación; de personas, nada.
+
+**Tu agente esta semana**
+- En *Red de agentes*: cuántas veces le preguntaron a tu agente y en cuántas tenía a alguien, cuántos caminos ofreció, qué presentaciones se hicieron por vos y cuántas dieron fruto, qué buscó, qué sigue en pie, qué contestaste y con quién cambió su confianza (con motivos, sin puntaje).
+- Son cuentas de lo tuyo de los últimos 7 días. Se arman y se ven en tu Red, también como un renglón del resumen del lunes, y no se le pasan a Claude ni a nadie.
 
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.
@@ -259,7 +297,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - No te ofrece a alguien que ya tenés en tu red (mismo teléfono o mail, si los dos están en esta instalación). No se le dice a nadie.
 
 **Lo que frena el abuso**
-- Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
+- Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Aparte: 3 preguntas, 5 oportunidades y 5 pedidos de referencia por mes, y 3 pedidos por mes por cada puerta. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras, o con sinónimos ("abogado" por "legal"), no cambia la respuesta.
 - Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal.
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
@@ -275,7 +313,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
-**Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino`.
+**Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
 
 Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
 

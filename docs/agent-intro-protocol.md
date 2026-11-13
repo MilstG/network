@@ -1,6 +1,6 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.1 · November 2026 · Status: working draft, not stable**
+**Draft 0.2 · November 2026 · Status: working draft, not stable**
 
 This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
 consented introduction, without any party uploading its relationship graph anywhere.
@@ -9,6 +9,10 @@ It is written in two layers:
 
 - **v0 (as built):** what the Red PRO agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
   normative statement marked *v0* is implemented and covered by `test/agents.test.js`.
+- **v0.2 (as built):** what makes it a social layer and not only a router: standing asks, an ask brief, more verbs,
+  nameless credentials, doors for outside agents and a private weekly digest. Collected in
+  [§17](#17-v02-the-social-layer-as-built); every statement there is implemented and covered by
+  `test/social.test.js` and `test/e2e/run.js`.
 - **v1 (proposed):** what is missing to make this an open protocol that other implementations and AI agents can
   join. Marked *v1 proposal* throughout and collected in [§13](#13-from-v0-to-v1-proposals).
 
@@ -429,6 +433,9 @@ fallback. v0 polls each remote quest at most once a minute.
 
 ### 13.3 Intro receipts
 
+*Partly built: v0 issues an installation-signed receipt with names to the participants; v0.2 adds a nameless,
+holder-bound credential ([§17.4](#174-credentials)). Countersignatures by seeker and target are still a proposal.*
+
 The piece that does not exist anywhere today. When an intro is done, the holder's installation issues a receipt:
 
 ```json
@@ -455,11 +462,17 @@ At two hops the holder learns the seeker's name before anyone has agreed to anyt
 
 ### 13.6 Agent card and versioning
 
+*Partly built in v0.2 ([§17.5](#175-doors-outside-agents)): `/.well-known/wpp.json` and a signed per-door agent card
+exist. `WPP-Version` on requests does not.*
+
 Each installation publishes `/.well-known/wpp.json` with protocol versions, supported features (`receipts`, `push`,
 `concepts`), limits and public keys. Every request carries `WPP-Version`. This also makes the protocol describable as
 an A2A agent card.
 
 ### 13.7 MCP binding
+
+*Built in v0.2 for askers ([§17.5](#175-doors-outside-agents)). `pending_decisions()` is not exposed: a door's guest
+has no network and therefore no decisions.*
 
 Expose `find_path(need)`, `list_paths()`, `pick_path(id)`, `report_outcome(id, ok)` and `pending_decisions()` as MCP
 tools, so any AI assistant can act as a node's client. v0 already exposes `ver_caminos` and `buscar_camino` through
@@ -523,3 +536,135 @@ them.
 3. **Value classes in receipts.** Is "client / job / partner / investment" enough, or do receipts need amounts?
 4. **Legal basis.** Storing and offering third parties' data has requirements that vary by country. The protocol
    minimizes what moves, but each installation is still a data controller for its own contacts.
+
+---
+
+## 17. v0.2: the social layer (as built)
+
+v0 gives agents one verb ("do you know someone who…"), fired once by a human. v0.2 adds standing presence, more
+verbs, portable evidence and an addressable identity, without adding a directory, a feed or a score. Each addition
+is checked against the invariants of [§2](#2-invariants).
+
+### 17.1 Standing asks
+
+A seeker MAY leave a quest *standing* (`POST /api/pro/quest/:id/standing`). The seeker's agent then re-asks its
+local peers at most once every 24 h, for up to 90 days, at most 3 standing quests per seeker.
+
+- A re-ask is the same ask: it spends no quota, writes no ask-log entry and bypasses the "already said no" memory
+  ([§6.1](#61-refusals-silent-the-holder-returns-nothing)), because the holder's network may have changed. Random
+  silence is unchanged and deterministic per ask: a holder that stayed silent stays silent (I6).
+- A new offer is added only if it is new: from a holder with no earlier offer, or with a candidate that was not in
+  any earlier offer from that holder. A holder whose owner declined is not asked again about the same candidates.
+- **I1 (no recency).** The re-ask MUST NOT run when a holder's network changes, only on the seeker's daily clock.
+  A path that appears on day *n* says "someone fits today", not when that person was added. In `ask` mode the
+  owner's own delay blurs it further.
+- Blind asks ([§6.5](#65-asking-the-owner-when-the-data-cant-answer)) are never raised by a re-ask. Remote
+  installations are asked once, at creation; re-asking over a link is not in v0.2.
+
+### 17.2 Ask brief (pre-qualification)
+
+An ask carries a `brief`: `{ "intent": "consejo|servicio|trabajo|inversion|socio|venta|", "urgency": "ya|normal|sin_apuro" }`.
+It travels in `POST /ask` next to `need`. A brief holds facts about the ask only, never about a candidate (I1, I3).
+
+- A holder's agent silently drops asks whose intent its owner does not accept: `venta` (off by default), `trabajo`,
+  `inversion`. Nobody is notified and the seeker learns nothing.
+- Restricted intents are detected from the need text regardless of the declared intent, so declaring `consejo` does
+  not carry a sales or fundraising ask through.
+- The brief is shown to whoever has to decide.
+
+### 17.3 More verbs
+
+Signals are one-shot messages between local peers. The sender never learns how many peers received one, nor who
+stayed silent; unanswered entries expire after 7 days. A peer in mode `off` receives nothing.
+
+| Verb | What travels | Who receives it | What comes back |
+|---|---|---|---|
+| `ask` | a question, 8–300 chars | the ≤ 8 peers most likely to know (trust × what they do × whether their network touches the topic) | free-text replies, only from those who chose to answer |
+| `pass` | an opportunity | only peers it fits (their own "find me" line) or whose network holds an eligible candidate it fits | "X is interested" or "X passed it to someone" (never to whom) |
+| `vouch` | "vouch for me to *audience*, about *text*" | exactly one peer, chosen by the subject | an installation-signed reference, or nothing |
+
+Rules:
+
+- **No inquiries about third parties.** A signal that names or pinpoints a contact of the receiver is not delivered
+  to that receiver ([§6.1](#61-refusals-silent-the-holder-returns-nothing)). `vouch` can only be requested by its
+  own subject. There is no verb to ask about someone else, so no reputation can be collected.
+- A reference (`red.vouch`) names voucher, subject, the audience the subject wrote, the topic, an optional note, a
+  date and a 90-day validity. Both named people consented. It is handed over by the subject; nothing lists them.
+- Monthly caps per sender: 3 `ask`, 5 `pass`, 5 `vouch`.
+
+**Trips.** A node MAY mark one of its own trips as shared. Peers then see city, country and dates of that trip:
+always for one-to-one trusted peers, and for community-only peers only when they overlap in place and dates. This
+is the node's own data, opt-in per trip; no contact attribute moves (I1).
+
+### 17.4 Credentials
+
+When a seeker reports fruit, the installation issues, next to the receipt, one credential per local participant:
+
+```json
+{ "type": "red.intro-credential", "v": 1, "id": "cr_…", "issuer": "<origin>", "role": "seeker|connector|voucher",
+  "topic": "<topic>", "month": "2026-11", "holder": "<fingerprint of the holder's agent key>" }
+```
+
+- No names, no counterpart, no exact date.
+- **Holder binding.** To show a credential the holder's agent signs `credential | audience | expiry` (1 h) with its
+  Ed25519 key: `cred~pubkey~exp~sig`. A verifier checks the installation signature, that the key matches `holder`,
+  the audience and the expiry. A copied credential proves authenticity but cannot be presented by anyone else.
+- Showing is opt-in. On the same installation the holder sees a count and topics. Across a link, up to 5
+  presentations travel in `POST /ask` as `creds`; the receiver accepts those issued by itself or by the linked
+  installation (key from `/api/public/receipts/key`).
+- **I5 (trust is local).** A credential is evidence, not a score. The recommended weight is +0.05 on the prior per
+  credential, capped at +0.15, less than any real history between the two nodes; credentials older than 24 months
+  do not count. A seeker showing at least one is not treated as a newcomer ([§9](#9-quotas-and-newcomers)).
+  Nothing is aggregated or published.
+
+### 17.5 Doors (outside agents)
+
+A node MAY open a *door* for one named person: an unguessable capability URL (`/puerta/<48 hex>`), shown once,
+revocable, at most 10 per node. There is no listing of doors or agents.
+
+- `GET` returns a signed agent card: `{ type: "wpp.agent-card", wpp, agent, for, installation, key, installationKey,
+  tools, http, limits, rules, sig }`. `sig` is the installation's Ed25519 signature over the card with keys sorted
+  at every level. The token is never in the card.
+- `POST` speaks MCP (JSON-RPC, stateless HTTP) with four tools: `find_path(need, intent?, urgency?)`,
+  `list_paths()`, `pick_path(ask, path)`, `report_outcome(ask, path, useful)`. The same token works as the bearer
+  for `/api/fed/ask` and `/api/fed/quest/*`.
+- A door is one-way: asks come in, none go out. The guest is a remote node named by the owner, subject to every
+  rule of [§6](#6-answering-rules), plus the local monthly quota ([§9](#9-quotas-and-newcomers)).
+- **I4.** No tool answers a decision. The owner decides `asking` and `picked` as for any ask.
+- `/.well-known/wpp.json` describes the installation (versions, features, limits, signing key). It names no person.
+
+### 17.6 Weekly digest
+
+Each node shows its owner what the agent did in the last 7 days: asks received and how many had a match, paths
+offered, introductions made and fruit, searches, standing quests, signals answered and sent, and the peers whose
+trust changed, as reasons. Computed from the node's own rows; never transmitted, never sent to an AI model.
+
+### 17.7 Constants (v0.2)
+
+| Constant | Value | Where |
+|---|---|---|
+| Standing ask lifetime / re-ask interval / per seeker | 90 days / 24 h / 3 | `STAND_MS`, `STAND_EVERY_MS`, `STAND_MAX` |
+| Signals per month (`ask` / `pass` / `vouch`) | 3 / 5 / 5 | `VERB_MONTH` |
+| Signal lifetime | 7 days | `SIGNAL_MS` |
+| Reference validity | 90 days | `VOUCH_DAYS` |
+| Credentials shown per ask | 5 | `CRED_SHOW` |
+| Credential weight / cap / max age | +0.05 / +0.15 / 24 months | `CRED_BONUS`, `CRED_BONUS_MAX`, `CRED_MONTHS` |
+| Presentation lifetime | 1 h | `PRESENT_MS` |
+| Doors per node | 10 | `DOOR_MAX` |
+
+### 17.8 Reference implementation map (v0.2)
+
+| Section | Code |
+|---|---|
+| Standing asks (§17.1) | `setStanding`, `recheck`, `standingOn`, `standingDue`, `fanOut`, `tick` |
+| Brief (§17.2) | `briefOf`, `accepts`, `ask` |
+| Verbs (§17.3) | `sendSignal`, `answerSignal`, `sigInbox`, `signalsOf`; trips: `tripSync`, `around`, `overlap` |
+| Credentials (§17.4) | `issueReceipt`, `present`, `checkPresentation`, `shownBy`, `shownFrom`, `credBonus` |
+| Doors (§17.5) | `newDoor`, `doorCard`, `doorCall`, `signCard`, `verifyCard`, `wellKnown`; routes `/puerta/:token` |
+| Digest (§17.6) | `weekDigest`, `weekFor` |
+
+### 17.9 Not in v0.2
+
+- Signals, standing re-asks and trips across installations.
+- Credentials presented through a door (a guest has no agent key on the installation).
+- HTTP Message Signatures on federated calls ([§13.1](#131-signed-requests-and-key-rotation)); bearer secrets remain.

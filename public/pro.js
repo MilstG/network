@@ -144,7 +144,7 @@
   function standRow(q) {
     const st = (on, label, cls = '') => `<button class="btn sm ${cls}" data-act="pro-stand" data-q="${q.id}" data-on="${on}">${label}</button>`;
     if (q.standing) return `<div class="card row" style="margin:6px 0 0;gap:8px"><span class="grow tiny" style="line-height:1.45"><b style="color:var(--teal)">${__('En pie hasta el {0}', window.RedApp.fmtDate(q.standing.until))}</b><br><span class="muted">${__('Tu agente vuelve a preguntar una vez por día y te avisa si aparece un camino.')}</span></span>${daysLeft(q.standing.until) <= 14 ? st(1, __('Renovar')) : ''}${st(0, __('Dejar de buscar'))}</div>`;
-    if (q.offers.some((o) => ['disponible', 'elegida', 'aceptada'].includes(o.state))) return '';
+    if (q.offers.some((o) => ['disponible', 'elegida', 'aceptada', 'hecha', 'fruto', 'sin_fruto'].includes(o.state))) return ''; // ya hay un camino (o ya se hizo): no hay nada que esperar
     return `<div class="row" style="margin-top:6px"><span class="grow tiny muted" style="line-height:1.45">${__('¿No hay apuro? Dejala en pie: tu agente vuelve a preguntar una vez por día, hasta 90 días.')}</span>${st(1, __('Dejarla en pie'))}</div>`;
   }
   function questBlock(q) {
