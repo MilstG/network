@@ -96,6 +96,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   let cookie = '';
   const api = async (method, url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0]; return r.json(); };
   await api('POST', '/api/login', { password: PW });
+  // Red PRO viene prendida; lo que sigue prueba Red LITE, así que se apaga hasta la parte de la red de agentes
+  const proDefault = (await api('GET', '/api/me')).pro === true && (await api('GET', '/api/pro')).enabled === true; await api('PUT', '/api/admin/settings', { pro: false });
   const ana = await api('POST', '/api/contact', { name: 'Ana Abre', closeness: 4, canHelp: 'contactos en bancos', rubros: [{ name: 'Finanzas' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }] });
   const beto = await api('POST', '/api/contact', { name: 'Beto Local', closeness: 3, canHelp: 'local comercial en Núñez', seeks: 'socio gastronómico', introducedBy: ana.id, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0002' }] });
   const caro = await api('POST', '/api/contact', { name: 'Caro Chef', closeness: 3, canHelp: 'cocina, socio gastronómico', seeks: 'local comercial' });
@@ -780,6 +782,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('Red PRO: la red de agentes');
     { const put = (url, body) => api('PUT', url, body); const proOf = async () => api('GET', '/api/pro');
       const post = async (url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body || {}) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+      ok(proDefault, 'en una instalación nueva, Red PRO viene prendida');
       ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'con PRO apagado la red de agentes no existe (LITE)');
       await p.goto(U + '#/conectar'); await wait(400);
       ok(await p.locator('[data-go=agentes]').count() === 0, 'ni aparece en la app');
@@ -981,6 +984,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
         const code = (await post('/api/pro/links', {})).body.code;
+        await apiB('PUT', '/api/admin/settings', { pro: false }); // viene prendida: se apaga para probar que así no conecta
         ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
         await apiB('PUT', '/api/admin/settings', { pro: true }); await apiB('PUT', '/api/pro/settings', { mode: 'auto' });
         ok((await post('/api/pro/links/join', { code })).status === 400, 'un código propio no sirve para conectarse con uno mismo');

@@ -182,7 +182,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 
 ## Red PRO: la red de agentes
 
-Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Ajustes → Atajos y conexiones → Administración → Privacidad y uso → Versión), apagado por defecto, que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
+Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO es un interruptor (Ajustes → Atajos y conexiones → Administración → Privacidad y uso → Versión), prendido por defecto (quien administra lo puede apagar), que suma una sola cosa: una red donde el agente de cada persona les pregunta a los agentes de su gente de confianza si llegan a alguien. Un GPS de personas. No usa IA.
 
 **Cómo es un pedido**
 1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").

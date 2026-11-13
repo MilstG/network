@@ -458,7 +458,7 @@ module.exports = function makeAgents(d) {
   // respuestas sobre el mismo pedido no se pisan.
   const queues = new Map();
   const serial = (key, fn) => { const prev = queues.get(key) || Promise.resolve(); const run = prev.catch(() => {}).then(fn); const tail = run.catch(() => {}); queues.set(key, tail); tail.then(() => { if (queues.get(key) === tail) queues.delete(key); }); return run; };
-  const enabled = async () => !!(await adminSetting('pro'));
+  const enabled = async () => (await adminSetting('pro')) !== false; // prendida salvo que quien administra la haya apagado
   const isRemote = (n) => String(n)[0] === 'r';
   const uidOf = (n) => +String(n).slice(1);
   const U = (uid) => 'u' + (+uid || 0);
