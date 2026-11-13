@@ -20,7 +20,8 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const daysSince = (d) => Math.max(0, Math.floor((Date.now() - new Date(d + 'T12:00:00').getTime()) / 864e5));
 const MES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'].map((m) => __(m));
-const fmtDate = (d) => { if (!d) return ''; const [y, m, dd] = d.split('-'); return `${+dd} ${MES[+m - 1]}${y !== today().slice(0, 4) ? ' ' + y : ''}`; };
+// lo que no tiene forma de fecha no se arma como HTML (puede venir de otra persona o de un archivo importado)
+const fmtDate = (d) => { if (!d) return ''; if (!/^\d{4}-\d{2}-\d{2}/.test(d)) return esc(d); const [y, m, dd] = d.split('-'); return `${+dd} ${MES[+m - 1]}${y !== today().slice(0, 4) ? ' ' + y : ''}`; };
 const initials = (n) => String(n || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 const firstName = (n) => String(n || '').split(/\s+/)[0];
 // toast(msg) o toast(msg, { label: 'Deshacer', fn }) para acciones reversibles

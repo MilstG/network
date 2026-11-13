@@ -1544,10 +1544,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok((await proN()).around.length === 0, 'un viaje no se le cuenta a nadie si su dueño no lo elige');
         await O('PUT', '/api/trip/' + trip.id, { ...trip, share: true }); await wait(300); const ar = (await proN()).around;
         ok(ar.length === 1 && ar[0].name === 'Omar Otro' && ar[0].city === 'Madrid' && !('notes' in ar[0]), 'si lo elige, su gente de confianza ve la ciudad y las fechas');
+        // lo que llega a otros tiene que tener forma de fecha: una "fecha" con HTML no se comparte ni se dibuja
+        await O('POST', '/api/trip', { city: 'Lima', country: 'Perú', from: '<img src=x onerror=window.__xss=1>', to: '9999-12-31', seen: [], share: true }); await wait(300);
+        ok((await proN()).around.length === 1 && !JSON.stringify((await proN()).around).includes('onerror'), 'un viaje con fechas que no son fechas no se le cuenta a nadie');
         // en la app
         const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
         const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1800);
-        ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('.section:has-text("Agentes de afuera")').count() === 1 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('.section:has-text("Tus credenciales")').count() === 1, 'la red de agentes muestra la semana, los verbos, la puerta, los viajes y las credenciales');
+        ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && !(await sp.evaluate(() => window.__xss)) && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('.section:has-text("Agentes de afuera")').count() === 1 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('.section:has-text("Tus credenciales")').count() === 1, 'la red de agentes muestra la semana, los verbos, la puerta, los viajes y las credenciales');
         // la primera vez: qué más hace tu agente (se va con "Entendido"), y el recorrido pasa por la red de agentes
         ok(await sp.locator('#pro-news:has-text("Tu agente hace más que buscar")').count() === 1, 'la primera vez en la red de agentes explica qué más hace tu agente');
         await sp.click('[data-act=pro-news-ok]'); await sp.waitForTimeout(300); await sp.reload(); await sp.waitForTimeout(1500);

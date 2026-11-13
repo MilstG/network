@@ -276,6 +276,9 @@ const signalOpen = (s, now = Date.now()) => !!s && !s.closed && now - Date.parse
 const oneLine = (v, max) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, max);
 // Viajes que alguien eligió contarle a su gente: ¿coinciden en el lugar y en las fechas?
 const samePlace = (a, b) => { const n = core.norm; return n(a.city) && n(b.city) ? n(a.city) === n(b.city) : !!n(a.country) && n(a.country) === n(b.country) && !(n(a.city) && n(b.city)); };
+// Lo que se comparte de un viaje llega a otras personas: solo fechas con forma de fecha y lugares de largo razonable
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const tripOk = (t) => !!t && DAY_RE.test(String(t.from || '')) && DAY_RE.test(String(t.to || '')) && t.from <= t.to && typeof t.city === 'string' && typeof t.country === 'string' && t.city.length <= 80 && t.country.length <= 80 && !!(t.city || t.country);
 const overlap = (a, b) => !!a && !!b && samePlace(a, b) && String(a.from || '') <= String(b.to || b.from || '') && String(b.from || '') <= String(a.to || a.from || '');
 
 // ---------- el pulso: la métrica que importa ----------
@@ -1054,7 +1057,7 @@ module.exports = function makeAgents(d) {
   const closeTo = (a, b, P) => { const A = P.get(a) || {}, B = P.get(b) || {}; return (A.friends || []).includes(uidOf(b)) || (a === 'u0' ? !B.community && !B.hosted : b === 'u0' ? !A.community && !A.hosted : false); };
   async function tripSync(uid, announce = true) {
     if (!(await enabled())) return; const me = U(uid); const today = localDate();
-    const mine = (await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='trip' AND (data->>'share')::boolean IS TRUE`)).rows.map((r) => ({ trip: r.id, city: r.data.city || '', country: r.data.country || '', from: r.data.from || '', to: r.data.to || r.data.from || '' })))).filter((t) => (t.city || t.country) && t.from && t.to >= today);
+    const mine = (await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='trip' AND (data->>'share')::boolean IS TRUE`)).rows.map((r) => ({ trip: r.id, city: r.data.city || '', country: r.data.country || '', from: r.data.from || '', to: r.data.to || r.data.from || '' })))).filter((t) => tripOk(t) && t.to >= today);
     const key = (t) => [t.trip, t.city, t.country, t.from, t.to].join('|'); const want = new Map(mine.map((t) => [key(t), t]));
     for (const r of (await gq(`SELECT id, data FROM items WHERE kind='tripshare' AND data->>'owner'=$1`, [me])).rows) { if (want.has(key(r.data))) want.delete(key(r.data)); else await gq(`DELETE FROM items WHERE id=$1 AND kind='tripshare'`, [r.id]); }
     const fresh = [...want.values()]; for (const t of fresh) await create('tripshare', { owner: me, ...t });
@@ -1064,7 +1067,7 @@ module.exports = function makeAgents(d) {
   }
   async function around(uid, P) {
     const me = U(uid); const today = localDate(); const peers = new Set(peersOf(me, P).filter((p) => !isRemote(p))); if (!peers.size) return [];
-    const rows = (await gq(`SELECT data FROM items WHERE kind='tripshare'`)).rows.map((r) => r.data).filter((t) => peers.has(t.owner) && String(t.to || '') >= today); if (!rows.length) return [];
+    const rows = (await gq(`SELECT data FROM items WHERE kind='tripshare'`)).rows.map((r) => r.data).filter((t) => peers.has(t.owner) && tripOk(t) && t.to >= today); if (!rows.length) return [];
     const mine = await runAs(uid, async () => ({ trips: (await pool.query(`SELECT data FROM items WHERE kind='trip'`)).rows.map((r) => r.data).filter((t) => String(t.to || t.from || '') >= today), cities: (await pool.query(`SELECT data->>'city' AS city FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND COALESCE(data->>'city','') <> ''`)).rows.map((r) => core.norm(r.city)) }));
     return rows.map((t) => ({ t, both: mine.trips.some((m) => overlap(m, t)) })).filter((x) => x.both || closeTo(me, x.t.owner, P))
       .map(({ t, both }) => ({ name: P.get(t.owner)?.name || '', city: t.city, country: t.country, from: t.from, to: t.to, both, there: t.city ? mine.cities.filter((c) => c === core.norm(t.city)).length : 0 }))
@@ -1166,4 +1169,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { introWhy, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

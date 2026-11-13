@@ -136,3 +136,12 @@ test('tu agente esta semana: cuenta lo tuyo de los últimos 7 días, y nada de l
   const quiet = A.weekDigest({ me: 'u7', Q, SG, logs, L }, now);
   assert.equal(quiet.any, false); assert.equal(quiet.asked + quiet.said + quiet.intros + quiet.searches + quiet.sent, 0);
 });
+
+test('viajes compartidos: solo fechas con forma de fecha y lugares de largo razonable llegan a otros', () => {
+  const ok = { city: 'Madrid', country: 'España', from: '2026-11-10', to: '2026-11-15' };
+  assert.equal(A.tripOk(ok), true); assert.equal(A.tripOk({ ...ok, city: '' }), true, 'alcanza con el país');
+  assert.equal(A.tripOk({ ...ok, from: '<img src=x onerror=alert(1)>', to: '9999-12-31' }), false, 'una "fecha" con HTML no se comparte');
+  assert.equal(A.tripOk({ ...ok, to: '2026-11-15T00:00' }), false); assert.equal(A.tripOk({ ...ok, from: '2026-11-20' }), false, 'termina antes de empezar');
+  assert.equal(A.tripOk({ ...ok, city: 'x'.repeat(81) }), false); assert.equal(A.tripOk({ ...ok, city: { a: 1 } }), false);
+  assert.equal(A.tripOk({ ...ok, city: '', country: '' }), false); assert.equal(A.tripOk(null), false);
+});
