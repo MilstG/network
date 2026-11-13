@@ -795,6 +795,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('POST', `/api/pro/quest/${ms.quests[0].id}/pick`, { o: of1.id });
       mine = await proOf(); const hold = mine.inbox.find((x) => x.kind === 'hold'); const caroId = hold.candidates.find((c) => c.name === 'Caro Chef').id;
       ok(!!hold && hoursOk(hold.deadline) && (await mget('/api/pro')).body.quests[0].offers[0].state === 'elegida', 'al elegir el camino, quien presenta tiene 48 horas');
+      { // el motivo de confianza sale en el idioma de quien lo lee: en la app y en el link de un toque
+        const EN = /^(You haven't done anything together here yet\.|No intros yet; you logged \d+ meetings? with \S+\.)$/, ES = /^(Todavía no hicieron nada juntos por acá\.|Sin intros todavía; registraste \d+ encuentros? con \S+\.)$/;
+        const proEn = await (await fetch(U + 'api/pro', { headers: { cookie: cookie + '; red_lang=en' } })).json();
+        const dec = (lang) => fetch(U + 'api/public/decide/' + hold.link.replace('/ok/', ''), { headers: { 'accept-language': lang } }).then((r) => r.json());
+        ok(ES.test(hold.reason) && EN.test(proEn.inbox.find((x) => x.kind === 'hold').reason) && proEn.peers.every((x) => !/^(Todavía|Sin |Con )/.test(x.reason)) && EN.test((await dec('en-US')).reason) && ES.test((await dec('es-AR')).reason), 'los motivos de confianza se leen en inglés o en español según quien mira');
+      }
       ok((await post('/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: 999999 })).status === 400, 'solo se puede presentar a alguien que encajaba');
       const acc = await post('/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: caroId });
       let it = (await data()).intros.find((i) => i.id === acc.body.intro);
@@ -804,6 +810,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // el tercero decide por sí mismo, se le explica de dónde viene y puede pedir que no lo propongan más
       const tok = it.optin.b.token; const pub = await (await fetch(U + 'api/public/optin/' + tok)).json();
       const pubPost = (body) => fetch(U + 'api/public/optin/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      ok(pub.why === 'Busca: alguien de cocina para un restaurante' && (await (await fetch(U + 'api/public/optin/' + tok, { headers: { 'accept-language': 'en-US' } })).json()).why === 'Looking for: alguien de cocina para un restaurante', 'el motivo del link del tercero se lee en su idioma');
       ok(pub.agents === true && pub.open === true && (await pubPost({ outcome: 'si' })).status === 409, 'al tercero se le avisa que llegó por la red de agentes');
       await pubPost({ answer: 'si', never: true });
       ok((await data()).contacts.find((c) => c.id === caroId).noOffer === true, 'puede pedir que no lo propongan más');
