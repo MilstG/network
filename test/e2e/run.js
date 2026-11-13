@@ -827,13 +827,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('POST', '/api/pro/quest', { need: 'diseño de interiores para un local' }); ms = (await mget('/api/pro')).body;
       ok(ms.quests[0].offers.length === 0 && (await proOf()).inbox.length === 0, 'si alguien no participa, su agente no contesta');
       await put('/api/pro/settings', { mode: 'auto' });
+      // "responde solo" contesta sin preguntar cuando encajan al menos dos personas (un pedido que apunta a una sola lo decide el dueño)
+      const deco = await api('POST', '/api/contact', { name: 'Dora Deco', closeness: 4, canHelp: 'diseño de interiores para locales' });
       await msend('POST', '/api/pro/quest', { need: 'un diseño de interiores para mi local' }); ms = (await mget('/api/pro')).body;
       ok(ms.quests[0].offers.length === 1 && ms.quests[0].offers[0].state === 'disponible', 'y al volver a participar en modo "responde solo", contesta al toque');
+      ok(ms.quests[0].offers[0].id >= 1e6, 'el id de un camino es al azar: no dice cuántos caminos hay ni cuántos no se ven');
+      await api('DELETE', `/api/contact/${deco.id}?hard=1`);
       const over = await msend('POST', '/api/pro/quest', { need: 'una persona de finanzas para una ronda' });
       ok(over.status === 429 && /búsquedas/.test(over.body.error), 'cada uno tiene un cupo de búsquedas por mes');
       // el dueño busca en la red de su invitada, que responde sola a gente de confianza; a quién se ofrece
       await msend('PUT', '/api/pro/settings', { mode: 'auto' });
+      const alba = (await msend('POST', '/api/contact', { name: 'Alba Arquitecta', closeness: 3, canHelp: 'arquitecta de locales gastronómicos' })).body;
       await post('/api/pro/quest', { need: 'una arquitecta de locales gastronómicos' }); mine = await proOf();
+      await msend('DELETE', `/api/contact/${alba.id}?hard=1`);
       ok(mine.quests[0].offers.length === 1 && mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'cercano' && !JSON.stringify(mine.quests).includes('Inés'), 'en modo "responde solo", el agente dice que hay camino sin revelar a nadie');
       // vigencia en "responde solo": si con quien encaja no habla hace más de un año, pregunta antes y el camino es "conocido"
       await msend('POST', '/api/contact', { name: 'Teo Tornero', closeness: 5, metAt: '2020-01-01', canHelp: 'piezas de tornería de precisión' });
@@ -878,9 +884,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         let vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 0 && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
         await drop('alguien que haga vitrales artesanales'); await msend('PUT', '/api/pro/settings', { mode: 'auto' });
+        // con una sola persona que encaja, "responde solo" igual le pregunta a la dueña: un pedido tan preciso lo decide ella
+        await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+        vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
+        ok(vq && vq.offers.length === 0 && (await mget('/api/pro')).body.inbox.some((x) => x.kind === 'pre' && /vitrales/.test(x.need)), 'en "responde solo", si encaja una sola persona, le pregunta antes a la dueña');
+        await drop('alguien que haga vitrales artesanales');
+        const vilma = (await msend('POST', '/api/contact', { name: 'Vilma Vitrales', closeness: 4, canHelp: 'vitrales artesanales' })).body;
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 1 && vq.offers[0].state === 'disponible', 'con el dueño respondiendo solo, hay camino');
+        await msend('DELETE', `/api/contact/${vilma.id}?hard=1`);
         await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,availUntil}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
@@ -965,6 +978,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(join.status === 200 && mine.links.length === 1 && mine.links[0].status === 'activo' && mine.links[0].name === 'Berta Remota' && mine.peers.some((x) => x.remote && x.name === 'Berta Remota') && (await apiB('POST', '/api/pro/links/join', { code })).status === 400, 'dos instalaciones se conectan con un código de un solo uso');
         ok((await fetch(UB + 'api/fed/ask', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'a'.repeat(48) }, body: JSON.stringify({ need: 'alguien de fintech en México' }) })).status === 401, 'sin el secreto del vínculo, la otra red no contesta');
         const fq = await post('/api/pro/quest', { need: 'alguien que haya abierto operación fintech en México' }); mine = await proOf();
+        // aunque allá "responde solo", a una Red recién conectada (todavía sin ninguna presentación hecha) no le contesta sin preguntar
+        const preB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'pre');
+        ok(!mine.quests[0].offers.some((o) => o.by === 'Berta Remota') && !!preB, 'a una Red recién conectada, "responde solo" igual le pregunta antes a su dueña');
+        await apiB('POST', '/api/pro/answer', { q: preB.q, o: preB.o, ok: true }); mine = await proOf();
         const ro = mine.quests[0].offers.find((o) => o.by === 'Berta Remota');
         ok(fq.status === 200 && !!ro && ro.state === 'disponible' && !JSON.stringify(mine.quests).includes('Mario'), 'el agente de otra instalación contesta que hay un camino, sin nombres');
         await post(`/api/pro/quest/${mine.quests[0].id}/pick`, { o: ro.id });
@@ -1474,7 +1491,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const N = (m, u, b) => J(nilda.cookie, m, u, b), O = (m, u, b) => J(omar.cookie, m, u, b); const proN = async () => (await N('GET', '/api/pro')).body, proO = async () => (await O('GET', '/api/pro')).body;
         const pia = (await N('POST', '/api/contact', { name: 'Pía Pastelera', closeness: 4, canHelp: 'pastelería, tortas de boda', rubros: [{ name: 'Gastronomía', role: 'pastelera' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0777' }] })).body;
         const db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
-        const nextDay = (qid) => db.query(`UPDATE items SET data = jsonb_set(data, '{standing,checkedAt}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 25 * 3600e3).toISOString(), qid]);
+        const nextDay = (qid) => db.query(`UPDATE items SET data = jsonb_set(data, '{standing,checkedAt}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 37 * 3600e3).toISOString(), qid]); // 24 h más la espera al azar (hasta 12 h) de cada vuelta
         // búsquedas en pie
         const q1 = (await O('POST', '/api/pro/quest', { need: 'un luthier que arregle violines', brief: { intent: 'servicio', urgency: 'sin_apuro' } })).body;
         const st1 = await O('POST', `/api/pro/quest/${q1.id}/standing`, { on: true }); let po = await proO();
@@ -1513,12 +1530,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         // credenciales: una presentación que da fruto
         const q3 = (await O('POST', '/api/pro/quest', { need: 'una pastelera para la torta de un casamiento' })).body; let pre = (await proN()).inbox.find((x) => x.q === q3.id);
         ok(!!pre && !pre.shown, 'sin credenciales, quien pide no muestra nada');
-        await N('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); await O('POST', `/api/pro/quest/${q3.id}/pick`, { o: 1 });
+        await N('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); await O('POST', `/api/pro/quest/${q3.id}/pick`, { o: pre.o });
         const hold = (await proN()).inbox.find((x) => x.kind === 'hold' && x.q === q3.id); const acc = await N('POST', '/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: pia.id });
         const itN = (await N('GET', '/api/all')).body.intros.find((i) => i.id === acc.body.intro);
         await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ answer: 'si' }) });
         await N('PUT', '/api/intro/' + itN.id, { ...(await N('GET', '/api/all')).body.intros.find((i) => i.id === itN.id), status: 'hecha' });
-        await proO(); await O('POST', `/api/pro/quest/${q3.id}/outcome`, { o: 1, ok: true }); po = await proO(); let pn = await proN();
+        await proO(); await O('POST', `/api/pro/quest/${q3.id}/outcome`, { o: pre.o, ok: true }); po = await proO(); let pn = await proN();
         const vc = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.creds[0].text }) })).json();
         ok(po.creds.length === 1 && po.creds[0].role === 'seeker' && pn.creds[0].role === 'connector' && po.creds_on === false && vc.valid && vc.receipt.type === 'red.intro-credential' && !/Omar|Nilda|Pía/.test(JSON.stringify(vc.receipt)), 'cuando da fruto, cada uno recibe una credencial sin nombres; mostrarla viene apagado');
         // tu agente esta semana
@@ -1553,8 +1570,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         // lo que salió de la revisión de seguridad
         { const home = await fetch(U); const js = await fetch(U + 'app.js', { headers: { 'accept-encoding': 'gzip' } }); const csp = home.headers.get('content-security-policy') || '';
           ok(/script-src 'self' 'sha256-/.test(csp) && /frame-ancestors 'none'/.test(csp) && !/unsafe-inline'[^;]*;[^;]*script/.test(csp.split(';').find((x) => /script-src/.test(x)) || '') && home.headers.get('x-content-type-options') === 'nosniff' && js.headers.get('content-encoding') === 'gzip', 'la app sale con política de contenido (solo scripts propios), sin poder enmarcarse y comprimida');
-          const forged = (await O('POST', '/api/intro', { a: 1, b: 2, type: 'puntual', reason: 'x', date: dayN(0), status: 'propuesta', quest: { q: q3.id, o: 1 }, source: 'agentes' })).body;
-          const back = (await O('PUT', '/api/intro/' + forged.id, { ...forged, quest: { q: q3.id, o: 1 } })).body;
+          const forged = (await O('POST', '/api/intro', { a: 1, b: 2, type: 'puntual', reason: 'x', date: dayN(0), status: 'propuesta', quest: { q: q3.id, o: pre.o }, source: 'agentes' })).body;
+          const back = (await O('PUT', '/api/intro/' + forged.id, { ...forged, quest: { q: q3.id, o: pre.o } })).body;
           ok(!('quest' in forged) && !('quest' in back) && forged.source !== 'agentes', 'una intro no puede decirse parte de un pedido de la red de agentes: eso lo escribe solo el servidor');
           await O('DELETE', '/api/intro/' + forged.id);
           await db.query(`UPDATE items SET data = jsonb_set(data, '{standing,since}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 181 * 864e5).toISOString(), q1.id]).catch(() => {});

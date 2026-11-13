@@ -287,7 +287,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Son solo cuentas: nunca quién pidió, a quién ni qué.
 
 **Tu agente, tus reglas**
-- Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
+- Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos). *Responde solo* te pregunta igual cuando encaja una sola persona de tu red (un pedido tan preciso lo decidís vos) y cuando quien pide es de otra Red o llega por una puerta y todavía no hubo ninguna presentación hecha con esa persona.
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
 - **¿Conocés a alguien?:** si nadie de tu red encaja con lo que tenés anotado y a mucha gente la tenés solo con nombre y teléfono (5 o más contactos sin nada de qué hacen), tu agente no contesta "no": te pregunta si conocés a alguien. Elegís a la persona de tu agenda y, si querés, contás en una línea qué hace (queda en su ficha, así la próxima vez la encuentra solo). Quien busca solo se entera si elegís a alguien, y el camino figura como "conocido". El aviso no trae botones de un toque (hay que elegir a la persona, adentro de la app). Pasa como mucho dos veces por semana y a tres personas por pedido, solo con pedidos directos (no a dos saltos ni en nombre de otro), de gente por la que tu agente responde, nunca dos veces por el mismo pedido, y no si lo que encajaba es alguien que quien busca ya tiene.
 - A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
@@ -300,14 +300,14 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Es por tema: alguien puede ser muy bueno para presentarte gente de finanzas y flojo en otra cosa.
 - Los encuentros que ya tenés registrados con alguien suben el punto de partida.
 - Olvida: lo que pasó hace un año pesa la mitad. Los motivos siguen mostrando las cuentas enteras.
-- Rechazar por "no encaja" le cuesta a quien dijo que había camino (quien presenta, no quien respondió por vos). Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar en 48 horas cuenta como promesa incumplida de quien no contestó.
+- Rechazar por "no encaja" le cuesta a quien dijo que había camino (quien presenta, no quien respondió por vos). Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar a tiempo (las 48 horas, o una presentación que la persona aceptó y nunca se cerró) le cuesta a quien no contestó, la mitad que un "no encaja": estar de viaje no es lo mismo que decir que había camino y que no lo hubiera.
 - En *Me pregunta antes*, tenés 72 horas para dar tu OK; si no, el pedido se cierra callado, igual que un "no". Si quien tenía que presentar se queda sin nadie a quien ofrecer (porque se volvió privado, pidió no ser ofrecido o se borró), el camino se cierra sin que nadie quede mal.
 - No te ofrece a alguien que ya tenés en tu red (mismo teléfono o mail, si los dos están en esta instalación). No se le dice a nadie.
 
 **Lo que frena el abuso**
 - Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Aparte: 3 preguntas, 5 oportunidades y 5 pedidos de referencia por mes, y 3 pedidos por mes por cada puerta. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras, o con sinónimos ("abogado" por "legal"), no cambia la respuesta.
-- Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal.
+- Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal. Un pedido que trae un mail, un teléfono, un link o un usuario tampoco se contesta: pregunta por una persona, no por alguien que haga algo.
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
 - Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana (alguien cercano con quien hablaste en el último año; si hace más que no hablan, dice "conocido"; si no anotaste ningún encuentro, cuenta la cercanía que le pusiste). Nunca fechas ni cuánto hace.
 
@@ -318,7 +318,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 
 **Entre instalaciones**
 - Dos personas que usan Red en servidores distintos conectan a sus agentes: una genera un código (de un solo uso) y la otra lo pega, en *Red de agentes → Otras redes*.
-- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
+- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. El código para conectar vale 72 horas. Al cortar el vínculo o dejar de buscar, se le avisa a la otra Red. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
