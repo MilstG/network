@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Elegí una contraseña nueva</title>
+<meta name="description" content="Tu propia red de contactos, para conectar gente.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--tx2:#C4CAD4;--mut:#9AA3B2;--ok:#A8E8A8;--err:#F47C7C;--acc:#F2A541;--acc2:#F2C27A;--teal:#8FD9E2;--input:#0B0D11}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--tx2:#3A404B;--mut:#5F6878;--ok:#22733A;--err:#D64545;--acc:#C77A12;--acc2:#8A5300;--teal:#16707A;--input:#FFFFFF}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:480px;margin:0 auto;padding:calc(28px + env(safe-area-inset-top,0px)) 20px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:26px;margin:0 0 8px;line-height:1.2}
+p{color:var(--tx2);line-height:1.5;margin:0 0 16px;font-size:15px}
+.eyebrow{font-size:12px;color:var(--mut);margin-bottom:6px}
+.card{background:var(--card);border:1px solid var(--acc);border-radius:14px;padding:16px;margin:0 0 14px}
+.card h2{font-size:16px;margin:0 0 12px}
+.pt{font-size:14px;line-height:1.5;color:var(--tx2);margin:0 0 12px}
+.pt b{display:block;font-weight:600}
+.pt.a b{color:var(--acc2)} .pt.b b{color:var(--ok)} .pt.c b{color:var(--teal)}
+.foot{border-top:1px solid var(--line);padding-top:10px;font-size:13px;color:var(--mut);line-height:1.5}
+label{display:block;font-size:13px;color:var(--mut);margin:12px 0 6px}
+input[type=text],input[type=email],input[type=password]{width:100%;font:inherit;font-size:16px;color:var(--tx);background:var(--input);border:1px solid var(--line);border-radius:10px;padding:12px}
+.chk{display:flex;gap:10px;align-items:flex-start;font-size:15px;color:var(--tx);margin:4px 0 4px;line-height:1.4;min-height:44px}
+.chk input{width:22px;height:22px;flex:none;margin:0;accent-color:var(--acc)}
+input:focus-visible,button:focus-visible{outline:2px solid #4FB3BF;outline-offset:2px}
+button{width:100%;height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer;background:var(--acc);color:#0F1115;margin-top:18px}
+button:disabled{opacity:.6}
+#msg{margin-top:12px;font-size:14px;min-height:20px;color:var(--err)}
+.done{text-align:center;padding-top:30px}
+</style>
+</head>
+<body>
+<main id="m"><p>Cargando…</p></main>
+<script src="/i18n.js"></script>
+<script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
+<script>RedI18n.page()</script>
+<script>
+(function () {
+  var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var url = '/api/public/reset/' + encodeURIComponent(token);
+  fetch(url).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no sirve. Pedí uno nuevo desde la pantalla de entrada.')); return j; }); }).then(function (d) {
+    // el mail va en un campo de usuario para que el llavero guarde la contraseña nueva en la cuenta correcta
+    m.innerHTML = `<div class="eyebrow">Red</div><h1>${__('Elegí una contraseña nueva')}</h1><p>${__('Hola {0}. Es para la cuenta {1}. Al guardarla se cierran las sesiones que tengas abiertas en otros dispositivos.', esc(d.name), '<b>' + esc(d.email) + '</b>')}</p>`
+      + `<form id="f" novalidate><input type="email" id="email" autocomplete="username" value="${esc(d.email)}" readonly hidden>`
+      + `<label for="pw">${__('Contraseña nueva (8 caracteres o más)')}</label><input type="password" id="pw" autocomplete="new-password" autofocus>`
+      + `<label for="pw2">${__('Repetila')}</label><input type="password" id="pw2" autocomplete="new-password">`
+      + `<button type="submit">${__('Guardar y entrar')}</button><div id="msg" role="alert"></div></form>`;
+    var f = document.getElementById('f'), msg = document.getElementById('msg');
+    f.addEventListener('submit', function (ev) {
+      ev.preventDefault(); msg.textContent = '';
+      var pw = document.getElementById('pw').value;
+      if (pw.length < 8) { msg.textContent = __('La contraseña tiene que tener al menos 8 caracteres'); document.getElementById('pw').focus(); return; }
+      if (pw !== document.getElementById('pw2').value) { msg.textContent = __('Las dos contraseñas no son iguales'); document.getElementById('pw2').focus(); return; }
+      var btn = f.querySelector('button'); btn.disabled = true;
+      fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ password: pw }) })
+        .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo guardar')); return j; }); })
+        .then(function (j) {
+          if (j.paused) { m.innerHTML = `<div class="done"><h1>${__('Contraseña guardada')}</h1><p>${__('Tu acceso está en pausa. Hablá con quien te invitó.')}</p></div>`; return; }
+          location.href = '/';
+        })
+        .catch(function (err) { msg.textContent = err.message; btn.disabled = false; });
+    });
+  }).catch(function (err) { m.innerHTML = `<div class="done"><h1>${__('Ups')}</h1><p>` + esc(err.message) + `</p><p><a href="/" style="color:var(--acc2)">${__('Ir a la pantalla de entrada')}</a></p></div>`; });
+})();
+</script>
+</body>
+</html>
