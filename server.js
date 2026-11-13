@@ -352,10 +352,19 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
   try {
     if (limited(req, 'optin', 30, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
     const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
-    if (req.body?.never) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "lo pidió desde un link"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]);
+    if (req.body?.never) {
+      await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "lo pidió desde un link"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]);
+      // vale para todas las redes de esta instalación que la tienen con el mismo teléfono o mail, como /no-ofrecer
+      const me = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]])).rows[0]?.data;
+      if (me) await eachClaimMatch(claimHashes(me), { uid: uidNow(), id: +o.d[o.side] }, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });
+    }
     if (['si', 'no'].includes(req.body?.outcome)) { // ¿le sirvió la presentación? (una vez hecha)
       if (!['hecha', 'dio_fruto'].includes(o.d.status)) return res.status(409).json({ error: 'Esta presentación todavía no se hizo' });
       await pool.query(`UPDATE items SET data = jsonb_set(data, $2::text[], $3::jsonb), updated_at = now() WHERE id=$1`, [o.id, `{optin,${o.side}}`, { ...o.d.optin[o.side], outcome: req.body.outcome, outcomeAt: new Date().toISOString() }]);
+      if (!o.d.optin[o.side].outcome) { // te avisa una vez: así podés cerrar la intro con lo que contó
+        const nm = (await pool.query(`SELECT data->>'name' AS name FROM items WHERE kind='contact' AND id=$1`, [+o.d[o.side]])).rows[0]?.name || '';
+        pushAll({ title: req.body.outcome === 'si' ? tx('A {0} le sirvió la intro', String(nm).split(/\s+/)[0]) : tx('A {0} no le sirvió la intro', String(nm).split(/\s+/)[0]), body: tx('Lo contó desde su link.'), url: '/#/conectar', tag: 'outcome-' + o.id }).catch(() => {});
+      }
       return res.json({ ok: true });
     }
     const answer = req.body?.answer === 'si' ? 'si' : req.body?.answer === 'no' ? 'no' : null; if (!answer) return res.status(req.body?.never ? 200 : 400).json(req.body?.never ? { ok: true } : { error: 'Elegí sí o no' });

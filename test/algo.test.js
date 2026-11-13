@@ -358,6 +358,16 @@ test('sameRubro: iguales o del mismo grupo de sinónimos', () => {
   assert.ok(!K.sameRubro('Finanzas', 'Legal')); assert.ok(!K.sameRubro('', 'Legal'));
 });
 
+test('fruitLabel: lo que contaron los presentados desde su link enseña, menos que si lo marcás vos', () => {
+  const h = (a, b) => ({ status: 'hecha', date: '2026-11-01', optin: { ...(a ? { a: { outcome: a } } : {}), ...(b ? { b: { outcome: b } } : {}) } });
+  assert.deepEqual(K.fruitLabel(h('si', 'si'), '2026-11-10'), { y: 1, w: 0.7 });
+  assert.deepEqual(K.fruitLabel(h('si', null), '2026-11-10'), { y: 1, w: 0.5 });
+  assert.deepEqual(K.fruitLabel(h('no', 'no'), '2026-11-10'), { y: 0.1, w: 0.5 });
+  assert.deepEqual(K.fruitLabel(h('si', 'no'), '2026-11-10'), { y: 0.6, w: 0.4 });
+  assert.equal(K.fruitLabel(h(null, null), '2026-11-10'), null, 'sin respuestas y reciente, todavía no se sabe');
+  assert.deepEqual(K.fruitLabel({ ...h('no', 'no'), status: 'dio_fruto' }, '2026-11-10').y, 1, 'si la marcaste vos, manda lo tuyo');
+});
+
 // ---------- calidad: una red de ejemplo con intros buenas y trampas ----------
 // Cada cambio al motor tiene que mantener (o subir) cuántas de las primeras sugerencias son buenas.
 function suggest(people, level = 'normal') {

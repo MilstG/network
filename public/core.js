@@ -993,7 +993,12 @@
     if (i.status === 'dio_fruto') return { y: 1, w: valueWeight(i) };
     if (i.status === 'no_funciono') return { y: 0.1, w: 1 };
     if (i.status === 'descartada') return i.why === 'sin-sentido' ? { y: 0, w: 1 } : null;
-    if (i.status === 'hecha') return today && daysBetween(i.date, today) >= 90 ? { y: 0.4, w: 0.5 } : null; // se hizo y no se supo más
+    if (i.status === 'hecha') {
+      // lo que contaron los presentados desde su link ("¿te sirvió?"), mientras no la marques vos: enseña, pero menos
+      const said = ['a', 'b'].map((s) => i.optin && i.optin[s] && i.optin[s].outcome).filter(Boolean);
+      if (said.length) return said.every((x) => x === 'si') ? { y: 1, w: said.length === 2 ? 0.7 : 0.5 } : said.every((x) => x === 'no') ? { y: 0.1, w: 0.5 } : { y: 0.6, w: 0.4 };
+      return today && daysBetween(i.date, today) >= 90 ? { y: 0.4, w: 0.5 } : null; // se hizo y no se supo más
+    }
     if (i.status === 'ignorada') return { y: 0.2, w: 0.3 }; // la viste varios días y no hiciste nada
     return null;
   }
