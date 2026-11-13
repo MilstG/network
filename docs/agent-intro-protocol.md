@@ -561,7 +561,7 @@ owner.
 | **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
 | **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. | Bearer secrets are long-lived and unrotated. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
-| **"Already known" filter as an oracle** | A holder does not offer someone the seeker already has; a blind pick of such a contact gets the same error as any unusable pick. | A seeker can add a person to its own contacts and see whether a path disappears. Not closed in 0.3. |
+| **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
 | **Standing asks as free probes** | Re-asks run on the seeker's clock, every 24 to 36 hours at random; a new path is held back 2 to 6 days at random before it is shown; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network for its lifetime. A new offer says a candidate started matching some days ago, to within about four days. The hold runs on the seeker's installation, so it protects against the seeker, not against that installation's operator. |
 | **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
 | **Malicious answers from a peer** | Whitelisted states and reason codes, capped offers, bounded one-line strings, no trust change for offers the seeker never picked. | A peer can still claim `done`, with invented names, for a path the seeker did pick. |
@@ -730,6 +730,8 @@ at 180 days from the first day, and a quest stops standing as soon as one of its
   that clock MUST NOT be regular (a random 24 to 36 hours between rounds). Together with the holding period, a
   path that appears says "someone has fitted for some days", not on which day that person was added or edited.
   In `ask` mode the owner's own delay blurs it further.
+- An installation MAY bound how many standing quests it re-asks per background pass (the reference does 25 every
+  10 minutes, least recently checked first); a quest that misses a pass is simply re-asked later.
 - Blind asks ([§6.5](#65-asking-the-owner-when-the-data-cant-answer)) are never raised by a re-ask. Remote
   installations are asked once, at creation; re-asking over a link is not in v0.2.
 
@@ -895,6 +897,9 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 - **Standing re-asks are irregular** (every 24 to 36 hours), so a new path does not fall on a fixed clock
   ([§17.1](#171-standing-asks)). The change is still bounded to about a day and a half; see the threat model.
 - **Shared trips** are capped at 5 at a time ([§17.3](#173-more-verbs)).
+- **The "already known" filter is gone.** A holder's answer no longer depends on who the seeker has in its own
+  network, for asks, blind picks and `pass` signals ([§12](#12-threat-model)). Implementations MUST NOT send or use
+  the seeker's contact fingerprints when answering.
 
 **Auto mode**
 
@@ -917,6 +922,12 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 - **`late`** is a separate counter with half the weight of `broken` ([§8](#8-trust-local-recommended-algorithm)).
 - A target's yes that the holder never completes expires as the holder's `timeout`, not as the target's silence
   ([§7](#7-consent-and-reveal)).
+
+**Implementation notes, no wire change**
+
+- Standing re-asks run a bounded number per background pass, oldest first ([§17.1](#171-standing-asks)).
+- Each node's matchable network is cached and revalidated once per operation; a node's answering rules are read
+  in one query; backups are stored compressed.
 
 **Text**
 

@@ -17,6 +17,7 @@ const webauthn = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const lib = require('./lib');
 const tools = require('./tools');
+const zlib = require('zlib');
 const makeAgents = require('./agents');
 const makeIntegrations = require('./integrations');
 const { core } = lib;
@@ -148,6 +149,11 @@ const PRIVATE_ERR = () => Object.assign(new Error('Este contacto es privado: no 
 async function getSetting(key) {
   const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key'=$1 LIMIT 1`, [key]);
   return rows[0] ? rows[0].data.value : null;
+}
+// Varias opciones de una sola consulta (lo que no está guardado no aparece)
+async function getSettings(keys) {
+  const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key' = ANY($1) ORDER BY id`, [keys]);
+  const out = {}; rows.forEach((r) => { if (!(r.data.key in out)) out[r.data.key] = r.data.value; }); return out;
 }
 async function setSetting(key, value) {
   const r = await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE kind='setting' AND data->>'key'=$1`, [key, { key, value }]);
@@ -1557,9 +1563,13 @@ async function exportData() {
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
+// Los backups se guardan comprimidos (y, si hay DATA_KEY, cifrados enteros): una red grande ocupaba varios MB por copia
+// y se guardan ocho. Los de antes, sin comprimir, se siguen leyendo igual.
+const packBackup = (data) => sealer.seal(zlib.gzipSync(JSON.stringify(data)).toString('base64'));
+const backupData = (row) => (row && typeof row.gz === 'string' ? JSON.parse(zlib.gunzipSync(Buffer.from(row.gz, 'base64')).toString('utf8')) : row ? row.data : undefined);
 async function snapshot(reason) {
   const data = await exportData();
-  const r = await insert('backup', { at: data.exportedAt, reason, counts: countsOf(data), data });
+  const r = await insert('backup', { at: data.exportedAt, reason, counts: countsOf(data), gz: packBackup(data) });
   await pool.query(`DELETE FROM items WHERE kind='backup' AND id NOT IN (SELECT id FROM items WHERE kind='backup' ORDER BY id DESC LIMIT 8)`);
   return { id: r.id, data };
 }
@@ -1571,7 +1581,7 @@ async function mailBackup(data) {
 }
 app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
 app.post('/api/backups', async (req, res, next) => { try { const s2 = await snapshot('manual'); let mailed = false; try { mailed = await mailBackup(s2.data); } catch (e) { console.error('mail backup', e.message); } res.json({ id: s2.id, mailed }); } catch (e) { next(e); } });
-app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(rows[0].data.data); } catch (e) { next(e); } });
+app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(backupData(rows[0].data)); } catch (e) { next(e); } });
 // Reemplaza todos los datos por los del backup (antes guarda una copia de lo actual). Los ids se renuevan y se reescriben las referencias.
 // Reclamá tu ficha, del lado de quien agendó: el link para mandarle, y usar o no lo que carga la persona
 app.post('/api/contacts/:id/claim', async (req, res, next) => {
@@ -1623,7 +1633,7 @@ app.post('/api/intro/:id/optin', async (req, res, next) => {
 
 app.post('/api/restore', async (req, res, next) => {
   try {
-    const b = req.body && req.body.backupId ? (await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data?.data : req.body;
+    const b = req.body && req.body.backupId ? backupData((await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data) : req.body;
     if (!b || b.app !== 'red' || !b.data || !Array.isArray(b.data.contacts)) return res.status(400).json({ error: 'Ese archivo no es un backup de Red' });
     await snapshot('antes de restaurar');
     const client = await pool.connect();
@@ -1681,7 +1691,8 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '', sugLog: (await getSetting('sugLog')) || [], shareStats: (await getSetting('shareStats')) === true };
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats']); // de una sola consulta
+    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, requestLink: await requestLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true };
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -1726,7 +1737,7 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)

@@ -13,6 +13,7 @@
 //  - solo se ofrece a quien tiene historia con el dueño, no es privado y no pidió quedar afuera;
 //  - la confianza es de cada uno sobre cada uno (y por tema), sale de hechos y se muestra como motivos, nunca como puntaje.
 const crypto = require('crypto');
+const { AsyncLocalStorage } = require('async_hooks');
 const { tx } = require('./public/i18n.js');
 const core = require('./public/core.js');
 
@@ -47,6 +48,7 @@ function holdStep(held, keys, now, until) {
   return { held: next, out };
 }
 const LIVE_PICK = ['elegida', 'aceptada']; // un camino pedido que todavía no terminó: de esos, uno por búsqueda
+const STAND_PER_TICK = 25; // búsquedas en pie que se vuelven a preguntar en cada vuelta de tareas (cada 10 minutos)
 const STAND_LIFE_MS = 180 * 864e5; // renovando, una misma búsqueda sigue en pie como mucho 180 días: no es una consulta permanente
 const REMOTE_MONTH = 30, REMOTE_OFFERS = 10; // por un vínculo con otra instalación: pedidos por mes, y caminos que se guardan por pedido
 const QUEST_BASE = 3, QUEST_MAX = 10; // búsquedas por mes: base, y tope con lo ganado ayudando
@@ -386,7 +388,6 @@ function weekDigest({ me, Q = [], SG = [], logs = [], L = new Map() }, now = Dat
 // ---------- motor ----------
 module.exports = function makeAgents(d) {
   const { gq, runAs, pool, insert, getSetting, adminSetting, allUsers, hostName, pushAll, localDate, sha256 } = d;
-  const contactKeys = d.contactKeys || (() => []);
   const NOISE = process.env.PRO_NOISE != null ? +process.env.PRO_NOISE : 0.08;
   const holdMs = () => (process.env.PRO_HOLD_MS != null ? +process.env.PRO_HOLD_MS : HOLD_MIN_MS + crypto.randomInt(0, HOLD_MAX_MS - HOLD_MIN_MS)); // en las pruebas, sin espera
   const SYNC_MS = process.env.PRO_SYNC_MS != null ? +process.env.PRO_SYNC_MS : 60e3; // cada cuánto se le pregunta a otra instalación por una búsqueda
@@ -467,7 +468,8 @@ module.exports = function makeAgents(d) {
   const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number), friends: (u.friends || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   // self: lo que cada uno cuenta de sí (en qué puede ayudar). Lo escribe la persona, está apagado hasta que lo prende y
   // nunca mira sus contactos: sirve para que le llegue lo que la busca a ella.
-  const prefs = (node) => runAs(uidOf(node), async () => { const sf = (await getSetting('agentSelf')) || {}; return { mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')), jobs: (await getSetting('agentJobs')) !== false, funding: (await getSetting('agentFunding')) !== false, creds: !!(await getSetting('agentCreds')), self: { on: !!sf.on, text: String(sf.text || '') } }; });
+  const PREF_KEYS = ['agentSelf', 'agentMode', 'agentHops', 'agentSales', 'agentJobs', 'agentFunding', 'agentCreds'];
+  const prefs = (node) => runAs(uidOf(node), async () => { const s = await d.getSettings(PREF_KEYS); const sf = s.agentSelf || {}; return { mode: s.agentMode || 'ask', hops: s.agentHops !== false, sales: !!s.agentSales, jobs: s.agentJobs !== false, funding: s.agentFunding !== false, creds: !!s.agentCreds, self: { on: !!sf.on, text: String(sf.text || '') } }; }); // una sola consulta por persona
   // Con quién habla el agente de cada uno: quien administra con todos sus invitados (y al revés), más sus vínculos con otras redes.
   // En una comunidad (los que se sumaron con su link) los agentes de todos se hablan entre sí, desde el primer minuto.
   function peersOf(node, P) {
@@ -521,21 +523,36 @@ module.exports = function makeAgents(d) {
 
   // --- la red de cada uno, vista por su propio agente ---
   // El contacto que representa a otro nodo dentro de la red de `uid` (o null)
-  async function contactFor(uid, node, P) {
-    return runAs(uid, async () => {
-      const q = async (cond, params = []) => (await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND ${cond} ORDER BY id LIMIT 1`, params)).rows[0]?.id || null;
-      if (isRemote(node)) { const l = P.get(node)?.link; if (l && +l.owner === uid && l.contactId) return (await q('id=$1', [+l.contactId])) || q(`data->>'peerNode'=$1`, [node]); return q(`data->>'peerNode'=$1`, [node]); }
-      const other = uidOf(node);
-      if (uid === 0) return q(`(data->>'memberId')::int=$1`, [other]);
-      if (other === 0) return q(`(data->>'host')::boolean IS TRUE`);
-      return q(`data->>'peerNode'=$1`, [node]);
-    });
-  }
+  // La red de cada uno, tal como la usa su agente, guardada en memoria mientras no cambie: sus contactos, sus encuentros
+  // y con eso la vigencia de cada vínculo. En una comunidad, una búsqueda le pregunta al agente de cada miembro; sin esto
+  // había que leer la red entera de cada uno, cada vez. Para saber si cambió alcanza una consulta liviana (cuántas filas
+  // y cuándo fue el último cambio), una vez por operación (una búsqueda, abrir la pantalla): dentro de la misma, no se
+  // vuelve a preguntar.
+  const nets = new Map(); const NET_MAX = 300;
+  const scope = new AsyncLocalStorage(); // las redes que ya se comprobaron en esta operación
+  const scoped = (fn) => (scope.getStore() ? fn() : scope.run(new Set(), fn));
+  const netOf = (uid) => runAs(uid, async () => {
+    const hit = nets.get(uid); const seen = scope.getStore(); if (hit && seen && seen.has(uid)) return hit;
+    const v = (await pool.query(`SELECT count(*)::int AS n, max(updated_at) AS t FROM items WHERE kind IN ('contact','interaction')`)).rows[0];
+    const cads = await getSetting('cadences'); const today = localDate(); const key = [v.n, v.t ? +new Date(v.t) : 0, JSON.stringify(cads || null), today].join('|');
+    if (seen) seen.add(uid);
+    if (hit && hit.key === key) { nets.delete(uid); nets.set(uid, hit); return hit; }
+    const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
+    const m = meetings((await pool.query(`SELECT data->>'date' AS date, data->'contactIds' AS "contactIds" FROM items WHERE kind='interaction'`)).rows);
+    const net = { key, cs, m, vig: (c) => core.vigencia(c, { today, last: m.last.get(c.id), cadence: core.cadenceOf(c, cads) }) };
+    nets.set(uid, net); if (nets.size > NET_MAX) nets.delete(nets.keys().next().value); // el que hace más que no se usa
+    return net;
+  });
+  // El contacto que representa a otro nodo dentro de la red de `uid` (o null)
+  const peerContact = (net, uid, node, P) => {
+    const first = (f) => (net.cs.find(f) || {}).id || null;
+    if (isRemote(node)) { const l = P.get(node)?.link; return (l && +l.owner === uid && l.contactId && first((c) => c.id === +l.contactId)) || first((c) => c.peerNode === node); }
+    const other = uidOf(node);
+    return uid === 0 ? first((c) => +c.memberId === other) : other === 0 ? first((c) => c.host === true) : first((c) => c.peerNode === node);
+  };
+  const contactFor = async (uid, node, P) => peerContact(await netOf(uid), uid, node, P);
   // Cuántos encuentros registró `uid` con ese nodo: la historia que ya traen cuenta desde el primer día
-  async function historyWith(uid, node, P) {
-    const cid = await contactFor(uid, node, P); if (!cid) return 0;
-    return runAs(uid, async () => (await pool.query(`SELECT count(*)::int AS n FROM items WHERE kind='interaction' AND data->'contactIds' @> to_jsonb($1::int)`, [cid])).rows[0].n);
-  }
+  async function historyWith(uid, node, P) { const net = await netOf(uid); const cid = peerContact(net, uid, node, P); return cid ? net.m.n.get(cid) || 0 : 0; }
   // ctx.bonus: lo que suman las credenciales que mostró quien pide (ctx.asker), solo sobre él
   const priorIn = async (a, b, ctx) => Math.min(0.9, (await priorOf(a, b, ctx.P)) + (b === ctx.asker ? ctx.bonus || 0 : 0));
   const priorOf = async (aNode, bNode, P) => (isRemote(aNode) ? 0.6 : 0.6 + Math.min(0.2, 0.05 * (await historyWith(uidOf(aNode), bNode, P))));
@@ -543,14 +560,15 @@ module.exports = function makeAgents(d) {
   const metIn = async () => meetings((await pool.query(`SELECT data->>'date' AS date, data->'contactIds' AS "contactIds" FROM items WHERE kind='interaction'`)).rows);
   const vigIn = async (m) => { const today = localDate(); const cads = await getSetting('cadences'); return (c) => core.vigencia(c, { today, last: m.last.get(c.id), cadence: core.cadenceOf(c, cads) }); };
   // Quiénes de la red de `uid` encajan con el pedido. probe: el pedido nombra a alguien (no se contesta).
-  // known: huellas (teléfono o mail) de la gente que quien busca ya tiene: a esa no se la ofrece (no se le dice a nadie)
-  async function candidates(uid, need, skip = [], known = null) {
+  // No se mira a quién tiene ya quien busca: dejar afuera a esa gente permitía averiguar si alguien está en una red
+  // (se agregaba a la persona a los contactos propios y se miraba si el camino desaparecía).
+  async function candidates(uid, need, skip = []) {
+    const net = await netOf(uid);
     return runAs(uid, async () => {
-      const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
+      const { cs, m, vig } = net;
       const keys = placeKeysOf(cs);
       if (identifies(need) || namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [], blank: 0, keys };
-      const m = await metIn(); const vig = await vigIn(m);
-      const ok = cs.filter((c) => eligible(c, m.n.get(c.id) || 0) && !skip.includes(c.id) && !(known && known.size && contactKeys(c).some((k) => known.has(k))));
+      const ok = cs.filter((c) => eligible(c, m.n.get(c.id) || 0) && !skip.includes(c.id));
       let hace = []; try { hace = core.whoDoes(need, ok, { places: [...new Set(ok.flatMap((c) => [c.city, c.country]).filter(Boolean))] }).hace; } catch (_) { /* pedido raro: no hay nadie */ }
       const by = new Map(ok.map((c) => [c.id, c]));
       // primero a quien el dueño tiene más cerca y con el vínculo más al día
@@ -558,9 +576,7 @@ module.exports = function makeAgents(d) {
       // para "¿conocés a alguien?": cuántos no dicen qué hacen, y si lo que encaja ya lo tiene quien busca (entonces el
       // dato sí estaba: no hay que preguntarle a nadie)
       const blank = cs.filter((c) => blankProfile(c) && !skip.includes(c.id)).length;
-      let theirs = false;
-      if (!list.length && known && known.size) { const th = cs.filter((c) => pickable(c) && contactKeys(c).some((k) => known.has(k))); try { theirs = th.length > 0 && core.whoDoes(need, th).hace.length > 0; } catch (_) { /* nada */ } }
-      return { probe: false, list: rankCands(list).slice(0, 6), blank, theirs, keys };
+      return { probe: false, list: rankCands(list).slice(0, 6), blank, keys };
     });
   }
   // Los candidatos de una oferta, con nombre: solo para el dueño de esa red. En el orden del agente, y con un aviso si el
@@ -581,7 +597,7 @@ module.exports = function makeAgents(d) {
     const st = !!ctx.standing;
     if (!st && logs.length >= PAIR_CAP) return null;
     const skip = []; for (const n of [asker, ...via]) { const c = await contactFor(uidOf(holder), n, ctx.P); if (c) skip.push(c); }
-    const net = await candidates(uidOf(holder), need, skip, ctx.known);
+    const net = await candidates(uidOf(holder), need, skip);
     // el mismo pedido de antes: parecido y con los mismos lugares y empresas (los de esta red)
     const dup = st ? null : logs.find((l) => sameNeed(l.tokens, tks, net.keys));
     if (dup && !dup.answer) return null; // ya se le dijo que no a algo casi igual: insistir con variaciones no cambia la respuesta
@@ -592,7 +608,7 @@ module.exports = function makeAgents(d) {
     // Solo para quien le pide directo (no a dos saltos ni en nombre de otro), de gente por la que responde, pocas veces por
     // semana y por pedido, y nunca dos veces por el mismo pedido (queda anotado como "no"). Quien busca no se entera de
     // nada salvo que el dueño elija a alguien.
-    if (!answer && !net.probe && !net.list.length && !net.theirs && !dup && !st && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
+    if (!answer && !net.probe && !net.list.length && !dup && !st && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
       const week = Date.now() - 7 * 864e5;
       const recent = (ctx.Q || []).filter((q) => Date.parse(q.at) > week).reduce((n, q) => n + (q.offers || []).filter((o) => o.blind && o.holder === holder).length, 0);
       // la confianza se mira antes: el cupo por pedido se revisa y se toma en el mismo paso (se pregunta a varios a la vez)
@@ -615,8 +631,6 @@ module.exports = function makeAgents(d) {
     const auto = pf.mode === 'auto' && t >= AUTO_MIN && earned && net.list.length >= AUTO_K && autoOk(net.list); const now = Date.now(); const strength = strengthOf(net.list, !!ctx.P.get(holder)?.vig);
     return { _rank: t * (strength === 'cercano' ? 1.25 : 1) * (1 + 0.05 * Math.min(4, net.list.length - 1)), holder, via, strength, cands: net.list.map((x) => x.id), topic, state: auto ? 'disponible' : 'preguntando', ...(auto ? { availUntil: new Date(now + AVAIL_MS).toISOString() } : { deadline: new Date(now + ASK_MS).toISOString(), asked: 'pre' }) };
   }
-  // Las huellas (teléfono o mail) de los contactos de alguien de esta instalación: para no ofrecerle a quien ya tiene
-  const knownKeys = (uid) => runAs(uid, async () => new Set((await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows.flatMap((r) => contactKeys(r.data))));
   // ¿Al dueño de la oferta le queda alguien para presentar? (pudo volverse privado, "no ofrecer" o borrarse)
   const hasCands = async (o) => !!o.self || isRemote(o.holder) || (await candidateCards(uidOf(o.holder), o.cands || [])).length > 0;
   // ¿Todavía no hizo nada con nadie? Arranca a un solo salto.
@@ -699,7 +713,6 @@ module.exports = function makeAgents(d) {
     const same = Q.filter((x) => x.from === asker && !x.closed && (x.behalf || '') === (opts.behalf || '') && (standingOn(x) || Date.now() - Date.parse(x.at) < 30 * 864e5) && sameNeed(toks(x.need), tks, placeKeys))
       .find((x) => standingOn(x) || (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos (ni en pie), decide cada agente (y su memoria de pedidos)
     if (same) return { ...same, existing: true };
-    if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
     // credenciales: las que eligió mostrar quien pide (o las que llegaron, ya comprobadas, de otra instalación)
     const shown = opts.shown || (opts.behalf ? null : await shownBy(asker)); Object.assign(ctx, { asker, shown, bonus: credBonus(shown && shown.n) });
     if (isRemote(asker) && !ctx.P.get(asker)?.link?.guest) { if ((await quotaOf(asker, Q)).used >= REMOTE_MONTH) throw fail('Esa red ya hizo sus pedidos de este mes.', 429); }
@@ -726,7 +739,7 @@ module.exports = function makeAgents(d) {
   // verdad: de alguien que no tenía ninguno, o que ahora tiene a alguien que antes no encajaba (a quien ya dijo que no
   // por las mismas personas no se le insiste). Quien busca no sabe cuándo cambió nada: solo que hoy hay un camino.
   async function recheck(q, ctx) {
-    const asker = q.from; const shown = await shownBy(asker); const c = { asker, shown, bonus: credBonus(shown && shown.n), brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true, known: await knownKeys(uidOf(asker)) };
+    const asker = q.from; const shown = await shownBy(asker); const c = { asker, shown, bonus: credBonus(shown && shown.n), brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true };
     const { offers } = await fanOut(asker, q.need, toks(q.need), {}, c, await newcomer(asker, c));
     const key = (o) => [o.holder, (o.via || []).join('>'), o.self ? 'self' : ''].join('|'); const prior = new Map();
     (q.offers || []).forEach((o) => { const p = prior.get(key(o)) || { cands: new Set(), open: false }; (o.cands || []).forEach((x) => p.cands.add(x)); if (!['oculta', 'rechazada', 'vencida'].includes(o.state)) p.open = true; prior.set(key(o), p); });
@@ -895,9 +908,8 @@ module.exports = function makeAgents(d) {
   async function blindPick(uid, q, o, body, ctx) {
     const cand = +body.candidate; const what = String(body.what || '').trim().replace(/\s+/g, ' ').slice(0, 200);
     const skip = []; for (const n of [q.from, ...(o.via || [])]) { const c = await contactFor(uid, n, ctx.P); if (c) skip.push(c); }
-    const seeker = isRemote(q.from) ? null : await knownKeys(uidOf(q.from));
     const c = cand && !skip.includes(cand) ? await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id=$1`, [cand])).rows.map((r) => ({ id: r.id, ...r.data }))[0]) : null;
-    if (!c || !pickable(c) || (seeker && seeker.size && contactKeys(c).some((k) => seeker.has(k)))) throw fail('Con esa persona no se puede armar este camino: elegí a otra.');
+    if (!c || !pickable(c)) throw fail('Con esa persona no se puede armar este camino: elegí a otra.');
     await runAs(uid, async () => {
       if (what && !c.canHelp) { await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1 AND kind='contact'`, [c.id, { canHelp: what }]); c.canHelp = what; }
       const m = await metIn(); const vig = await vigIn(m);
@@ -1025,7 +1037,8 @@ module.exports = function makeAgents(d) {
     for (const q of (await quests()).filter((x) => !x.closed && (x.offers || []).some((o) => ['elegida', 'aceptada', 'hecha', 'disponible', 'preguntando'].includes(o.state)))) await sync(q, ctx).catch((e) => console.error('red de agentes', e.message));
     // las búsquedas en pie: una vuelta por día cada una
     const Q = await quests();
-    for (const q of Q.filter((x) => standingDue(x) && ctx.P.get(x.from)?.active)) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
+    // como mucho unas pocas por vuelta (las que hace más que no se miran): con muchas en pie, no frenan lo demás
+    for (const q of Q.filter((x) => standingDue(x) && ctx.P.get(x.from)?.active).sort((a, b) => Date.parse(a.standing.checkedAt) - Date.parse(b.standing.checkedAt)).slice(0, STAND_PER_TICK)) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
     await gq(`DELETE FROM items WHERE kind='questlog' AND created_at < now() - interval '60 days'`);
     await gq(`DELETE FROM items WHERE kind='fedlink' AND data->>'status' IN ('pendiente','confirmar','esperando') AND created_at < now() - interval '72 hours'`); // códigos que nadie usó y conexiones que nadie confirmó
     // lo que ya no sirve: preguntas, oportunidades y referencias viejas (una referencia vale 90 días) y viajes que pasaron
@@ -1138,10 +1151,10 @@ module.exports = function makeAgents(d) {
       extra.toName = P.get(target)?.name || ''; // a quién se lo pidió (lo ve solo quien pide)
       if ((await prefs(target)).mode !== 'off') to = [{ node: target, state: 'pendiente' }]; // si no participa, no le llega (y quien pide no se entera)
     } else {
-      const brief = briefOf(text); const known = verb === 'pass' ? await knownKeys(uid) : null; const scored = [];
+      const brief = briefOf(text); const scored = [];
       const look = async (p) => {
         const pf = await prefs(p); if (pf.mode === 'off' || !accepts(pf, brief)) return;
-        const c = await contactFor(uidOf(p), me, P); const net = await candidates(uidOf(p), text, c ? [c] : [], known);
+        const c = await contactFor(uidOf(p), me, P); const net = await candidates(uidOf(p), text, c ? [c] : []);
         if (net.probe) return; // nombra a alguien de su red: sería preguntar por una persona
         let self = false; if (pf.self.on && pf.self.text.trim().length >= 3) { try { self = core.whoDoes(text, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* texto raro */ } }
         const t = trustOf(L.get(me + '>' + p), { prior: await priorOf(me, p, P) });
@@ -1275,7 +1288,7 @@ module.exports = function makeAgents(d) {
   }
 
   // las mismas operaciones, de a una por persona (cupos) o por pedido (respuestas)
-  const askS = (asker, need, opts) => serial('ask:' + asker, () => createQuest(asker, need, opts));
+  const askS = (asker, need, opts) => serial('ask:' + asker, () => scoped(() => createQuest(asker, need, opts)));
   const pickS = (asker, q, o) => serial('q:' + +q, () => pick(asker, q, o));
   const outcomeS = (asker, q, o, ok) => serial('q:' + +q, () => outcome(asker, q, o, ok));
   const answerS = (uid, q, o, body) => serial('q:' + +q, () => answer(uid, q, o, body));
@@ -1323,7 +1336,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => sendSignal(uid, b)), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick,
+  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: async (link, q, o) => pickS('r' + link.id, (await questOf(link, q)).id, o), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),

@@ -869,7 +869,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(qo && qo.offers.length === 1 && oo.state === 'disponible' && oo.strength === 'conocido' && !/Olga|2024|vieja|tibia|vigente|hablan/.test(raw), 'si la única cercana está "vieja", el agente contesta "conocido" y no cuenta nada más');
         // sale del cupo del mes (la prueba de otras redes de más abajo usa la última búsqueda que le queda)
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
-      { // nada queda abierto para siempre, la misma búsqueda no se repite y no te ofrecen a quien ya tenés
+      { // nada queda abierto para siempre, la misma búsqueda no se repite y tener a alguien en tu agenda no cambia lo que contestan
         const sql = async (q, args) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); try { return await c.query(q, args); } finally { await c.end(); } };
         const drop = (need) => sql(`DELETE FROM items WHERE kind='quest' AND data->>'need'=$1`, [need]); // fuera del cupo del mes para lo que sigue
         const arq = (await proOf()).quests.find((q) => /arquitecta de locales/.test(q.need)); const used = (await proOf()).quota.used;
@@ -911,7 +911,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
-        ok(vq && vq.offers.length === 0, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
+        ok(vq && (vq.offers.length === 1 || (await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need))), 'tener a esa persona en tu propia agenda no cambia la respuesta (si no, serviría para averiguar si alguien está en una red)');
         await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
       // agenda de nombre y teléfono: lo que dice el nombre sirve para buscar ("Juan Plomero"), y si nadie encaja, el agente le
       // pregunta a la dueña si conoce a alguien; lo que cuenta queda en la ficha
