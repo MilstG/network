@@ -87,7 +87,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
   await new Promise((r) => mock.listen(MOCK, r));
-  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CLAUDE_RETRY_MS: '200', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, PORT: String(PORT), APP_PASSWORD: PW, PRO_HOLD_MS: '0', ANTHROPIC_API_KEY: 'test', ANTHROPIC_BASE_URL: `http://localhost:${MOCK}`, BATCH_POLL_MS: '400', CLAUDE_RETRY_MS: '200', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '', GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsecret', GOOGLE_AUTH_URL: `http://localhost:${MOCK}/oauth/auth`, GOOGLE_TOKEN_URL: `http://localhost:${MOCK}/oauth/token`, GMAIL_API_BASE: `http://localhost:${MOCK}`, DISCORD_APP_ID: 'app1', DISCORD_PUBLIC_KEY: DC_PUB, DISCORD_BOT_TOKEN: 'bot', DISCORD_API_BASE: `http://localhost:${MOCK}/dc` }, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = ''; srv.stdout.on('data', (d) => (log += d)); srv.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 100 && !/escuchando/.test(log); i++) await new Promise((r) => setTimeout(r, 100));
   if (!/escuchando/.test(log)) { console.error(log); process.exit(1); }
@@ -899,6 +899,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
         ok((await (await fetch(U + 'api/pro', { headers: { cookie: cookie + '; red_lang=en' } })).json()).quests.find((q) => /vitrales/.test(q.need)).offers[0].why === 'That path is no longer available.', 'y el porqué se lee en inglés con la app en inglés');
         await drop('alguien que haga vitrales artesanales');
+        { // retirar un pedido: quien busca se arrepiente antes de que contesten, y nadie queda mal
+          await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
+          const pv = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /vitrales/.test(x.need)); await msend('POST', '/api/pro/answer', { q: pv.q, o: pv.o, ok: true });
+          vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need)); const oid = vq.offers[0].id; await post(`/api/pro/quest/${vq.id}/pick`, { o: oid });
+          const held = (await mget('/api/pro')).body.inbox.some((x) => x.kind === 'hold' && /vitrales/.test(x.need));
+          const trustWas = (await proOf()).peers.find((x) => !x.remote).trust;
+          const wd = await post(`/api/pro/quest/${vq.id}/withdraw`, { o: oid }); const after = await proOf(); vq = after.quests.find((q) => /vitrales/.test(q.need));
+          ok(held && wd.status === 200 && vq.offers[0].state === 'rechazada' && /retiró/.test(vq.offers[0].why) && vq.offers[0].whyCode === 'withdrawn' && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)) && after.peers.find((x) => !x.remote).trust === trustWas && (await post(`/api/pro/quest/${vq.id}/withdraw`, { o: oid })).status === 409, 'quien busca puede retirar un pedido antes de que contesten: sale de la bandeja de quien presenta y a nadie le cuesta');
+          await drop('alguien que haga vitrales artesanales'); }
         const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
@@ -975,7 +984,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await apiB('PUT', '/api/admin/settings', { pro: true }); await apiB('PUT', '/api/pro/settings', { mode: 'auto' });
         ok((await post('/api/pro/links/join', { code })).status === 400, 'un código propio no sirve para conectarse con uno mismo');
         const join = await apiB('POST', '/api/pro/links/join', { code }); mine = await proOf();
-        ok(join.status === 200 && mine.links.length === 1 && mine.links[0].status === 'activo' && mine.links[0].name === 'Berta Remota' && mine.peers.some((x) => x.remote && x.name === 'Berta Remota') && (await apiB('POST', '/api/pro/links/join', { code })).status === 400, 'dos instalaciones se conectan con un código de un solo uso');
+        ok(join.status === 200 && join.body.pending === true && mine.links.length === 1 && mine.links[0].status === 'confirmar' && mine.links[0].name === 'Berta Remota' && !mine.peers.some((x) => x.remote) && (await apiB('GET', '/api/pro')).body.links[0].status === 'esperando', 'quien pegó el código espera: del otro lado tienen que confirmar que es quien esperaban');
+        ok((await fetch(U + 'api/fed/ask', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'b'.repeat(48) }, body: JSON.stringify({ need: 'alguien de fintech en México' }) })).status === 401 && (await post(`/api/pro/links/${mine.links[0].id}/confirm`, { ok: true })).status === 200, 'y hasta que confirman, ese vínculo no pregunta ni contesta');
+        mine = await proOf();
+        ok(mine.links.length === 1 && mine.links[0].status === 'activo' && mine.peers.some((x) => x.remote && x.name === 'Berta Remota') && (await apiB('GET', '/api/pro')).body.links[0].status === 'activo' && (await apiB('POST', '/api/pro/links/join', { code })).status === 400, 'dos instalaciones se conectan con un código de un solo uso');
         ok((await fetch(UB + 'api/fed/ask', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'a'.repeat(48) }, body: JSON.stringify({ need: 'alguien de fintech en México' }) })).status === 401, 'sin el secreto del vínculo, la otra red no contesta');
         const fq = await post('/api/pro/quest', { need: 'alguien que haya abierto operación fintech en México' }); mine = await proOf();
         // aunque allá "responde solo", a una Red recién conectada (todavía sin ninguna presentación hecha) no le contesta sin preguntar
@@ -1319,7 +1331,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
       // recibos: la presentación dio fruto, y los que participaron tienen su recibo firmado
       { const rc = (await cami.get('/api/pro')).body.receipts || []; const rd = (await dino.get('/api/pro')).body.receipts || [];
-        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && rc[0].to === 'Fer Fiscal' && rc[0].from === 'Cami Busca' && rc[0].outcome === 'dio fruto' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
+        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && !('to' in rc[0]) && !Buffer.from(rc[0].text.split('.')[0], 'base64url').toString('utf8').includes('Fer Fiscal') && rc[0].from === 'Cami Busca' && rc[0].outcome === 'dio fruto' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
         ok(!((await api('GET', '/api/pro')).receipts || []).some((r) => r.id === rc[0].id) && !((await (await fetch(U + 'api/public/receipts/key')).json()).list), 'quien no participó no lo ve: no hay directorio');
         const v = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: rc[0].text }) })).json();
         const t = rc[0].text; const bad = t.slice(0, 30) + (t[30] === 'A' ? 'B' : 'A') + t.slice(31);

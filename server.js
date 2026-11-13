@@ -902,6 +902,8 @@ app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || 
 app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
 app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
+app.post('/api/fed/quest/:id/withdraw', fedAuth((link, req) => agents.fedWithdraw(link, req.params.id, req.body?.o))); // quien buscaba retiró el camino que había elegido
+app.post('/api/fed/confirm', fedAuth(() => ({ ok: true }))); // la otra instalación confirmó la conexión (el vínculo se activa al llegar esta llamada)
 app.post('/api/fed/quest/:id/close', fedAuth((link, req) => agents.fedClose(link, req.params.id))); // quien buscaba dejó de buscar
 app.post('/api/fed/unlink', fedAuth((link) => agents.fedUnlink(link))); // la otra instalación cortó el vínculo
 // Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
@@ -1787,6 +1789,7 @@ app.post('/api/comms/:id/leave', proOn, memberOnly, pro(async (req) => {
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
 app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need, req.body?.brief); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
+app.post('/api/pro/quest/:id/withdraw', proOn, pro((req) => agents.withdraw(uidNow(), req.params.id, req.body?.o))); // retirar un camino que elegiste
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
 // dejarla en pie: el agente vuelve a preguntar una vez por día, hasta 90 días (on: false deja de buscar)
 app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
@@ -1800,6 +1803,7 @@ app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(u
 app.post('/api/pro/signal/:id/close', proOn, pro((req) => agents.closeSignal(uidNow(), req.params.id)));
 // abrirle la puerta al agente de alguien (se cierra con el mismo DELETE de un vínculo)
 app.post('/api/pro/doors', proOn, pro((req) => agents.newDoor(uidNow(), req.body?.name)));
+app.post('/api/pro/links/:id/confirm', proOn, pro((req) => agents.confirmLink(uidNow(), req.params.id, req.body?.ok !== false))); // quien generó el código confirma a quien lo pegó
 app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
