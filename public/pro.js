@@ -97,6 +97,18 @@
 
   // ---------- tu agente: reglas, confianza y otras redes ----------
   const MODES = [['off', __('No participo')], ['ask', __('Me pregunta antes')], ['auto', __('Responde solo')]];
+  // ---------- gente de confianza: invitar a alguien, uno por uno ----------
+  // Un link que sirve una vez. Quien lo acepta queda conectado con vos y solo con vos: sus agentes se hablan, nadie ve la
+  // red del otro, y cualquiera de los dos se desconecta cuando quiere. Quien administra invita desde Administración.
+  function trustedBlock(P) {
+    if (S.me.admin || !P.trusted) return ''; const T = P.trusted; const fd = (d) => window.RedApp.fmtDate(String(d || '').slice(0, 10));
+    let b = `<div class="section">${__('Tu gente de confianza')}</div><div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Invitá a alguien en quien confiás. Sus agentes se hablan: cuando uno necesita llegar a alguien, le pregunta al otro. Nadie ve la red del otro, y con su OK un pedido puede seguir un paso más, hasta su gente.')}</div>
+      <button class="btn primary" data-act="pro-friend-new" ${T.invites.length >= T.limits.open ? 'disabled' : ''}>${__('Invitar a alguien de confianza')}</button>
+      ${T.invites.map((i) => `<div class="row" style="border-top:1px solid var(--line);padding-top:8px"><span class="grow tiny" style="min-width:0"><code style="word-break:break-all">${esc(location.origin + i.path)}</code><div class="muted">${__('Sirve una vez · vence el {0}', fd(i.expiresAt))}</div></span><button class="btn sm" data-act="copy" data-v="${esc(location.origin + i.path)}">${__('Copiar')}</button><button class="btn sm danger" data-act="pro-friend-cancel" data-id="${i.id}">${__('Anular')}</button></div>`).join('')}</div>`;
+    b += T.friends.map((f) => `<div class="card row">${dot(f.name)}<span class="grow small"><b>${esc(f.name)}</b><div class="tiny muted">${__('Sus agentes se hablan')}</div></span><button class="btn sm" data-act="pro-friend-drop" data-id="${f.id}" data-name="${esc(f.name)}">${__('Desconectar')}</button></div>`).join('');
+    return b;
+  }
+
   // ---------- comunidades: cualquiera crea una y manda el link a su grupo ----------
   // Los agentes de quienes comparten una comunidad se hablan entre sí. Nadie ve la red de nadie; quien la organiza ve
   // solo cuentas (el pulso). Quien administra tiene la suya en Administración.
@@ -128,7 +140,7 @@
     b += `<div class="section">${__('En quién confía tu agente')}</div>` + (P.community ? `<div class="card small" style="line-height:1.45">${__('Sos parte de una comunidad: tu agente habla con los de las {0} personas que se sumaron, y ellos con el tuyo. Los demás miembros no ven tu red.', P.peersTotal)}</div>` : '') + (P.peers.length ? P.peers.map((p) => `<div class="card col" style="gap:6px"><div class="row">${dot(p.name)}<span class="grow small"><b>${esc(p.name)}</b>${p.remote ? ` <span class="tag">${__('otra red')}</span>` : ''}<div class="tiny muted">${esc(p.reason)}</div></span></div><div class="bar" role="img" aria-label="${__('Confianza de tu agente en {0}', esc(p.name))}"><div style="width:${Math.max(4, p.trust)}%;background:${p.trust >= 55 ? 'var(--teal)' : 'var(--amber)'}"></div></div></div>`).join('') : `<div class="card small muted">${__('Todavía no tenés a nadie conectado. Invitá a alguien a Red o conectá con otra red.')}</div>`);
     if (P.peersTotal > P.peers.length) b += `<div class="tiny muted" style="margin-top:4px">${__('Y {0} más. Arriba, con quienes ya pasó algo.', P.peersTotal - P.peers.length)}</div>`;
     b += `<div class="tiny muted" style="margin-top:4px">${__('La barra es solo para vos: nadie ve un puntaje de nadie. Sale de lo que pasó entre ustedes.')}</div>`;
-    b += commsBlock(P);
+    b += trustedBlock(P) + commsBlock(P);
     b += `<div class="section">${__('Otras redes')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Si alguien usa Red en otro servidor, pueden conectar a sus agentes. Uno genera un código y el otro lo pega. Entre redes viajan solo pedidos y respuestas del tipo "hay un camino".')}</div>
       ${P.links.map((l) => `<div class="row small"><span class="grow">${esc(l.name || __('Esperando que peguen el código'))} <span class="tiny muted">${l.status === 'activo' ? esc(String(l.url).replace(/^https?:\/\//, '')) : __('pendiente')}</span></span><button class="btn sm danger" data-act="pro-linkdel" data-id="${l.id}">${__('Desconectar')}</button></div>${l.code ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(l.code)}</code><button class="btn sm" data-act="copy" data-v="${esc(l.code)}">${__('Copiar')}</button></div>` : ''}`).join('')}
       <div class="row"><button class="btn sm grow" data-act="pro-linknew">${__('Generar un código')}</button><button class="btn sm grow" data-act="pro-linkjoin">${__('Tengo un código')}</button></div></div>`;
@@ -276,6 +288,9 @@
         case 'pro-mode': await api('PUT', '/api/pro/settings', { mode: d.v }); return refresh();
         case 'pro-set': await api('PUT', '/api/pro/settings', { [d.k]: el.checked }); return refresh();
         case 'pro-rcpt': { const r = (S.pro.receipts || []).find((x) => x.id === +d.id); if (!r) return; const { text, ...payload } = r; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ receipt: text, ...payload }, null, 2)], { type: 'application/json' })); a.download = `recibo-${r.confirmedOn}.json`; a.click(); return; }
+        case 'pro-friend-new': { el.disabled = true; const r = await api('POST', '/api/friends/invite', {}); await refresh(); return copyLink(r.path, __('Link copiado: mandáselo a esa persona')); }
+        case 'pro-friend-cancel': await api('DELETE', '/api/friends/invite/' + d.id); return refresh();
+        case 'pro-friend-drop': if (!confirm(__('¿Desconectarte de {0}? Sus agentes dejan de hablarse.', d.name))) return; await api('DELETE', '/api/friends/' + d.id); await refresh(); return toast(__('Te desconectaste de {0}', d.name));
         case 'pro-comm-new': { const nm = document.getElementById('pc-name').value.trim(); if (!nm) { toast(__('Ponele un nombre a la comunidad')); document.getElementById('pc-name').focus(); return; } el.disabled = true; const r = await api('POST', '/api/comms', { name: nm, max: +document.getElementById('pc-max').value, days: +document.getElementById('pc-days').value }); await refresh(); return copyLink(r.path, __('Link copiado: mandalo al grupo')); }
         case 'pro-comm-link': { if (!confirm(__('¿Crear un link nuevo? El anterior deja de servir.'))) return; const r = await api('POST', `/api/comms/${d.id}/link`, {}); await refresh(); return copyLink(r.path, __('Link copiado: mandalo al grupo')); }
         case 'pro-comm-revoke': if (!confirm(__('¿Anular el link de la comunidad? Quienes ya se sumaron siguen adentro.'))) return; await api('DELETE', `/api/comms/${d.id}/link`); return refresh();

@@ -1399,6 +1399,60 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('PUT', '/api/admin/settings', { openComms: false });
       ok((await fetch(U + 'crear')).status === 404, 'al apagarla, la página pública deja de existir');
       await oc.close(); }
+
+    console.log('Invitar a alguien de confianza');
+    { await api('PUT', '/api/admin/settings', { pro: true, openComms: true });
+      const J = (ck, method, url, body, ip) => fetch(U + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', ...(ck ? { cookie: ck } : {}), ...(ip ? { 'x-forwarded-for': ip } : {}) }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null), cookie: (r.headers.get('set-cookie') || '').split(';')[0] }));
+      // la idea en el mapa sigue mostrando su tarjeta (no la de los primeros pasos de la red de agentes)
+      { const idea = await api('POST', '/api/idea', { title: 'Idea para el mapa', needs: [{ label: 'cocina' }] }); await p.goto(U + '#/ideas'); await p.reload(); await wait(1200);
+        await p.click(`[data-act=ideamap][data-id="${idea.id}"]`); await wait(900);
+        ok(await p.locator('.card.focus:has-text("Idea en el mapa")').count() === 1 && await p.locator('.card.focus:has-text("Idea para el mapa")').count() === 1, '"Ver en el mapa" de una idea muestra la tarjeta de la idea');
+        await p.click('[data-act=ideaclose]').catch(() => {}); }
+      const rita = await J('', 'POST', '/api/public/crear', { accept: true, community: 'Raíz', name: 'Rita Raíz', email: 'rita@raiz.com', password: 'clave-larga-1' }, '10.6.0.1');
+      const inv1 = await J(rita.cookie, 'POST', '/api/friends/invite', {}); const tok1 = inv1.body.path.split('/').pop();
+      const info = await J('', 'GET', '/api/public/invite/' + tok1);
+      ok(inv1.status === 200 && info.body.friend === true && info.body.from === 'Rita Raíz' && !info.body.community, 'cualquiera con cuenta invita a alguien de confianza con un link');
+      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + inv1.body.path.slice(1)); await pg.waitForTimeout(600); const t = await pg.innerText('main');
+        ok(/Rita Raíz te invita a conectar sus agentes/.test(t) && /Nadie ve la red del otro/.test(t) && !/ve tu red, sin nombres/.test(t), 'la invitación dice que quedan conectados los dos y que nadie ve la red del otro'); await pc.close(); }
+      // Saúl no tiene cuenta: la crea desde el link y queda conectado solo con Rita
+      const saul = await J('', 'POST', '/api/public/invite/' + tok1, { accept: true, name: 'Saúl Amigo', email: 'saul@amigo.com', password: 'clave-larga-1' }, '10.6.0.2');
+      let S1 = (await J(saul.cookie, 'GET', '/api/pro')).body; let R1 = (await J(rita.cookie, 'GET', '/api/pro')).body;
+      ok(saul.status === 200 && S1.peers.length === 1 && S1.peers[0].name === 'Rita Raíz' && R1.peers.some((x) => x.name === 'Saúl Amigo') && R1.trusted.friends.some((f) => f.name === 'Saúl Amigo') && R1.trusted.invites.length === 0, 'quien acepta queda conectado con quien lo invitó, y solo con esa persona');
+      ok((await fetch(U + inv1.body.path.slice(1))).status === 404 && (await J('', 'POST', '/api/public/invite/' + tok1, { accept: true, name: 'Otro', email: 'otro@x.com', password: 'clave-larga-1' }, '10.6.0.3')).status === 404, 'el link sirve una sola vez');
+      // nadie ve la red de nadie, tampoco quien administra el servidor
+      { const all = await api('GET', '/api/all'); const adm = await api('GET', '/api/admin'); const mine = await api('GET', '/api/pro'); const su = adm.users.find((u) => u.name === 'Saúl Amigo');
+        await J(saul.cookie, 'POST', '/api/contact', { name: 'Vito Vidriero', closeness: 4, canHelp: 'vitrales emplomados a medida' });
+        ok(su && su.hosted === true && su.shared === 0 && !all.contacts.some((c) => /Saúl Amigo/.test(c.name)) && !JSON.stringify((await api('GET', '/api/all')).members || []).match(/Saúl|vitrales/) && !mine.peers.some((x) => /Saúl|Rita/.test(x.name)), 'quien administra no lo tiene en su red, no ve la suya y sus agentes no se hablan'); }
+      // el pedido de Rita le llega a Saúl y a nadie más
+      await J(rita.cookie, 'POST', '/api/pro/quest', { need: 'vitrales emplomados a medida' });
+      ok((await J(saul.cookie, 'GET', '/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)) && !(await api('GET', '/api/pro')).inbox.some((x) => /vitrales/.test(x.need)), 'un pedido le llega a su gente de confianza y a nadie de afuera');
+      // Saúl invita a Tere: Tere queda con Saúl, no con Rita
+      const inv2 = await J(saul.cookie, 'POST', '/api/friends/invite', {});
+      const tere = await J('', 'POST', '/api/public/invite/' + inv2.body.path.split('/').pop(), { accept: true, name: 'Tere Tercera', email: 'tere@tercera.com', password: 'clave-larga-1' }, '10.6.0.4');
+      const T1 = (await J(tere.cookie, 'GET', '/api/pro')).body;
+      ok(tere.status === 200 && T1.peers.length === 1 && T1.peers[0].name === 'Saúl Amigo', 'los invitados de alguien no quedan conectados con quien lo invitó a él: solo con él');
+      // con cuenta: Tere acepta una invitación de Rita con un toque
+      const inv3 = await J(rita.cookie, 'POST', '/api/friends/invite', {});
+      ok((await J(rita.cookie, 'POST', '/api/friends/accept', { token: inv3.body.path.split('/').pop() })).status === 400, 'nadie acepta su propia invitación');
+      { const tc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [k, v] = tere.cookie.split('='); await tc.addCookies([{ name: k, value: v, url: U }]); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('amiga: ' + e.message));
+        await tp.goto(U + inv3.body.path.slice(1)); await tp.waitForTimeout(700);
+        ok(await tp.locator('#joinme:has-text("Conectar con Rita")').count() === 1 && await tp.locator('#pw').count() === 0, 'quien ya tiene cuenta no tiene que hacerse otra');
+        await tp.click('#joinme'); await tp.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 6000 }).catch(() => {}); await tp.waitForTimeout(1000);
+        const T2 = (await J(tere.cookie, 'GET', '/api/pro')).body;
+        ok(T2.peers.some((x) => x.name === 'Rita Raíz') && T2.peers.some((x) => x.name === 'Saúl Amigo') && (await J(rita.cookie, 'GET', '/api/pro')).body.trusted.friends.length === 2, 'y queda conectada con las dos personas que la invitaron');
+        await tp.goto(U + '#/agentes'); await tp.reload(); await tp.waitForTimeout(1800);
+        ok(await tp.locator('.section:has-text("Tu gente de confianza")').count() === 1 && await tp.locator('[data-act=pro-friend-drop]').count() === 2 && await tp.locator('nav [data-go=dinamicas]').count() === 0, 've a su gente de confianza en la red de agentes, con la app enfocada');
+        await tc.close(); }
+      // desconectarse, y el tope de invitaciones sin usar
+      R1 = (await J(rita.cookie, 'GET', '/api/pro')).body; const saulId = R1.trusted.friends.find((f) => f.name === 'Saúl Amigo').id;
+      await J(rita.cookie, 'DELETE', '/api/friends/' + saulId);
+      ok(!(await J(rita.cookie, 'GET', '/api/pro')).body.peers.some((x) => x.name === 'Saúl Amigo') && !(await J(saul.cookie, 'GET', '/api/pro')).body.peers.some((x) => x.name === 'Rita Raíz'), 'cualquiera de los dos se desconecta, y deja de valer para los dos');
+      let last = null; for (let i = 0; i < 10; i++) last = await J(rita.cookie, 'POST', '/api/friends/invite', {});
+      const over = await J(rita.cookie, 'POST', '/api/friends/invite', {});
+      ok(last.status === 200 && over.status === 409, 'hasta 10 invitaciones sin usar por persona');
+      await J(rita.cookie, 'DELETE', '/api/friends/invite/' + last.body.id);
+      ok((await fetch(U + last.body.path.slice(1))).status === 404 && (await J(rita.cookie, 'POST', '/api/friends/invite', {})).status === 200, 'una invitación anulada deja de servir y libera el lugar');
+      await api('PUT', '/api/admin/settings', { openComms: false }); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
   await browser.close(); srv.kill(); mock.close();

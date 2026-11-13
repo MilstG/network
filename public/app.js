@@ -457,7 +457,7 @@ const lockBadge = (c) => (c?.private ? `<span class="tag priv-tag" title="${__('
 // ---------------- comunidad: la app enfocada ----------------
 // Quien se sumó con el link de una comunidad ve lo que lo lleva a su primera presentación: Hoy, llegar a alguien, su red
 // y Conectar. El resto (mesa, árbol, Dinámicas, Ideas, viajes, eventos, objetivos) no aparece. Los datos no cambian.
-const focus = () => !!(S.me && S.me.community && S.me.pro);
+const focus = () => !!(S.me && (S.me.community || S.me.hosted) && S.me.pro); // quien entró por una comunidad o por la invitación de alguien de confianza
 const FOCUS_HIDDEN = new Set(['dinamicas', 'ideas', 'mesa', 'arbol', 'viajes', 'viaje', 'eventos', 'evento', 'objetivos', 'objetivo']);
 
 // ---------------- router ----------------
@@ -2554,7 +2554,7 @@ function focusState() {
   const steps = { agenda: cs.length > 0, gente: R.ready >= 3, pedido: !!(S.pro && (S.pro.quests || []).length) || !!LS.get('red.focus.asked', false) };
   return { R, cs, steps, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.focus.off', false) || Object.values(steps).every(Boolean) };
 }
-function focusCard() {
+function agentStartCard() {
   const f = focusState(); if (f.hidden) return '';
   const name = typeof S.me.community === 'string' && S.me.community ? S.me.community : __('tu comunidad');
   const cur = ['agenda', 'gente', 'pedido'].find((k) => !f.steps[k]); const tick = `<span class="ob-n ok">${I.check}</span>`;
@@ -2562,7 +2562,7 @@ function focusCard() {
     : k === cur ? `<div class="ob-step cur"><span class="ob-n on">${n}</span><div class="grow"><div class="b">${title}</div><div class="small muted" style="line-height:1.4;margin:2px 0 10px">${sub}</div><button class="btn primary sm" data-go="${go}">${__('Empezar')}</button></div></div>`
     : `<button class="ob-step clickable" data-go="${go}"><span class="ob-n">${n}</span><span class="grow"><span class="small b">${title}</span><br><span class="tiny muted">${sub}</span></span></button>`;
   return `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Tu agente en un minuto')}</h2><span class="tiny muted">${__('{0} de 3', f.n)}</span></div>
-    <div class="small muted" style="line-height:1.45;margin:4px 0 8px">${__('En {0}, tu agente les pregunta a los de los demás si llegan a alguien. Los demás miembros no ven tu red.', esc(name))}</div>
+    <div class="small muted" style="line-height:1.45;margin:4px 0 8px">${S.me.community ? __('En {0}, tu agente les pregunta a los de los demás si llegan a alguien. Los demás miembros no ven tu red.', esc(name)) : __('Tu agente les pregunta a los agentes de tu gente de confianza si llegan a alguien. Nadie ve la red de nadie.')}</div>
     ${row('agenda', 1, __('Traé tu agenda'), __('Desde Google, iCloud, LinkedIn o el teléfono. Se queda en tu red: no se comparte.'), __('Tu agenda · {0} contacto{1}', f.cs.length, f.cs.length === 1 ? '' : 's'), 'importar')}
     ${row('gente', 2, __('Contá qué hacen tus más cercanos'), __('Con 3 alcanza. Es lo que tu agente puede ofrecer cuando alguien busca.'), __('Tu agente puede ofrecer a {0}', f.R.ready), 'cercanos')}
     ${row('pedido', 3, __('Pedí tu primera presentación'), __('Escribí a quién necesitás llegar. Tu agente pregunta por vos.'), __('Primer pedido hecho'), 'agentes')}
@@ -2800,7 +2800,7 @@ function vHoy() {
     <div class="row m-only" style="gap:8px">${S.ai ? `<button class="icon-btn" data-go="copiloto" aria-label="${__('Copiloto')}">${I.spark}</button>` : ''}<button class="icon-btn" data-go="ajustes" aria-label="${__('Ajustes')}">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="${__('Buscar')}">${I.search}</button></div></div>`;
   if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">${__('Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.')}</p>` + seedBanner() + tourCard() + obCard(), 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Contar')}</span><small>${__('por voz')}</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('voz o texto')}</small></button><label class="card clickable cap">${I.camera}<span>${__('Foto')}</span><small>${__('de tarjeta')}</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Encuentro')}</span><small>${__('una charla')}</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('nuevo')}</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>${__('Pendiente')}</span><small>${__('con aviso')}</small></button></div>`;
-  b += sampleBanner() + (focus() ? focusCard() : obCard());
+  b += sampleBanner() + (focus() ? agentStartCard() : obCard());
   if (window.RedPro) b += window.RedPro.hoyBanner();
   b += closeBanner();
   b += seedBanner() + seedNews();
