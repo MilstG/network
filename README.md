@@ -186,8 +186,8 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Cómo es un pedido**
 1. En *Red de agentes* escribís a quién necesitás llegar ("alguien que haya abierto operación en México").
 2. Tu agente les pregunta a los agentes de tu gente: quien administra habla con sus invitados (y al revés), y cada uno con las otras redes que conectó. Si alguien no tiene a nadie y lo permite, pasa el pedido un salto más, respondiendo por vos. Dos saltos como máximo.
-3. Te vuelven caminos del tipo "por Ana" o "por Luis y un contacto suyo", ordenados por cuánto confía tu agente en quien te conecta, con el motivo. Cada salto de más descuenta (y cuenta cuánto confía el del medio en quien presenta), así un camino directo le gana a uno de dos saltos parecido. Nunca quién es la persona.
-4. Elegís un camino (los caminos duran 14 días; después dejan de estar disponibles). Quien presenta tiene 48 horas, contadas desde que le llega (en un camino de dos saltos, desde que quien responde por vos da su OK): ve quiénes de su red encajan, elige a quién y la intro queda armada en su Conectar, con el mensaje y el link de siempre.
+3. Te vuelven caminos del tipo "por Ana" o "por Luis y un contacto suyo", ordenados por cuánto confía tu agente en quien te conecta, con el motivo. Cada salto de más descuenta lo mismo (lo que el del medio piensa de quien presenta es suyo y no se usa), así un camino directo le gana a uno de dos saltos parecido. Nunca quién es la persona.
+4. Elegís un camino (los caminos duran 14 días; después dejan de estar disponibles). Se pide de a uno por búsqueda, y lo podés **retirar** mientras la otra persona no haya dicho que sí: nadie queda mal y podés pedir por otro. Quien presenta tiene 48 horas, contadas desde que le llega (en un camino de dos saltos, desde que quien responde por vos da su OK): ve quiénes de su red encajan, elige a quién y la intro queda armada en su Conectar, con el mensaje y el link de siempre.
 5. El tercero decide por sí mismo desde ese link. Recién cuando dice que sí se revela su nombre. Si en 21 días no contesta, el pedido se da por vencido sin que nadie quede mal (y si contesta que sí más tarde y la intro se hace, cuenta igual).
 6. Después, quien buscó y la persona presentada dicen si sirvió. Eso es lo que hace que el mapa aprenda.
 
@@ -217,7 +217,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Solo mira lo que la persona escribió de sí. Nunca sus contactos. Le llega como mucho a 3 personas por pedido.
 
 **Recibos de presentación**
-- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, a quién conoció, el tema y las fechas.
+- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, el tema y las fechas. No dice a quién conoció: esa persona aceptó una presentación, no un comprobante con su nombre que cualquiera pueda mostrar.
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
 - Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`. Ahí mismo se comprueban las credenciales y las referencias.
 
@@ -237,7 +237,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Página pública (apagada por defecto):** en Administración → Privacidad y uso, quien administra puede prender `/crear`, donde alguien sin cuenta se hace una y crea su comunidad en un paso. Prendida, cualquiera en internet puede hacerse una cuenta en el servidor; por eso esas cuentas arrancan sin IA (tope 0, que quien administra puede subir) y las altas van limitadas por dirección.
 
 **Búsquedas en pie**
-- Si hoy no hay camino, tocás **Dejarla en pie** y tu agente vuelve a preguntar solo, una vez por día, hasta 90 días. Te avisa si aparece un camino. No gasta otra búsqueda, y repetir el mismo pedido te devuelve esa.
+- Si hoy no hay camino, tocás **Dejarla en pie** y tu agente vuelve a preguntar solo, una vez por día, hasta 90 días. Te avisa si aparece un camino. No gasta otra búsqueda, y repetir el mismo pedido te devuelve esa. Un camino nuevo tarda unos días en aparecer (entre 2 y 6): así no cuenta qué día alguien sumó o editó a una persona en su red.
 - Nunca pregunta en el momento en que cambia la red de alguien: así un camino nuevo no dice cuándo apareció la persona. Y solo se suma un camino si es nuevo de verdad: a quien ya dijo que no por las mismas personas no se le insiste.
 - Hasta 3 en pie a la vez. Se renueva o se deja de buscar con un toque; renovando, una misma búsqueda sigue en pie 180 días como mucho, y deja de estarlo sola cuando ya hubo una presentación. Vale para los agentes de esta instalación (a otras redes se les pregunta una vez, al buscar).
 
@@ -287,7 +287,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Son solo cuentas: nunca quién pidió, a quién ni qué.
 
 **Tu agente, tus reglas**
-- Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos).
+- Tres modos: *No participo*, *Me pregunta antes* (por defecto: no dice ni que conocés a alguien sin tu OK) y *Responde solo* (dice que hay un camino a gente en la que ya confiás; presentar siempre lo decidís vos). *Responde solo* te pregunta igual cuando encaja una sola persona de tu red (un pedido tan preciso lo decidís vos) y cuando quien pide es de otra Red o llega por una puerta y todavía no hubo ninguna presentación hecha con esa persona.
 - Pasar o no pedidos un salto más, y aceptar o no pedidos de venta.
 - **¿Conocés a alguien?:** si nadie de tu red encaja con lo que tenés anotado y a mucha gente la tenés solo con nombre y teléfono (5 o más contactos sin nada de qué hacen), tu agente no contesta "no": te pregunta si conocés a alguien. Elegís a la persona de tu agenda y, si querés, contás en una línea qué hace (queda en su ficha, así la próxima vez la encuentra solo). Quien busca solo se entera si elegís a alguien, y el camino figura como "conocido". El aviso no trae botones de un toque (hay que elegir a la persona, adentro de la app). Pasa como mucho dos veces por semana y a tres personas por pedido, solo con pedidos directos (no a dos saltos ni en nombre de otro), de gente por la que tu agente responde, nunca dos veces por el mismo pedido.
 - A quién nunca ofrece: los privados, los marcados "no ofrecer" en su ficha y cualquiera con quien no tengas historia (un encuentro registrado, o colega para arriba).
@@ -300,14 +300,14 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Es por tema: alguien puede ser muy bueno para presentarte gente de finanzas y flojo en otra cosa.
 - Los encuentros que ya tenés registrados con alguien suben el punto de partida.
 - Olvida: lo que pasó hace un año pesa la mitad. Los motivos siguen mostrando las cuentas enteras.
-- Rechazar por "no encaja" le cuesta a quien dijo que había camino (quien presenta, no quien respondió por vos). Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar en 48 horas cuenta como promesa incumplida de quien no contestó.
+- Rechazar por "no encaja" le cuesta a quien dijo que había camino (quien presenta, no quien respondió por vos). Marcar "pedido basura" le cuesta a quien pidió y a quien respondió por él. No contestar a tiempo (las 48 horas, o una presentación que la persona aceptó y nunca se cerró) le cuesta a quien no contestó, la mitad que un "no encaja": estar de viaje no es lo mismo que decir que había camino y que no lo hubiera.
 - En *Me pregunta antes*, tenés 72 horas para dar tu OK; si no, el pedido se cierra callado, igual que un "no". Si quien tenía que presentar se queda sin nadie a quien ofrecer (porque se volvió privado, pidió no ser ofrecido o se borró), el camino se cierra sin que nadie quede mal.
 - Lo que te contestan no depende de a quién tenés vos en tu agenda. Antes no se te ofrecía a quien ya tenías (mismo teléfono o mail); eso permitía averiguar si alguien estaba en una red (se lo agregaba a la agenda propia y se miraba si el camino desaparecía). El costo: alguna vez un camino termina en alguien que ya conocías.
 
 **Lo que frena el abuso**
 - Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Aparte: 3 preguntas, 5 oportunidades y 5 pedidos de referencia por mes, y 3 pedidos por mes por cada puerta. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras, o con sinónimos ("abogado" por "legal"), no cambia la respuesta.
-- Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal.
+- Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal. Un pedido que trae un mail, un teléfono, un link o un usuario tampoco se contesta: pregunta por una persona, no por alguien que haga algo.
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
 - Las respuestas son gruesas: hay o no hay camino, y si la relación es cercana (alguien cercano con quien hablaste en el último año; si hace más que no hablan, dice "conocido"; si no anotaste ningún encuentro, cuenta la cercanía que le pusiste). Nunca fechas ni cuánto hace.
 
@@ -318,7 +318,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 
 **Entre instalaciones**
 - Dos personas que usan Red en servidores distintos conectan a sus agentes: una genera un código (de un solo uso) y la otra lo pega, en *Red de agentes → Otras redes*.
-- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
+- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. El código para conectar vale 72 horas, y quien lo generó confirma a quien lo pegó (ve su nombre y su dirección) antes de que el vínculo sirva para algo. Al cortar el vínculo o dejar de buscar, se le avisa a la otra Red. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
