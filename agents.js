@@ -477,7 +477,7 @@ module.exports = function makeAgents(d) {
   const fedKeys = () => fkeys || (fkeys = (async () => (await adminSetting('fedKeys')) || (await (async () => { const k = newKeyPair(); const kid = keyId(k.pub); const v = { cur: kid, keys: { [kid]: { ...k, at: new Date().toISOString() } } }; await runAs(0, () => d.setSetting('fedKeys', v)); return v; })()))().catch((e) => { fkeys = null; throw e; })); // se recuerda la promesa: dos primeras llamadas a la vez no crean dos claves
   async function rotateKey() {
     const prev = await fedKeys(); const k = newKeyPair(); const kid = keyId(k.pub);
-    const used = new Set([kid, ...(await links()).map((l) => l.sig && l.sig.sentKid).filter(Boolean)]);
+    const used = new Set([kid, prev.cur, ...(await links()).map((l) => l.sig && l.sig.sentKid).filter(Boolean)]); // prev.cur: un vínculo puede estar anotándola justo ahora
     const keys = { ...prev.keys, [kid]: { ...k, at: new Date().toISOString() } }; Object.keys(keys).forEach((x) => { if (!used.has(x)) delete keys[x]; });
     await saveFedKeys({ cur: kid, keys }); return { ok: true, kid };
   }
@@ -1195,7 +1195,11 @@ module.exports = function makeAgents(d) {
     if (!link || (!any && link.status !== 'activo') || !link.url || !(link.out || link.sig)) throw new Error('vínculo inactivo');
     // si no se pudo pasar a firmas o avisar de la clave nueva, la llamada sale igual, con lo que el otro lado ya conoce
     if (!link.guest && !any) await ensureSigned(link).catch((e) => console.error('red de agentes: firmas:', e.message));
-    return rawFed(link, method, path, body);
+    const out = await rawFed(link, method, path, body);
+    // un pedido firmado llegó bien: el otro lado ya firma lo suyo, así que su secreto deja de valer acá (si no, quedaría
+    // vigente para siempre cuando el otro lado nunca llama)
+    if (link.sig && !link.sig.pending && link.inHash) await withLink(link.id, (l) => { if (l.sig && !l.sig.pending) delete l.inHash; }).then((l) => copyInto(link, l)).catch(() => {});
+    return out;
   }
   // del otro lado: llega la clave (la primera vez, con el secreto; después, firmada con la anterior)
   async function fedRotate(given, b, signed) {
@@ -1205,8 +1209,11 @@ module.exports = function makeAgents(d) {
     if (signed) {
       // renovación: ya viene firmada con la clave anterior. Si su dirección publica otra clave, no se acepta; si no se la
       // pudo leer, vale la firma. La anterior se guarda hasta ver un pedido firmado con la nueva (por si esta respuesta se pierde).
-      if (published && published !== key) throw fail('Esa clave no es la que publica esa dirección.', 409);
-      await withLink(given.id, (l) => { if (l.sig && l.sig.peerKey !== key) { l.sig.prevKey = l.sig.peerKey; l.sig.peerKey = key; } });
+      // Un pedido que solo pasó con la clave anterior (la respuesta de una renovación se perdió) vale para renovar solo si
+      // su dirección publica la clave nueva: si no, quien tuviera una clave vieja podría poner la suya.
+      if (viaPrev.has(given) ? published !== key : published && published !== key) throw fail('Esa clave no es la que publica esa dirección.', 409);
+      // la anterior que se guarda es la última con la que se vio firmar: no se pisa hasta ver un pedido con la nueva
+      await withLink(given.id, (l) => { if (l.sig && l.sig.peerKey !== key) { if (!l.sig.prevKey) l.sig.prevKey = l.sig.peerKey; l.sig.peerKey = key; } });
       return { ok: true };
     }
     if (published !== key) throw fail('Esa clave no es la que publica esa dirección.', 409); // la clave es de quien dice ser
@@ -1219,7 +1226,7 @@ module.exports = function makeAgents(d) {
   }
   // Un pedido firmado: se busca el vínculo por el nombre que trae y se comprueba la firma con la clave de ese vínculo
   // (o con la anterior, mientras no se haya visto la nueva). Una misma firma no sirve dos veces.
-  const seenSigs = new Map();
+  const seenSigs = new Map(); const viaPrev = new WeakSet(); // viaPrev: los vínculos cuyo pedido pasó solo con la clave anterior
   async function linkBySignature({ method, urls, raw, headers }) {
     const h = String((headers || {})['wpp-link'] || ''); if (!HANDLE.test(h)) return null;
     const l = (await links()).find((x) => (x.status === 'activo' || x.status === 'esperando') && x.sig && x.sig.in === h); if (!l) return null;
@@ -1229,8 +1236,10 @@ module.exports = function makeAgents(d) {
     const now = Date.now(); for (const [k, t] of seenSigs) if (t < now) seenSigs.delete(k);
     const id = Buffer.from(v.sig, 'base64').toString('hex'); if (seenSigs.has(id)) return null; seenSigs.set(id, now + 2 * SIG_WINDOW_S * 1000);
     // llegó firmado: desde acá el secreto ya no vale ni se usa, y la clave anterior tampoco si firmó con la nueva
-    if (l.inHash || l.out || l.sigIn || l.sig.pending || l.status === 'esperando' || (viaNew && l.sig.prevKey)) return withLink(l.id, (x) => { delete x.inHash; delete x.out; delete x.sigIn; x.status = 'activo'; if (x.sig) { delete x.sig.pending; if (viaNew) delete x.sig.prevKey; } });
-    return l;
+    let link = l;
+    if (l.inHash || l.out || l.sigIn || l.sig.pending || l.status === 'esperando' || (viaNew && l.sig.prevKey)) link = await withLink(l.id, (x) => { delete x.inHash; delete x.out; delete x.sigIn; x.status = 'activo'; if (x.sig) { delete x.sig.pending; if (viaNew) delete x.sig.prevKey; } });
+    if (link && !viaNew) viaPrev.add(link);
+    return link;
   }
   async function newLink(uid, origin, contactId) {
     if ((await links()).filter((l) => +l.owner === uid && l.status === 'pendiente').length >= 10) throw fail('Tenés 10 códigos sin usar. Desconectá alguno para generar otro.', 409);

@@ -367,13 +367,15 @@ ties the key to the address, which pairing alone did not. The caller then signs 
 the secret it used to call with. The receiver keeps calling and accepting with the bearer secret until the first
 signed request from the caller arrives; only then does it sign its own calls and delete both secrets. So a lost
 reply costs nothing: the caller repeats the same request, and the receiver answers with the same handle. Each
-side stops accepting the other's secret when it first receives a signed request over that link. If both sides
+side stops accepting the other's secret when it first receives a signed request over that link, and the caller
+also when its first signed request is answered. If both sides
 start at the same time, each keeps the handle it already offered.
 
 **Rotating a key.** An installation MAY replace its request key at any time. Before its next call over each
 link it sends `POST /api/fed/rotate { "key": "<new key>" }` signed with the key that link still knows; the
 receiver stores it, unless the caller's card is readable and publishes a different key. The receiver also keeps
-the previous key until it sees a request signed with the new one, so a lost reply can be repeated. If the
+the previous key until it sees a request signed with the new one, so a lost reply can be repeated; a notice that
+verifies only with that previous key is accepted only if the caller's card is readable and publishes the new key. If the
 notice fails, the caller goes on signing with the key that link knows. Old private keys are kept only while
 some link still knows them. The card is served `no-cache`, since it is where the current key is read.
 
