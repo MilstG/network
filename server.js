@@ -1682,6 +1682,8 @@ const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : proc
 agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
+// Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
+const tripShared = () => { const uid = uidNow(); agents.tripSync(uid).catch((e) => console.error('viajes compartidos', e.message)); };
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
@@ -1746,13 +1748,17 @@ app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNo
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
 app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
 app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+// otros verbos: preguntarle a tu gente, pasar una oportunidad, pedir que alguien responda por vos
+app.post('/api/pro/signal', proOn, pro((req) => agents.sendSignal(uidNow(), req.body || {})));
+app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(uidNow(), req.params.id, req.body || {})));
+app.post('/api/pro/signal/:id/close', proOn, pro((req) => agents.closeSignal(uidNow(), req.params.id)));
 // abrirle la puerta al agente de alguien (se cierra con el mismo DELETE de un vínculo)
 app.post('/api/pro/doors', proOn, pro((req) => agents.newDoor(uidNow(), req.body?.name)));
 app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
   if (!KINDS.includes(req.params.kind)) return next(); // rutas como /api/digest se definen más abajo
-  try { const r = await insert(req.params.kind, cleanNew(req.params.kind, req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); res.json(r); } catch (e) { next(e); }
+  try { const r = await insert(req.params.kind, cleanNew(req.params.kind, req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); if (req.params.kind === 'trip') tripShared(); res.json(r); } catch (e) { next(e); }
 });
 app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
@@ -1767,6 +1773,7 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     const { rows } = await pool.query(sql, [data, Number(req.params.id), req.params.kind]);
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
     if (req.params.kind === 'contact') scheduleTagging();
+    if (req.params.kind === 'trip') tripShared();
     res.json(row(rows[0]));
   } catch (e) { next(e); }
 });
@@ -1810,6 +1817,7 @@ app.delete('/api/:kind/:id', async (req, res, next) => {
     if (req.params.kind === 'contact') await purgeContact(client, id);
     else await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, req.params.kind]);
     await client.query('COMMIT');
+    if (req.params.kind === 'trip') tripShared();
     res.json({ ok: true });
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });

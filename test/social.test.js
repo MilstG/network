@@ -93,3 +93,22 @@ test('la instalación solo firma tres cosas: recibo, credencial y referencia', (
   for (const type of [A.RECEIPT_TYPE, A.CRED_TYPE, A.VOUCH_TYPE]) assert.ok(A.verifyReceipt(inst.pub, A.signReceipt(inst.priv, { type, v: 1 })), type);
   assert.equal(A.verifyReceipt(inst.pub, A.signReceipt(inst.priv, { type: 'otra.cosa', v: 1 })), null);
 });
+
+// ---------- otros verbos ----------
+test('otros verbos: tres, con cupo por mes, y lo que nadie contestó vence a la semana', () => {
+  assert.deepEqual(A.VERBS, ['ask', 'pass', 'vouch']); assert.deepEqual(A.VERB_MONTH, { ask: 3, pass: 5, vouch: 5 });
+  const now = Date.parse('2026-11-13T12:00:00Z'); const at = new Date(now).toISOString();
+  assert.equal(A.signalOpen({ at }, now + 6 * 864e5), true);
+  assert.equal(A.signalOpen({ at }, now + A.SIGNAL_MS), false);
+  assert.equal(A.signalOpen({ at, closed: true }, now), false); assert.equal(A.signalOpen(null, now), false);
+});
+test('viajes: coinciden si es el mismo lugar y las fechas se pisan', () => {
+  const mad = { city: 'Madrid', country: 'España', from: '2026-11-10', to: '2026-11-15' };
+  assert.equal(A.overlap(mad, { city: 'madrid', from: '2026-11-15', to: '2026-11-20' }), true, 'el último día cuenta, sin importar mayúsculas');
+  assert.equal(A.overlap(mad, { city: 'Madrid', from: '2026-11-16', to: '2026-11-20' }), false);
+  assert.equal(A.overlap(mad, { city: 'Barcelona', country: 'España', from: '2026-11-10', to: '2026-11-15' }), false, 'mismo país, otra ciudad: no');
+  assert.equal(A.overlap(mad, { country: 'españa', from: '2026-11-12' }), true, 'si uno puso solo el país, alcanza el país');
+  assert.equal(A.overlap(mad, { from: '2026-11-12' }), false, 'sin lugar no hay coincidencia');
+  assert.equal(A.overlap({ city: 'Lima', from: '2026-12-01' }, { city: 'Lima', from: '2026-12-01' }), true, 'un solo día');
+  assert.equal(A.overlap(mad, null), false);
+});

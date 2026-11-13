@@ -2947,7 +2947,7 @@ const tripLocals = (t) => S.data.contacts.filter((c) => (t.city ? K.samePlace(c,
 function sheetTrip(t = {}) {
   openSheet(`<h2>${t.id ? __('Editar viaje') : __('Nuevo viaje')}</h2><form id="ftrip" data-id="${t.id || ''}">${placeInputs(t, 'tr')}
   <div class="grid2"><div><label for="tr-from">${__('Desde')}</label><input id="tr-from" type="date" required value="${esc(t.from || '')}"></div><div><label for="tr-to">${__('Hasta')}</label><input id="tr-to" type="date" value="${esc(t.to || '')}"></div></div>
-  <label for="tr-notes">${__('Para qué vas (opcional)')}</label><input id="tr-notes" value="${esc(t.notes || '')}" placeholder="${__('Ej: feria de vinos, reuniones con inversores…')}">
+  <label for="tr-notes">${__('Para qué vas (opcional)')}</label><input id="tr-notes" value="${esc(t.notes || '')}" placeholder="${__('Ej: feria de vinos, reuniones con inversores…')}">${window.RedPro ? window.RedPro.tripField(t) : ''}
   <div class="row" style="margin-top:14px">${t.id ? `<button type="button" class="btn danger" data-act="tripdel" data-id="${t.id}">${__('Borrar')}</button>` : ''}<button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Guardar')}</button></div></form>`);
 }
 function vViajes() {
@@ -3988,7 +3988,7 @@ document.addEventListener('submit', async (e) => {
       const id = +f.dataset.id || null; const old = id ? S.data.trips.find((x) => x.id === id) : {}; const v = (x) => document.getElementById(x).value.trim();
       if (!v('tr-city') && !v('tr-country')) { toast(__('Poné la ciudad o el país')); return; }
       const from = v('tr-from'), to = v('tr-to') && v('tr-to') >= from ? v('tr-to') : from;
-      const r = await save('trip', { ...old, id: id || undefined, city: v('tr-city'), country: v('tr-country'), from, to, notes: v('tr-notes'), seen: old.seen || [] });
+      const r = await save('trip', { ...old, id: id || undefined, city: v('tr-city'), country: v('tr-country'), from, to, notes: v('tr-notes'), seen: old.seen || [], share: document.getElementById('tr-share') ? document.getElementById('tr-share').checked : !!old.share });
       if (id) Object.assign(old, r); else S.data.trips.push(r); closeSheet(); go('viaje/' + r.id); return;
     }
     if (f.id === 'fgath') {

@@ -260,6 +260,21 @@ function checkPresentation(issuerPem, text, aud, now = Date.now()) {
 const shownOf = (payloads) => { const ok = (payloads || []).filter(Boolean).slice(0, CRED_SHOW); return { n: ok.length, topics: [...new Set(ok.map((p) => String(p.topic || '').slice(0, 40)).filter(Boolean))].slice(0, CRED_SHOW) }; };
 const normAud = (u) => String(u || '').trim().toLowerCase().replace(/\/+$/, '');
 
+// ---------- otros verbos: preguntar, pasar una oportunidad, pedir que respondan por vos, y por dónde anda tu gente ----------
+// Hasta acá los agentes solo sabían decir "¿conocés a alguien que…?". Estos verbos usan las mismas reglas:
+//  - preguntar ('ask'): una pregunta que le llega solo a quienes más pueden saber (como mucho MAX_ASK); contesta quien quiere.
+//  - pasar una oportunidad ('pass'): le llega solo a quien le encaja a él o a alguien de su red; él decide si la pasa.
+//  - responder por alguien ('vouch'): lo pide la persona misma, a UNA persona de su gente y para un destinatario que ella
+//    nombra. Nadie puede preguntar por otro: no existe "¿qué sabés de Fulano?".
+// Quien manda nunca sabe a cuántos les llegó ni quién calló: solo ve lo que cada uno eligió contestar.
+const VERBS = ['ask', 'pass', 'vouch']; const VERB_MONTH = { ask: 3, pass: 5, vouch: 5 };
+const SIGNAL_MS = 7 * 864e5, VOUCH_DAYS = 90, REPLY_MAX = 500;
+const signalOpen = (s, now = Date.now()) => !!s && !s.closed && now - Date.parse(s.at) < SIGNAL_MS;
+const oneLine = (v, max) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, max);
+// Viajes que alguien eligió contarle a su gente: ¿coinciden en el lugar y en las fechas?
+const samePlace = (a, b) => { const n = core.norm; return n(a.city) && n(b.city) ? n(a.city) === n(b.city) : !!n(a.country) && n(a.country) === n(b.country) && !(n(a.city) && n(b.city)); };
+const overlap = (a, b) => !!a && !!b && samePlace(a, b) && String(a.from || '') <= String(b.to || b.from || '') && String(b.from || '') <= String(a.to || a.from || '');
+
 // ---------- el pulso: la métrica que importa ----------
 // Para quien administra: cuántas intros hechas por la red de agentes dieron fruto cada semana (la estrella del norte), y
 // las dos cosas que la mueven: cuánto tarda un pedido en llegar al "sí" del tercero y cuántos de los que tienen que
@@ -663,6 +678,7 @@ module.exports = function makeAgents(d) {
     for (const q of Q.filter((x) => x.from === me || (x.offers || []).some((o) => o.holder === me || (o.via || []).includes(me)))) await sync(q, ctx);
     // sus búsquedas en pie a las que les toca la vuelta de hoy (si no abre la app, la hace la tarea de fondo)
     for (const q of Q.filter((x) => x.from === me && standingDue(x))) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
+    const SG = await signals(); await tripSync(uid, false).catch((e) => console.error('red de agentes: viajes', e.message)); // sus viajes compartidos, al día
     const pf = await prefs(me); let peers = []; const all = peersOf(me, ctx.P);
     // en una comunidad grande se muestran primero con quienes ya pasó algo
     const seen = (p) => events(ctx.L.get(me + '>' + p)) + events(ctx.L.get(p + '>' + me));
@@ -678,12 +694,13 @@ module.exports = function makeAgents(d) {
       enabled: true, ...pf, standMax: STAND_MAX, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, peersTotal: all.length, community: !!ctx.P.get(me)?.community, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
+      sigs: await sigInbox(uid, SG, ctx.P), signals: signalsOf(me, SG, ctx.P), verbMonth: Object.fromEntries(VERBS.map((v) => [v, { used: SG.filter((s) => s.from === me && s.verb === v && String(s.date || '').slice(0, 7) === localDate().slice(0, 7)).length, max: VERB_MONTH[v] }])), around: await around(uid, ctx.P),
       receipts: await receiptsOf(me), creds: (await credsOf(me)).map(({ id, text, role, topic, month }) => ({ id, text, role, topic, month })), creds_on: pf.creds,
       doors: (await links()).filter((l) => +l.owner === uid && l.guest).map((l) => ({ id: l.id, name: l.name || '', lastUsed: String(l.lastUsed || '').slice(0, 10) })), doorMax: DOOR_MAX,
       links: (await links()).filter((l) => +l.owner === uid && !l.guest).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
   }
-  const badge = async (uid) => ((await enabled()) ? (await inboxOf(uid, await quests(), { P: await people(), L: await ledger() })).length : 0);
+  const badge = async (uid) => { if (!(await enabled())) return 0; const P = await people(); const me = U(uid); return (await inboxOf(uid, await quests(), { P, L: await ledger() })).length + (await signals()).filter((s) => signalOpen(s) && P.has(s.from) && (s.to || []).some((x) => x.node === me && x.state === 'pendiente')).length; };
 
   // --- elegir un camino ---
   async function pick(asker, qid, oid) {
@@ -916,6 +933,102 @@ module.exports = function makeAgents(d) {
     return { offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
   }
 
+  // --- otros verbos ---
+  const signals = () => rowsOf('signal');
+  async function sendSignal(uid, b = {}) {
+    const me = U(uid); const verb = VERBS.includes(b.verb) ? b.verb : ''; if (!verb) throw fail('Pedido inválido.');
+    const text = oneLine(b.text, 300); if (text.length < 8) throw fail(verb === 'ask' ? 'Contá un poco más qué querés saber.' : verb === 'pass' ? 'Contá un poco más de qué se trata.' : 'Contá sobre qué querés que responda por vos.');
+    const S = await signals(); const month = localDate().slice(0, 7);
+    if (S.filter((s) => s.from === me && s.verb === verb && String(s.date || '').slice(0, 7) === month).length >= VERB_MONTH[verb]) throw fail(verb === 'ask' ? `Ya hiciste tus ${VERB_MONTH.ask} preguntas de este mes.` : verb === 'pass' ? `Ya pasaste ${VERB_MONTH.pass} oportunidades este mes.` : `Ya pediste ${VERB_MONTH.vouch} referencias este mes.`, 429);
+    const P = await people(); const L = await ledger(); const peers = peersOf(me, P).filter((p) => !isRemote(p)); let to = []; const extra = {};
+    if (verb === 'vouch') {
+      const target = U(b.to); if (!/^\d+$/.test(String(b.to ?? '')) || !peers.includes(target)) throw fail('Elegí a alguien de tu gente.');
+      extra.audience = oneLine(b.audience, 120); if (extra.audience.length < 2) throw fail('Contá ante quién querés que responda por vos.');
+      extra.toName = P.get(target)?.name || ''; // a quién se lo pidió (lo ve solo quien pide)
+      if ((await prefs(target)).mode !== 'off') to = [{ node: target, state: 'pendiente' }]; // si no participa, no le llega (y quien pide no se entera)
+    } else {
+      const brief = briefOf(text); const known = verb === 'pass' ? await knownKeys(uid) : null; const scored = [];
+      for (const p of peers) {
+        const pf = await prefs(p); if (pf.mode === 'off' || !accepts(pf, brief)) continue;
+        const c = await contactFor(uidOf(p), me, P); const net = await candidates(uidOf(p), text, c ? [c] : [], known);
+        if (net.probe) continue; // nombra a alguien de su red: sería preguntar por una persona
+        let self = false; if (pf.self.on && pf.self.text.trim().length >= 3) { try { self = core.whoDoes(text, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* texto raro */ } }
+        const t = trustOf(L.get(me + '>' + p), { prior: await priorOf(me, p, P) });
+        if (verb === 'pass') { if (self || net.list.length) scored.push({ node: p, rank: t * (self ? 1.5 : 1), self, cands: net.list.map((x) => x.id) }); }
+        else scored.push({ node: p, rank: t * (1 + (self ? 1 : 0) + Math.min(1, net.list.length / 3)) }); // a quien más puede saber: lo que hace, y el mundo en el que se mueve
+      }
+      to = scored.sort((a, b2) => b2.rank - a.rank).slice(0, MAX_ASK).map(({ rank, ...x }) => ({ ...x, state: 'pendiente' }));
+    }
+    const s = await create('signal', { verb, from: me, text, ...extra, at: new Date().toISOString(), date: localDate(), to });
+    const name = P.get(me)?.name || 'Alguien'; const body = text.slice(0, 110);
+    to.forEach((x) => notify(x.node, verb === 'ask' ? { title: tx('{0} le pregunta a su gente', name), body, tag: 'sig-' + s.id } : verb === 'pass' ? { title: tx('{0} pasa una oportunidad', name), body, tag: 'sig-' + s.id } : { title: tx('{0} te pide que respondas por {1}', name, String(name).split(/\s+/)[0]), body: tx('Ante {0}: {1}', extra.audience, body), tag: 'sig-' + s.id }));
+    return { id: s.id };
+  }
+  async function answerSignal(uid, id, b = {}) {
+    const me = U(uid); const s = (await signals()).find((x) => x.id === +id); const e = signalOpen(s) && (s.to || []).find((x) => x.node === me && x.state === 'pendiente');
+    if (!e) throw fail('Eso ya fue contestado.', 409);
+    const P = await people(); const myName = P.get(me)?.name || ''; const out = { ok: true }; e.at = new Date().toISOString();
+    if (!b.ok) e.state = 'no'; // quien mandó no se entera
+    else if (s.verb === 'ask') {
+      const reply = String(b.reply || '').trim().slice(0, REPLY_MAX); if (reply.length < 2) throw fail('Escribí tu respuesta.');
+      Object.assign(e, { state: 'respondida', reply }); notify(s.from, { title: tx('{0} te contestó', myName), body: reply.slice(0, 120) });
+    } else if (s.verb === 'pass') {
+      if (b.self) { if (!e.self) throw fail('Elegí a quién pasársela.'); e.state = 'interesa'; notify(s.from, { title: tx('A {0} le interesa', myName), body: s.text.slice(0, 110) }); }
+      else {
+        const cand = +b.candidate; if (!(e.cands || []).includes(cand) || !(await candidateCards(uid, [cand])).length) throw fail('Elegí a quién pasársela.');
+        Object.assign(e, { state: 'pasada', cand }); notify(s.from, { title: tx('{0} se la pasó a alguien de su red', myName), body: s.text.slice(0, 110) });
+        Object.assign(out, { text: s.text, from: P.get(s.from)?.name || '' }); // para armarle el mensaje a esa persona
+      }
+    } else {
+      // responder por alguien: la instalación firma lo que dijo, para el destinatario que nombró quien lo pidió
+      const k = await receiptKey(); const payload = { type: VOUCH_TYPE, v: 1, id: 'vc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '', voucher: myName, subject: P.get(s.from)?.name || '', audience: s.audience || '', about: s.text, note: oneLine(b.note, 300), date: localDate(), validUntil: localDate(new Date(Date.now() + VOUCH_DAYS * 864e5)) };
+      Object.assign(e, { state: 'si', vouch: signReceipt(k.priv, payload), validUntil: payload.validUntil, note: payload.note }); notify(s.from, { title: tx('{0} respondió por vos', myName), body: tx('Ante {0}. Copiá la referencia y mandásela.', s.audience || '') });
+    }
+    await save('signal', s.id, s); return { ...out, state: e.state };
+  }
+  async function closeSignal(uid, id) { const s = (await signals()).find((x) => x.id === +id && x.from === U(uid)); if (!s) throw fail('No existe', 404); s.closed = true; await save('signal', s.id, s); return { ok: true }; }
+  // Lo que le toca contestar a `uid` (preguntas, oportunidades, pedidos de referencia)
+  async function sigInbox(uid, S, P) {
+    const me = U(uid); const out = [];
+    for (const s of S.filter((x) => signalOpen(x))) {
+      const e = (s.to || []).find((x) => x.node === me && x.state === 'pendiente'); if (!e || !P.has(s.from)) continue;
+      out.push({ id: s.id, verb: s.verb, who: P.get(s.from).name, text: s.text, audience: s.audience || '', until: new Date(Date.parse(s.at) + SIGNAL_MS).toISOString(), ...(s.verb === 'pass' ? { self: !!e.self, candidates: await candidateCards(uid, e.cands || []) } : {}) });
+    }
+    return out;
+  }
+  // Lo que mandó `me` y qué volvió: solo lo que cada uno eligió contestar
+  const signalsOf = (me, S, P) => S.filter((s) => s.from === me && !s.closed).sort((a, b) => b.id - a.id).slice(0, 20).map((s) => {
+    const nm = (x) => P.get(x.node)?.name || ''; const got = (st) => (s.to || []).filter((x) => x.state === st);
+    const base = { id: s.id, verb: s.verb, text: s.text, date: s.date, open: signalOpen(s) };
+    if (s.verb === 'ask') return { ...base, replies: got('respondida').map((x) => ({ by: nm(x), text: x.reply })) };
+    if (s.verb === 'pass') return { ...base, interested: got('interesa').map(nm), passed: got('pasada').map(nm) };
+    const e = (s.to || [])[0] || {}; const yes = e.state === 'si';
+    return { ...base, audience: s.audience || '', by: s.toName || nm(e), ...(yes ? { vouch: e.vouch, note: e.note || '', validUntil: e.validUntil } : {}) };
+  });
+  // --- por dónde anda tu gente ---
+  // Cada uno elige, viaje por viaje, si se lo cuenta a su gente. Lo compartido queda en un índice común (solo ciudad,
+  // país y fechas de SU viaje; nada de contactos). A quién se le muestra: a tu gente de confianza siempre; a quien solo
+  // comparte una comunidad con vos, únicamente si coinciden en el lugar y las fechas.
+  const closeTo = (a, b, P) => { const A = P.get(a) || {}, B = P.get(b) || {}; return (A.friends || []).includes(uidOf(b)) || (a === 'u0' ? !B.community && !B.hosted : b === 'u0' ? !A.community && !A.hosted : false); };
+  async function tripSync(uid, announce = true) {
+    if (!(await enabled())) return; const me = U(uid); const today = localDate();
+    const mine = (await runAs(uid, async () => (await pool.query(`SELECT id, data FROM items WHERE kind='trip' AND (data->>'share')::boolean IS TRUE`)).rows.map((r) => ({ trip: r.id, city: r.data.city || '', country: r.data.country || '', from: r.data.from || '', to: r.data.to || r.data.from || '' })))).filter((t) => (t.city || t.country) && t.from && t.to >= today);
+    const key = (t) => [t.trip, t.city, t.country, t.from, t.to].join('|'); const want = new Map(mine.map((t) => [key(t), t]));
+    for (const r of (await gq(`SELECT id, data FROM items WHERE kind='tripshare' AND data->>'owner'=$1`, [me])).rows) { if (want.has(key(r.data))) want.delete(key(r.data)); else await gq(`DELETE FROM items WHERE id=$1 AND kind='tripshare'`, [r.id]); }
+    const fresh = [...want.values()]; for (const t of fresh) await create('tripshare', { owner: me, ...t });
+    if (!announce || !fresh.length) return;
+    const P = await people(); const name = P.get(me)?.name || ''; const t = fresh[0];
+    peersOf(me, P).filter((p) => !isRemote(p) && closeTo(me, p, P)).slice(0, 25).forEach((p) => notify(p, { title: tx('{0} va a estar en {1}', name, t.city || t.country), body: t.from === t.to ? tx('El {0}. Lo ves en la red de agentes.', t.from) : tx('Del {0} al {1}. Lo ves en la red de agentes.', t.from, t.to), tag: 'trip-' + me + '-' + t.trip }));
+  }
+  async function around(uid, P) {
+    const me = U(uid); const today = localDate(); const peers = new Set(peersOf(me, P).filter((p) => !isRemote(p))); if (!peers.size) return [];
+    const rows = (await gq(`SELECT data FROM items WHERE kind='tripshare'`)).rows.map((r) => r.data).filter((t) => peers.has(t.owner) && String(t.to || '') >= today); if (!rows.length) return [];
+    const mine = await runAs(uid, async () => ({ trips: (await pool.query(`SELECT data FROM items WHERE kind='trip'`)).rows.map((r) => r.data).filter((t) => String(t.to || t.from || '') >= today), cities: (await pool.query(`SELECT data->>'city' AS city FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND COALESCE(data->>'city','') <> ''`)).rows.map((r) => core.norm(r.city)) }));
+    return rows.map((t) => ({ t, both: mine.trips.some((m) => overlap(m, t)) })).filter((x) => x.both || closeTo(me, x.t.owner, P))
+      .map(({ t, both }) => ({ name: P.get(t.owner)?.name || '', city: t.city, country: t.country, from: t.from, to: t.to, both, there: t.city ? mine.cities.filter((c) => c === core.norm(t.city)).length : 0 }))
+      .sort((a, b) => String(a.from).localeCompare(String(b.from))).slice(0, 20);
+  }
+
   // --- la puerta: agentes de afuera ---
   // La clave del agente de cada uno (se crea la primera vez que hace falta). Va en su tarjeta, y ata a esa persona las
   // credenciales que muestra.
@@ -1006,7 +1119,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
+  return { sendSignal, answerSignal, closeSignal, tripSync, newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
