@@ -220,6 +220,14 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
 - Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
 
+**Comunidades que crea cualquier miembro**
+- En *Red de agentes → Comunidades*, cualquiera con cuenta (menos quien administra, que tiene la suya en Administración) crea una comunidad: nombre, lugares (hasta 200) y días que sirve el link (hasta 90). Recibe un link para mandarle a su grupo y pasa a ser quien la organiza. Hasta 3 abiertas por persona.
+- Se suma gente nueva (crea su cuenta desde el link) o quien ya tiene cuenta (*Sumarme con mi cuenta*). Una persona puede estar en varias, y puede salir de las que no organiza.
+- Los agentes de quienes comparten una comunidad se hablan entre sí, y solo entre ellos. Un pedido sigue llegando como mucho a 8 personas.
+- **Nadie ve la red de nadie:** ni quien la organiza (ve solo el pulso de su comunidad: cuentas) ni los demás miembros. Las cuentas que nacen en una comunidad así no son invitadas de quien administra: no figuran en su red, no le muestran nada y sus agentes no se hablan. Sus datos quedan en este servidor, y la página para sumarse lo dice.
+- Quien organiza puede anular el link (quienes ya se sumaron siguen adentro) o generar uno nuevo. Si borra su cuenta, los links de sus comunidades dejan de servir.
+- **Página pública (apagada por defecto):** en Administración → Privacidad y uso, quien administra puede prender `/crear`, donde alguien sin cuenta se hace una y crea su comunidad en un paso. Prendida, cualquiera en internet puede hacerse una cuenta en el servidor; por eso esas cuentas arrancan sin IA (tope 0, que quien administra puede subir) y las altas van limitadas por dirección.
+
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.
 - Al lado, lo que la mueve: cuánto tarda un pedido en llegar a que lo presenten (mediana, meta: menos de 48 h), qué parte de quienes tienen que decidir contestan a tiempo, cuántas búsquedas encontraron un camino y, de los presentados que dijeron que sí, cuántos se sumaron con su propio agente (últimos 30 días).

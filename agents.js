@@ -253,7 +253,7 @@ module.exports = function makeAgents(d) {
     await save('trust', row.id, row);
   }
   // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
-  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
+  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   // self: lo que cada uno cuenta de sí (en qué puede ayudar). Lo escribe la persona, está apagado hasta que lo prende y
   // nunca mira sus contactos: sirve para que le llegue lo que la busca a ella.
   const prefs = (node) => runAs(uidOf(node), async () => { const sf = (await getSetting('agentSelf')) || {}; return { mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')), self: { on: !!sf.on, text: String(sf.text || '') } }; });
@@ -261,8 +261,13 @@ module.exports = function makeAgents(d) {
   // En una comunidad (los que se sumaron con su link) los agentes de todos se hablan entre sí, desde el primer minuto.
   function peersOf(node, P) {
     if (isRemote(node)) return [];
-    const uid = uidOf(node); const out = uid === 0 ? [...P.keys()].filter((k) => k[0] === 'u' && k !== 'u0' && P.get(k).active) : ['u0'];
-    if (uid !== 0 && P.get(node)?.community) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && v.community) out.push(k); });
+    // hosted: su cuenta nació en una comunidad creada por un miembro; no es invitado de quien administra, así que sus
+    // agentes no se hablan. Las comunidades que crean los miembros (comms): se hablan los agentes de quienes comparten una.
+    const uid = uidOf(node); const me = P.get(node) || {};
+    const out = uid === 0 ? [...P.keys()].filter((k) => k[0] === 'u' && k !== 'u0' && P.get(k).active && !P.get(k).hosted) : me.hosted ? [] : ['u0'];
+    if (uid !== 0 && me.community && !me.hosted) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && v.community && !v.hosted) out.push(k); });
+    const mine = new Set(me.comms || []);
+    if (uid !== 0 && mine.size) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && !out.includes(k) && (v.comms || []).some((c) => mine.has(c))) out.push(k); });
     P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid) out.push(k); });
     return out;
   }
@@ -507,6 +512,11 @@ module.exports = function makeAgents(d) {
     const noOffer = await runAs(uid, async () => (await pool.query(`SELECT count(*) FILTER (WHERE (data->>'noOffer')::boolean IS TRUE)::int AS no, count(*) FILTER (WHERE (data->>'private')::boolean IS TRUE)::int AS priv FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows[0]);
     return {
       ...(uid === 0 ? { pulse: pulse(Q) } : {}),
+      ...(uid !== 0 && d.commsOwned ? await (async () => {
+        const own = new Set(await d.commsOwned(uid)); if (!own.size) return {};
+        const inIt = (n) => (ctx.P.get(n)?.comms || []).some((c) => own.has(c));
+        return { pulse: pulse(Q.filter((q) => inIt(q.from)).map((q) => ({ ...q, offers: (q.offers || []).filter((o) => inIt(o.holder)) }))), pulseMine: true };
+      })() : {}),
       enabled: true, ...pf, quota: await quotaOf(me, Q), newcomer: await newcomer(me, { ...ctx }), peers, peersTotal: all.length, community: !!ctx.P.get(me)?.community, noOffer,
       inbox: await inboxOf(uid, Q, ctx),
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, date: q.date, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
