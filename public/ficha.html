@@ -58,10 +58,11 @@ button:disabled{opacity:.6}
     html += '<p>' + (from ? __('{0} quiere tener al día qué hacés y qué buscás, para presentarte gente que te sirva.', from) : __('Quiero tener al día qué hacés y qué buscás, para presentarte gente que te sirva.')) + ' ' + __('Te lleva un minuto, y cuando cambie algo volvés a este mismo link.') + '</p>';
     if (d.at) html += '<p>' + __('Lo actualizaste por última vez el {0}.', esc(new Date(d.at).toLocaleDateString())) + '</p>';
     html += '<label for="canHelp">' + __('¿Qué hacés? ¿En qué podés ayudar?') + '</label><span class="hint">' + __('Ej: diseño de producto, contactos en bancos, armo sociedades') + '</span><textarea id="canHelp" maxlength="300">' + esc(p.canHelp) + '</textarea>';
+    html += '<div class="grid"><div><label for="role">' + __('¿A qué te dedicás? (opcional)') + '</label><input type="text" id="role" maxlength="120" placeholder="' + esc(__('Ej: abogada, product manager')) + '" value="' + esc(p.role) + '"></div><div><label for="company">' + __('¿Dónde trabajás? (opcional)') + '</label><input type="text" id="company" maxlength="120" value="' + esc(p.company) + '"></div></div>';
     html += '<label for="seeks">' + __('¿Qué estás buscando ahora?') + '</label><span class="hint">' + __('Ej: clientes en Chile, un socio técnico, local en Palermo. Si no buscás nada, dejalo vacío.') + '</span><textarea id="seeks" maxlength="300">' + esc(p.seeks) + '</textarea>';
     html += '<label for="interests">' + __('¿Qué te interesa? (opcional)') + '</label><span class="hint">' + __('Ej: vinos, pádel, inteligencia artificial') + '</span><input type="text" id="interests" maxlength="300" value="' + esc(p.interests) + '">';
     html += '<div class="grid"><div><label for="city">' + __('Ciudad') + '</label><input type="text" id="city" maxlength="80" value="' + esc(p.city) + '"></div><div><label for="country">' + __('País') + '</label><input type="text" id="country" maxlength="80" value="' + esc(p.country) + '"></div></div>';
-    if (d.spread) html += '<label class="check"><input type="checkbox" id="share"' + (d.profile && !d.shared ? '' : ' checked') + '><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo teléfono o mail. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
+    if (d.spread) html += '<label class="check"><input type="checkbox" id="share" checked><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo teléfono o mail, y cada uno decide si lo usa. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
     html += '<label class="check"><input type="checkbox" id="noOffer"' + (p.noOffer ? ' checked' : '') + '><span>' + __('No quiero que me propongan presentaciones') + '</span></label>';
     html += '<div class="btns"><button class="yes" id="save">' + __('Guardar') + '</button></div><div id="msg" role="status" aria-live="polite"></div>';
     html += '<p class="fine">' + __('Lo que escribas acá reemplaza lo que tenían anotado de vos en estos campos. No ves ni cambiás sus notas.') + '</p>';
@@ -69,7 +70,7 @@ button:disabled{opacity:.6}
     m.innerHTML = html;
     var val = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
     document.getElementById('save').addEventListener('click', function () {
-      var body = { canHelp: val('canHelp'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked };
+      var body = { canHelp: val('canHelp'), role: val('role'), company: val('company'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked };
       if (document.getElementById('share')) body.share = document.getElementById('share').checked;
       lock(true);
       post(body).then(function () { done(__('¡Listo!'), __('Gracias. Cuando cambie algo, volvé a este mismo link.')); })
@@ -79,7 +80,7 @@ button:disabled{opacity:.6}
     if (f) f.addEventListener('click', function () {
       if (!confirm(__('¿Borrar lo que cargaste? Vuelve a quedar lo que tenían anotado de vos.'))) return;
       lock(true);
-      post({ forget: true }).then(function () { done(__('Borrado'), __('Ya no queda nada de lo que cargaste.')); })
+      post({ forget: true }).then(function () { done(__('Borrado'), __('Acá volvió a quedar lo que tenían anotado de vos, y ya no se comparte.')); })
         .catch(function (err) { document.getElementById('msg').textContent = err.message; lock(false); });
     });
   }).catch(function (err) { done(__('Ups'), esc(err.message)); });

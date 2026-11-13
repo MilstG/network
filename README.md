@@ -250,20 +250,22 @@ Lo que busca cada persona envejece, y es el dato que más pesa en las sugerencia
 **Cómo llega el link**
 - Desde la ficha de un contacto, **Que {nombre} complete su ficha**: un mensaje listo para WhatsApp con un link `/ficha/…`. El mismo link sirve siempre (vuelve cuando cambie algo); **Cambiar el link** lo renueva y el anterior deja de andar.
 - Desde el link de una intro (`/si/…`): después de responder, la persona puede tocar **Completar mi ficha**.
+- Cuando lo que busca se pone viejo: en *Tu minuto de la semana* ("¿Sigue buscando…?") y en el *Repaso* está **Que lo cuente {nombre}**. Si ya lo había contado, el mensaje le pregunta si sigue igual.
 
 **Qué ve y qué carga la persona**
-- Qué hace, qué busca ahora, qué le interesa, ciudad y país. Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes.
+- Qué hace, a qué se dedica y dónde trabaja (opcionales), qué busca ahora, qué le interesa, ciudad y país. Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes por este mismo link (nunca con lo que contó por el link de otra red).
 - Puede tildar *No quiero que me propongan presentaciones* (lo mismo que `/no-ofrecer`) y **Borrar lo que cargué**.
 
 **Qué pasa en tu red**
-- Lo que carga reemplaza esos campos en su ficha; lo que tenías queda guardado. "Ahora busca" vacío quiere decir "no busco nada". Lo que busca y el perfil quedan al día (vigencia), entra en las sugerencias y Claude lo vuelve a etiquetar.
+- Lo que carga reemplaza esos campos en su ficha (a qué se dedica va al primer rubro); lo que tenías queda guardado. "Ahora busca" vacío quiere decir "no busco nada". Lo que busca y el perfil quedan al día (vigencia), entra en las sugerencias y Claude lo vuelve a etiquetar.
 - Te llega un aviso y queda como novedad ("Contó que ahora busca…"), una buena excusa para escribirle.
 - En la ficha se ve *✓ Lo contó {nombre} el…*, con **No usar lo que carga** para volver a lo tuyo (y **Volver a usarlo**).
 
 **En otras redes de la misma instalación**
-- Si la persona lo permite (viene tildado), lo que carga también les llega a las redes de esta instalación (tuya y de tus invitados) que la tienen con el mismo teléfono o mail, incluso a quien la agende después (una pasada por día). Solo por teléfono o mail, nunca por el nombre.
+- Si la persona lo permite (viene tildado), lo que carga también les llega a las redes de esta instalación (tuya y de tus invitados) que la tienen con el mismo teléfono o mail, incluso a quien la agende después (una pasada por día). Solo por teléfono (los últimos 10 dígitos: con menos no alcanza, porque los últimos 8 se repiten entre ciudades y países) o mail, nunca por el nombre.
+- En esas redes no se usa solo: quien la tiene ve *{nombre} contó qué hace y qué busca*, en su ficha y en Hoy, con **Usar** o **No usar** (lo que no se usa no se vuelve a proponer). Es que cualquiera que la tenga agendada con su teléfono podría haber armado un link y escrito por ella. *No me propongan presentaciones* sí se respeta enseguida, como en `/no-ofrecer`.
 - A la persona no se le dice quiénes ni cuántos la tienen; a esas redes no se les dice por quién llegó. Lo compartido se guarda con el teléfono y el mail como huellas (SHA-256), no en claro.
-- Si borra lo que cargó, se borra en todas las redes y vuelve lo que cada una tenía anotado.
+- Si borra lo que cargó, en la red de ese link vuelve lo que tenía anotado, deja de compartirse y se retira de las redes donde esperaba el OK. Donde ya lo usaron queda: es de esa red (si no, cualquiera con un link de otra red podría borrarlo).
 
 **Lo que hay que saber:** quien tenga el link puede escribir en esa ficha, como con los links de intros. Si se reenvía a otra persona, **Cambiar el link** lo corta, y en cada red **No usar lo que carga** lo deja sin efecto.
 

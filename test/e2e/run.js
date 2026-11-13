@@ -81,6 +81,8 @@ const mock = http.createServer((req, res) => {
 });
 
 const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
+// el día de hoy para el servidor (APP_TZ): de 21 a 24 h en Buenos Aires, en UTC ya es mañana
+const appDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'America/Argentina/Buenos_Aires' }).format(new Date());
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
@@ -671,6 +673,34 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       if (gi) await msend('DELETE', '/api/intro/' + gi.id);
       const anon = (u) => fetch(U + u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ks: ['0123456789abcdef'], k: '0123456789abcdef', member: vm.member, id: 0, ok: true }) }).then((r) => r.status);
       ok((await anon('api/ext/same')) === 401 && (await anon('api/ext/ask')) === 401 && (await anon(`api/ext/ask/${ask.id}/answer`)) === 401, 'sin sesión no se puede contestar "es la misma" ni pedir o contestar una intro'); }
+    { // reclamá tu ficha entre redes: lo que llega por el link de otra red espera el OK; nadie lee ni borra lo de otro lado
+      const pub = (tok, body) => fetch(U + 'api/public/ficha/' + tok, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
+      const mine = await api('POST', '/api/contact', { name: 'Rita Reclamo', closeness: 3, company: 'Banco Viejo', seeks: 'nada', methods: [{ type: 'whatsapp', value: '+54 9 11 5555 9911' }] });
+      const hers = (await msend('POST', '/api/contact', { name: 'Rita R.', closeness: 3, seeks: 'lo que anotó la invitada', methods: [{ type: 'phone', value: '11 5555-9911' }] })).body;
+      const short = (await msend('POST', '/api/contact', { name: 'Otra Rita', closeness: 3, seeks: 'otra cosa', methods: [{ type: 'phone', value: '5555-9911' }] })).body;
+      const l1 = await api('POST', `/api/contacts/${mine.id}/claim`, {});
+      ok(l1.spread === true && (await msend('POST', `/api/contacts/${short.id}/claim`, {})).body.spread === false, 'un teléfono con menos de 10 dígitos no alcanza para decir que es la misma persona en otra red');
+      await pub(l1.token, { canHelp: 'diseño de producto', role: 'product manager', company: 'Fintech Nueva', seeks: 'clientes en Chile', share: true });
+      let ownC = (await data()).contacts.find((c) => c.id === mine.id); let gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
+      const sC = (await mget('/api/all')).body.contacts.find((c) => c.id === short.id);
+      ok(ownC.seeks === 'clientes en Chile' && ownC.company === 'Fintech Nueva' && ownC.rubros?.[0]?.name === 'product manager', 'en la red del link se usa enseguida, también dónde trabaja y a qué se dedica');
+      ok(gC.seeks === 'lo que anotó la invitada' && gC.selfPending?.seeks === 'clientes en Chile' && sC.seeks === 'otra cosa' && !sC.selfPending, 'en otra red no se usa solo: queda para que su dueña diga si lo usa (y a la de 8 dígitos no le llega)');
+      const l2 = (await msend('POST', `/api/contacts/${hers.id}/claim`, {})).body; const g = await pub(l2.token);
+      ok(g.profile === null && !JSON.stringify(g).includes('Chile') && !('shared' in g), 'el link de otra red no muestra lo que contó por otro lado');
+      await mp.goto(U + '#/contacto/' + hers.id); await mp.reload(); await mp.waitForTimeout(900);
+      ok(await mp.locator('[data-act=selfpend][data-v=use]').count() === 1, 'la ficha muestra lo que llegó por otro lado con "Usar" y "No usar"');
+      await mp.click('[data-act=selfpend][data-v=use]'); await mp.waitForTimeout(700);
+      gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
+      ok(gC.seeks === 'clientes en Chile' && !gC.selfPending && !!gC.self, 'con "Usar" pasa a su ficha (y lo anterior queda para volver atrás)');
+      await pub(l2.token, { canHelp: 'me hago pasar', seeks: 'algo falso', share: true }); // la invitada, por el link de su red
+      ownC = (await data()).contacts.find((c) => c.id === mine.id);
+      ok(ownC.seeks === 'clientes en Chile' && ownC.selfPending?.seeks === 'algo falso', 'quien escribe por el link de otra red no pisa lo tuyo: te queda para decidir');
+      ownC = await api('POST', `/api/contacts/${mine.id}/self`, { pending: 'drop' });
+      ok(!ownC.selfPending && ownC.seeks === 'clientes en Chile' && !!ownC.selfDeclined, '"No usar" lo descarta y no se vuelve a proponer');
+      await pub(l1.token, { forget: true });
+      gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id); ownC = (await data()).contacts.find((c) => c.id === mine.id);
+      ok(ownC.seeks === 'nada' && ownC.company === 'Banco Viejo' && gC.seeks === 'algo falso', 'borrar desde un link vuelve atrás en esa red, pero no le borra a otra lo que ya aceptó');
+      await api('DELETE', `/api/contact/${mine.id}?hard=1`); for (const x of [hers, short]) await msend('DELETE', `/api/contact/${x.id}?hard=1`); }
     { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
       const before = vm.people.length;
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
@@ -1099,7 +1129,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
       await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
-      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === days(0)), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === appDay()), 'al confirmar sube a los tildados y no toca al que destildaste');
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
       await p.goto(U + '#/agentes'); await wait(1200);
       const card = p.locator('.card:has-text("Puede ofrecer a")');

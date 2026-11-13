@@ -241,21 +241,33 @@ function makeSealer(secret) {
 // La persona escribe qué ofrece, qué busca y qué le interesa desde su link (/ficha/…). Eso pisa lo que tenía anotado
 // quien la agendó, pero lo anterior queda en self.prev para volver atrás. "Ahora busca" se aplica aunque venga vacío:
 // dejarlo en blanco es decir "no busco nada"; lo demás solo si escribió algo.
-const SELF_FIELDS = ['canHelp', 'seeks', 'interests', 'city', 'country'];
-const SELF_MAX = { canHelp: 300, seeks: 300, interests: 300, city: 80, country: 80 };
+const SELF_FIELDS = ['canHelp', 'seeks', 'interests', 'city', 'country', 'company', 'role'];
+const SELF_MAX = { canHelp: 300, seeks: 300, interests: 300, city: 80, country: 80, company: 120, role: 120 };
 function cleanSelf(b) {
   const out = {}; for (const k of SELF_FIELDS) out[k] = String((b && b[k]) || '').replace(/\s+/g, ' ').trim().slice(0, SELF_MAX[k]);
   out.noOffer = !!(b && b.noOffer); return out;
 }
+// "A qué se dedica" vive en el primer rubro: su rol, o su nombre si no tiene rol
+const roleOf = (d) => { const r = ((d && d.rubros) || [])[0]; return r ? String(r.role || r.name || '') : ''; };
+const selfValue = (d, k) => (k === 'role' ? roleOf(d) : String((d && d[k]) || ''));
 // Devuelve los datos nuevos del contacto, o null si no hay nada que cambiar (lo apagó quien lo agendó, o ya tiene esto o algo más nuevo).
 // event(changed): texto de la novedad para la ficha (o '' para no sumar ninguna)
 function applySelf(data, profile, at, event) {
   if (!data || data.selfOff || data.deletedAt) return null;
   if (data.self && String(data.self.at || '') >= String(at)) return null;
-  const prev = data.self ? data.self.prev || {} : Object.fromEntries(SELF_FIELDS.map((k) => [k, data[k] || '']));
+  // lo que tenía anotado quien la agendó, para volver atrás (lo que todavía no estaba guardado se guarda ahora)
+  const prev = { ...(data.self ? data.self.prev || {} : {}) };
   const out = { ...data }; const changed = [];
   for (const k of SELF_FIELDS) {
     const v = profile[k] || ''; if (!v && k !== 'seeks') continue;
+    if (k === 'role') {
+      if (!('rubros' in prev)) prev.rubros = JSON.parse(JSON.stringify(data.rubros || []));
+      if (core.norm(roleOf(out)) !== core.norm(v)) changed.push(k);
+      const rs = (out.rubros || []).map((r) => ({ ...r }));
+      if (rs.length) rs[0] = rs[0].name ? { ...rs[0], role: v } : { ...rs[0], name: v }; else rs.push({ name: v, role: '' });
+      out.rubros = rs; continue;
+    }
+    if (!(k in prev)) prev[k] = data[k] || '';
     if (core.norm(out[k] || '') !== core.norm(v)) changed.push(k);
     out[k] = v;
   }
@@ -263,17 +275,22 @@ function applySelf(data, profile, at, event) {
   out.seeksAt = day; out.reviewedAt = day; // lo dijo la persona: está al día
   if (profile.noOffer && !out.noOffer) { out.noOffer = true; out.noOfferBy = 'pedido propio'; changed.push('noOffer'); }
   if (!profile.noOffer && out.noOffer && out.noOfferBy === 'pedido propio' && data.self?.noOffer) { delete out.noOffer; delete out.noOfferBy; }
+  delete out.selfPending; // lo que llegó por otro lado queda superado por esto
   out.self = { ...Object.fromEntries(SELF_FIELDS.map((k) => [k, profile[k] || ''])), noOffer: !!profile.noOffer, at, prev };
   const text = event ? event(changed) : '';
   if (text) out.events = [...(data.events || []), { text, date: day, at: day, src: 'self' }];
   return out;
 }
 // Deja la ficha como la tenía quien la agendó. Lo de "no me propongan" se respeta igual: borrar el perfil no es pedir que lo ofrezcan.
+// Solo se devuelve lo que se había guardado: un campo que la persona nunca tocó queda como está.
 function forgetSelf(data) {
   if (!data || !data.self) return null;
   const out = { ...data }; const prev = data.self.prev || {};
-  for (const k of SELF_FIELDS) out[k] = prev[k] || '';
+  for (const k of SELF_FIELDS) if (k !== 'role' && k in prev) out[k] = prev[k] || '';
+  if ('rubros' in prev) out.rubros = prev.rubros;
   delete out.self; return out;
 }
+// ¿Lo que cuenta la persona dice algo distinto de lo que ya tiene la ficha? (para no proponer un cambio que no cambia nada)
+const selfDiffers = (data, profile) => SELF_FIELDS.some((k) => (profile[k] || (k === 'seeks' && selfValue(data, k)) ? core.norm(selfValue(data, k)) !== core.norm(profile[k] || '') : false));
 
-module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

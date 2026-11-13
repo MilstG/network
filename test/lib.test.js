@@ -149,7 +149,7 @@ test('cifrado: los campos sensibles van cifrados a la base y vuelven en claro', 
 test('reclamá tu ficha: lo que carga la persona pisa lo anotado y se puede deshacer', () => {
   const c = { name: 'Paula', canHelp: 'contactos en bancos', seeks: 'socio', interests: 'pádel', city: 'Rosario', events: [] };
   const p = lib.cleanSelf({ canHelp: '  diseño   de producto ', seeks: '', interests: '', city: '', country: 'Argentina', extra: 'x' });
-  assert.deepEqual(p, { canHelp: 'diseño de producto', seeks: '', interests: '', city: '', country: 'Argentina', noOffer: false });
+  assert.deepEqual(p, { canHelp: 'diseño de producto', seeks: '', interests: '', city: '', country: 'Argentina', company: '', role: '', noOffer: false });
   const out = lib.applySelf(c, p, '2026-11-12T10:00:00Z', (ch) => ch.join(','));
   assert.equal(out.canHelp, 'diseño de producto');
   assert.equal(out.seeks, '', '"ahora busca" vacío es "no busco nada"');
@@ -166,6 +166,22 @@ test('reclamá tu ficha: lo que carga la persona pisa lo anotado y se puede desh
   const back = lib.forgetSelf(again);
   assert.equal(back.canHelp, 'contactos en bancos'); assert.equal(back.seeks, 'socio'); assert.equal(back.self, undefined);
   assert.equal(lib.forgetSelf(c), null);
+});
+
+test('reclamá tu ficha: empresa y a qué se dedica, y volver atrás deja lo anotado', () => {
+  const c = { name: 'Paula', company: 'Banco Viejo', rubros: [{ name: 'Finanzas', role: 'analista' }, { name: 'Docencia' }] };
+  const out = lib.applySelf(c, lib.cleanSelf({ canHelp: 'x', company: 'Fintech Nueva', role: 'product manager' }), '2026-11-12T10:00:00Z');
+  assert.equal(out.company, 'Fintech Nueva'); assert.deepEqual(out.rubros, [{ name: 'Finanzas', role: 'product manager' }, { name: 'Docencia' }]);
+  assert.equal(lib.selfValue(out, 'role'), 'product manager');
+  const back = lib.forgetSelf(out); assert.equal(back.company, 'Banco Viejo'); assert.deepEqual(back.rubros, c.rubros);
+  const none = lib.applySelf({ name: 'Leo' }, lib.cleanSelf({ canHelp: 'x', role: 'escribano' }), '2026-11-12T10:00:00Z');
+  assert.deepEqual(none.rubros, [{ name: 'escribano', role: '' }], 'sin rubro, lo que cuenta pasa a ser el rubro');
+  assert.deepEqual(lib.forgetSelf(none).rubros, []);
+  // una ficha cargada antes de estos campos: volver atrás no le borra la empresa a quien la agendó
+  const legacy = { name: 'Ana', company: 'Acme', canHelp: 'propio', self: { canHelp: 'propio', at: '2026-01-01T00:00:00Z', prev: { canHelp: 'anotado' } } };
+  assert.equal(lib.forgetSelf(legacy).company, 'Acme');
+  assert.ok(lib.selfDiffers({ seeks: 'socio' }, lib.cleanSelf({ seeks: 'inversor' }))); assert.ok(!lib.selfDiffers({ seeks: 'Socio' }, lib.cleanSelf({ seeks: 'socio' })));
+  assert.ok(lib.selfDiffers({ seeks: 'socio' }, lib.cleanSelf({ canHelp: '' })), '"ahora busca" vacío también es un cambio');
 });
 
 test('reclamá tu ficha: "no me propongan" se prende y se apaga solo si lo pidió la persona', () => {
