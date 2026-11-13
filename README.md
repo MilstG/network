@@ -203,12 +203,26 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Quien organiza ve tu red, sin nombres, y lo podés apagar:** como con una invitación personal, quien organiza ve de cada contacto la empresa, el rubro, qué ofrece, la ciudad y la cercanía (nunca nombres, teléfonos, mails, notas ni privados), para poder pedirte intros. A diferencia de la invitación personal, cada miembro lo apaga cuando quiere en Ajustes → Tu cuenta → *Dejar de mostrarle mi red*: desde ahí quien organiza no ve nada (ni cuántos contactos tiene; en Administración figura "dejó de mostrarte su red") hasta que lo vuelve a prender (le llega un aviso). La página del link lo explica antes de crear la cuenta.
 - **Entre miembros nadie ve la red de nadie:** alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*.
 - **El primer minuto:** quien se suma a una instalación con PRO no arranca por el recorrido sino por *¿A quién necesitás llegar?* (con ejemplos para tocar), y su pedido sale en el momento a los agentes de su gente. Después le propone traer su agenda, "para que tu agente también pueda ayudar a los demás". Se ve una vez, en sus primeras dos semanas; el recorrido sigue en Hoy y Ajustes.
+- **Sin vueltas:** quien administra el servidor tiene acceso técnico a la base (y a la llave `DATA_KEY`, si los datos van cifrados). La página para sumarse lo dice así, y dice si los datos van cifrados o no.
 - En la red de quien organiza, cada persona que se suma queda como *Conocido* en la lista `comunidad` (no se conocen por eso), y en la suya quien organiza también queda como *Conocido*.
 - Con el cupo lleno, el link deja de servir. Crear otro link anula el anterior; anularlo no saca a nadie.
+- **La app enfocada:** quien entra por la comunidad ve lo que lleva a su primera presentación: Hoy, *Llegar* (la red de agentes), su red y Conectar. Mesa, árbol, Dinámicas, Ideas, viajes, eventos y objetivos no aparecen (sus datos no cambian). Hoy le muestra *Tu agente en un minuto*: traer la agenda, contar qué hacen sus más cercanos (con 3 alcanza) y pedir su primera presentación. Cada paso se tilda solo y lleva al siguiente.
+- **Un pedido no le llega a todo el mundo:** en una comunidad grande, cada búsqueda le pregunta solo a los 8 agentes de la instalación con más chance de ayudar (confianza, cercanía y cuántos de su red encajan). Al resto no le llega ningún aviso. Con 200 personas de 300 contactos cada una, una búsqueda tarda alrededor de un segundo.
+- **Así crece la red:** a quien presentan por la red de agentes, después de decir que sí, se le ofrece tener su propio agente en la comunidad (si hay lugar). Se suma con su nombre ya puesto, y en su red nueva ya están quien la presentó y quien la buscaba.
+
+**Que me encuentren a mí**
+- En *Red de agentes* → *Que me encuentren a mí*, cada uno puede contar en una línea en qué puede ayudar (apagado hasta que lo prende). Cuando un pedido encaja con eso, le llega: "Alguien busca a alguien como vos".
+- Dos permisos, como en una presentación: primero, si quiere que quien busca sepa que puede ayudar (ve su nombre). Después, solo si lo eligen, si le pasan su mail para que le escriba. Se decide desde el aviso o el link de un toque.
+- Solo mira lo que la persona escribió de sí. Nunca sus contactos. Le llega como mucho a 3 personas por pedido.
+
+**Recibos de presentación**
+- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, a quién conoció, el tema y las fechas.
+- Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
+- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
 
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.
-- Al lado, lo que la mueve: cuánto tarda un pedido en llegar a que lo presenten (mediana, meta: menos de 48 h), qué parte de quienes tienen que decidir contestan a tiempo, y cuántas búsquedas encontraron un camino (últimos 30 días).
+- Al lado, lo que la mueve: cuánto tarda un pedido en llegar a que lo presenten (mediana, meta: menos de 48 h), qué parte de quienes tienen que decidir contestan a tiempo, cuántas búsquedas encontraron un camino y, de los presentados que dijeron que sí, cuántos se sumaron con su propio agente (últimos 30 días).
 - Son solo cuentas: nunca quién pidió, a quién ni qué.
 
 **Tu agente, tus reglas**

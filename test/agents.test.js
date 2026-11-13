@@ -147,6 +147,34 @@ test('pulso: intros con fruto por semana, del pedido al sí, y quién contesta a
   assert.equal(p.quests, 5); assert.equal(p.withPath, 2);
   assert.equal(A.weekStart(Date.parse('2026-11-15T23:00:00Z')), Date.parse('2026-11-09T00:00:00Z')); // las semanas arrancan el lunes
 });
+
+test('pulso: de los presentados que dijeron que sí, cuántos se sumaron (el circuito que hace crecer la red)', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z'); const at = (h) => new Date(now - h * 3600e3).toISOString();
+  const Q = [
+    { from: 'u1', at: at(50), offers: [{ id: 1, holder: 'u2', state: 'hecha', targetYesAt: at(40), joinedAt: at(39) }, { id: 2, holder: 'u3', state: 'aceptada', targetYesAt: at(30) }] },
+    { from: 'u2', at: at(24 * 40), offers: [{ id: 1, holder: 'u1', state: 'fruto', targetYesAt: at(24 * 39), joinedAt: at(24 * 39) }] }, // hace más de 30 días: no cuenta
+    { from: 'u3', at: at(10), offers: [{ id: 1, holder: 'u1', state: 'aceptada' }] }, // todavía no dijo que sí
+  ];
+  const p = A.pulse(Q, now);
+  assert.equal(p.saidYes, 2); assert.equal(p.joined, 1); assert.equal(p.joinRate, 50);
+  assert.equal(A.pulse([], now).joinRate, null);
+  assert.equal(A.MAX_ASK, 8);
+});
+
+test('recibos: firmados por la instalación; cambiar una letra o usar otra clave los invalida', () => {
+  const crypto = require('crypto'); const pem = (k) => ({ pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }) });
+  const a = pem(crypto.generateKeyPairSync('ed25519')), b = pem(crypto.generateKeyPairSync('ed25519'));
+  const payload = { type: A.RECEIPT_TYPE, v: 1, id: 'rc_x', from: 'Cami', connector: 'Dino', via: [], to: 'Fer', topic: 'legal', introducedOn: '2026-11-10', confirmedOn: '2026-11-12', outcome: 'dio fruto' };
+  const r = A.signReceipt(a.priv, payload);
+  assert.deepEqual(A.verifyReceipt(a.pub, r), payload);
+  assert.equal(A.verifyReceipt(b.pub, r), null); // otra instalación
+  const [body, sig] = r.split('.'); const forged = Buffer.from(Buffer.from(body, 'base64url').toString().replace('Dino', 'Dina')).toString('base64url') + '.' + sig;
+  assert.equal(A.verifyReceipt(a.pub, forged), null); // cambiar quién conectó rompe la firma
+  assert.equal(A.verifyReceipt(a.pub, A.signReceipt(a.priv, { ...payload, type: 'otra-cosa' })), null); // solo recibos de presentación
+  assert.equal(A.verifyReceipt(a.pub, 'basura'), null);
+  assert.ok(!('amount' in payload) && !('value' in payload)); // no dice montos
+});
+
 test('"¿conocés a alguien?": qué cuenta como un contacto sin datos', () => {
   assert.equal(A.blankProfile({ name: 'Raúl', methods: [{ type: 'phone', value: '1155550000' }] }), true, 'solo nombre y teléfono');
   assert.equal(A.blankProfile({ name: 'Raúl Plomero' }), false, 'una pista en el nombre ya alcanza para buscar');

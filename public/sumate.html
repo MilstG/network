@@ -46,7 +46,8 @@ button:disabled{opacity:.6}
 (function () {
   var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
-  fetch('/api/public/invite/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Esta invitación ya no sirve')); return j; }); }).then(function (d) {
+  var via = new URLSearchParams(location.search).get('via') || ''; // llegó desde una presentación de la red de agentes
+  fetch('/api/public/invite/' + encodeURIComponent(token) + (via ? '?via=' + encodeURIComponent(via) : '')).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Esta invitación ya no sirve')); return j; }); }).then(function (d) {
     var from = esc(d.from), f1 = esc(String(d.from).split(/\s+/)[0]);
     var com = d.community ? esc(d.community) : '';
     // Comunidad: un link para todo un grupo. Quien organiza ve la red de cada uno sin nombres (se puede apagar); entre
@@ -57,9 +58,9 @@ button:disabled{opacity:.6}
       + `<div class="pt a">${__('<b>Los demás miembros no ven tu red</b>Cuando alguien busca a una persona, tu agente solo puede contestar "hay un camino", y antes te pregunta.')}</div>`
       + `<div class="pt b">${__('<b>Vos decidís</b>Presentar a alguien siempre lo decidís vos, con un toque, y la persona presentada también tiene que decir que sí. Recién ahí se comparten los nombres.')}</div>`
       + `<div class="pt c">${__('<b>Lo que sí se ve</b>Tu nombre, para quien te pide o te hace una presentación. Y quien organiza ve cuántas presentaciones salen en la comunidad, no quiénes.')}</div>`
-      + `<div class="foot">${__('Tus datos se guardan en el servidor de')} ` + f1 + `${__('. Podés bajarlos o borrar tu cuenta cuando quieras.')}</div></div>`
+      + `<div class="foot">${d.sealed ? __('Tus datos se guardan cifrados en el servidor de {0}. Quien administra ese servidor tiene la llave, así que tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', f1) : __('Tus datos se guardan en el servidor de {0}, sin cifrar. Quien administra ese servidor tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', f1)}</div></div>`
       + `<form id="f" novalidate><label class="chk"><input type="checkbox" id="ok"><span>${__('Leí y acepto cómo funciona la comunidad')}</span></label>`
-      + `<label for="name">${__('Tu nombre')}</label><input type="text" id="name" autocomplete="name" value="">`
+      + `<label for="name">${__('Tu nombre')}</label><input type="text" id="name" autocomplete="name" value="` + esc(d.name) + '">'
       + `<label for="email">${__('Tu mail (con este entrás)')}</label><input type="email" id="email" autocomplete="username" inputmode="email">`
       + `<label for="pw">${__('Elegí una contraseña (8 caracteres o más)')}</label><input type="password" id="pw" autocomplete="new-password">`
       + `<button type="submit">${__('Sumarme')}</button><div id="msg" role="alert"></div></form>`;
@@ -81,7 +82,7 @@ button:disabled{opacity:.6}
       ev.preventDefault(); msg.textContent = '';
       if (!document.getElementById('ok').checked) { msg.textContent = __('Para crear tu cuenta tenés que aceptar el aviso.'); document.getElementById('ok').focus(); return; }
       var btn = f.querySelector('button'); btn.disabled = true;
-      fetch('/api/public/invite/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ accept: true, name: document.getElementById('name').value.trim(), email: document.getElementById('email').value.trim(), password: document.getElementById('pw').value }) })
+      fetch('/api/public/invite/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ via: via, accept: true, name: document.getElementById('name').value.trim(), email: document.getElementById('email').value.trim(), password: document.getElementById('pw').value }) })
         .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo crear la cuenta')); }); })
         .then(function () { try { ['red.queue', 'red.tmpmap', 'red.jobs'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {} location.href = '/'; })
         .catch(function (err) { msg.textContent = err.message; btn.disabled = false; });

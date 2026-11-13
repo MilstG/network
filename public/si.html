@@ -45,8 +45,22 @@ button:disabled{opacity:.6}
 (function () {
   var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var D = {};
+  // Te presentaron por la red de agentes y dijiste que sí: podés tener tu propio agente, en la misma comunidad
+  function joinCard() {
+    if (!D.join) return '';
+    return `<div class="card"><div class="who" style="font-size:17px">${__('¿Querés tu propio agente?')}</div><div class="why">${__('Sumate a {0}. Cuando necesites llegar a alguien, tu agente les pregunta a los de la comunidad, y los demás miembros no ven tu red. Te lleva un minuto.', esc(D.join))}</div><div class="btns"><button class="yes" id="join">${__('Sumarme a {0}', esc(D.join))}</button></div></div>`;
+  }
+  document.addEventListener('click', function (ev) {
+    var j = ev.target.closest && ev.target.closest('#join'); if (!j) return;
+    (function () {
+      j.disabled = true;
+      fetch('/api/public/optin/' + encodeURIComponent(token) + '/join', { method: 'POST' }).then(function (r) { return r.json().then(function (x) { if (!r.ok) throw new Error(x.error || __('No se pudo enviar')); return x; }); })
+        .then(function (x) { location.href = x.path; }).catch(function (err) { j.disabled = false; j.textContent = err.message; });
+    })();
+  });
   function done(answer) {
-    m.innerHTML = '<div class="done"><h1>' + (answer === 'si' ? __('¡Genial!') : __('Entendido')) + '</h1><p>' + (answer === 'si' ? __('Ya le avisé. En breve los presento.') : __('Gracias por avisar. Queda acá.')) + '</p></div>'
+    m.innerHTML = (answer === 'si' ? joinCard() : '') + '<div class="done"><h1>' + (answer === 'si' ? __('¡Genial!') : __('Entendido')) + '</h1><p>' + (answer === 'si' ? __('Ya le avisé. En breve los presento.') : __('Gracias por avisar. Queda acá.')) + '</p></div>'
       + `<div class="card"><div class="who" style="font-size:17px">${__('¿Querés contar vos qué hacés y qué buscás?')}</div><div class="why">${__('Así las próximas presentaciones te sirven más. Te lleva un minuto.')}</div><div class="btns"><button class="no" id="ficha">${__('Completar mi ficha')}</button></div></div>`;
     var f = document.getElementById('ficha');
     f.addEventListener('click', function () {
@@ -56,12 +70,15 @@ button:disabled{opacity:.6}
     });
   }
   fetch('/api/public/optin/' + encodeURIComponent(token)).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no existe')); return j; }); }).then(function (d) {
-    var from = d.from ? esc(d.from) : __('Te');
+    D = d; var from = d.from ? esc(d.from) : __('Te');
     var html = `<h1>${__('Hola')}` + (d.you ? ' ' + esc(d.you) : '') + '!</h1><p>' + (d.from ? from + __(' te quiere presentar a alguien.') : __('Te quiero presentar a alguien.')) + '</p>';
+    if (d.answer === 'si') html = joinCard() + html; // volvió después de decir que sí: la invitación sigue ahí
     html += '<div class="card"><div class="who">' + esc(d.other.name) + '</div>' + (d.other.what || d.other.place ? '<div class="what">' + esc([d.other.what, d.other.place].filter(Boolean).join(' · ')) + '</div>' : '') + (d.why ? '<div class="why">' + esc(d.why) + '</div>' : '') + '</div>';
     var post = function (body) { return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); }); };
     if (d.agents) html += `<p class="prev">${__('Te llega porque alguien buscaba a una persona como vos y')} ` + (d.from ? from : __('quien te escribe')) + ` ${__('pensó en vos. Todavía no se compartió tu nombre ni ningún dato tuyo: eso pasa solo si decís que sí.')}</p>`;
     if (!d.open && d.done && d.agents) { // ya los presentaron: ¿sirvió?
+      // dio fruto: la persona presentada también tiene su copia del recibo
+      if (d.receipt) html += `<div class="card"><div class="who" style="font-size:17px">${__('Tu recibo de esta presentación')}</div><div class="why">${__('Prueba firmada de que esta presentación dio fruto. Solo la tienen quienes participaron; cualquiera la puede comprobar en {0}/recibo.', esc(location.origin))}</div><textarea readonly aria-label="${__('Recibo')}" style="min-height:70px;font-size:12px">${esc(d.receipt)}</textarea></div>`;
       if (d.outcome) { m.innerHTML = html + `<p>${__('Ya nos contaste cómo te fue. Gracias.')}</p>`; return; }
       m.innerHTML = html + `<p>${__('<b>¿Te sirvió esta presentación?</b> Tu respuesta ayuda a que solo te lleguen las que valen la pena.')}</p><div class="btns"><button class="yes" data-o="si">${__('Sí, sirvió')}</button><button class="no" data-o="no">${__('No mucho')}</button></div><div id="msg" role="status" aria-live="polite"></div>`;
       m.querySelectorAll('button[data-o]').forEach(function (b) { b.addEventListener('click', function () { m.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); post({ outcome: b.getAttribute('data-o') }).then(function () { m.innerHTML = `<div class="done"><h1>${__('Gracias')}</h1><p>${__('Anotado.')}</p></div>`; }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }); }); });

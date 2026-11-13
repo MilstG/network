@@ -454,6 +454,12 @@ const av = (c, cls = '') => `<div class="av ${cls}" style="background:${colorOf(
 const aiBadge = `<span class="tag ai-tag">${__('IA')}</span>`;
 const lockBadge = (c) => (c?.private ? `<span class="tag priv-tag" title="${__('Privado: no se comparte con Claude')}">${__('{0} privado', I.lock)}</span>` : '');
 
+// ---------------- comunidad: la app enfocada ----------------
+// Quien se sumó con el link de una comunidad ve lo que lo lleva a su primera presentación: Hoy, llegar a alguien, su red
+// y Conectar. El resto (mesa, árbol, Dinámicas, Ideas, viajes, eventos, objetivos) no aparece. Los datos no cambian.
+const focus = () => !!(S.me && S.me.community && S.me.pro);
+const FOCUS_HIDDEN = new Set(['dinamicas', 'ideas', 'mesa', 'arbol', 'viajes', 'viaje', 'eventos', 'evento', 'objetivos', 'objetivo']);
+
 // ---------------- router ----------------
 function route() { return (location.hash.replace(/^#\/?/, '') || 'hoy').split('/'); }
 function go(h) { if (location.hash === '#/' + h) render(); else location.hash = '#/' + h; }
@@ -461,15 +467,16 @@ window.addEventListener('hashchange', render);
 
 function shell(content, tab) {
   if (tab === 'form') return `<div class="wrap">${content}</div>`;
-  const tabs = [['hoy', __('Hoy'), I.today], ['red', __('Red'), I.red], ['dinamicas', __('Dinámicas'), I.din], ['conectar', __('Conectar'), I.con], ['ideas', 'Ideas', I.idea]];
+  const tabs = focus() ? [['hoy', __('Hoy'), I.today], ['agentes', __('Llegar'), I.search], ['red', __('Red'), I.red], ['conectar', __('Conectar'), I.con]] : [['hoy', __('Hoy'), I.today], ['red', __('Red'), I.red], ['dinamicas', __('Dinámicas'), I.din], ['conectar', __('Conectar'), I.con], ['ideas', 'Ideas', I.idea]];
   return `<div class="wrap has-nav">${content}</div>
   <button class="fab" data-act="fab" aria-label="${__('Agregar')}" title="${__('Agregar (N)')}">${I.plus}</button>
-  <nav class="nav" aria-label="${__('Secciones')}"><div class="nav-top"><div class="brand">Red</div><button class="btn primary full nav-add" data-act="fab">${__('{0}Agregar', I.plus)}</button></div>${tabs.map(([k, l, ic]) => `<button class="${tab === k ? 'on' : ''}" data-go="${k}"${tab === k ? ' aria-current="page"' : ''}>${ic}${l}</button>`).join('')}<div class="nav-sep"></div>${S.ai ? `<button class="nav-extra${tab === 'copiloto' ? ' on' : ''}" data-go="copiloto">${__('{0}Copiloto', I.spark)}</button>` : ''}${S.me && S.me.pro ? `<button class="nav-extra${tab === 'agentes' ? ' on' : ''}" data-go="agentes">${__('{0}Red de agentes', I.con)}</button>` : ''}<button class="nav-extra" data-go="buscar">${__('{0}Buscar', I.search)}</button><button class="nav-extra${tab === 'ajustes' ? ' on' : ''}" data-go="ajustes">${__('{0}Ajustes', I.gear)}</button></nav>`;
+  <nav class="nav" aria-label="${__('Secciones')}"><div class="nav-top"><div class="brand">Red</div><button class="btn primary full nav-add" data-act="fab">${__('{0}Agregar', I.plus)}</button></div>${tabs.map(([k, l, ic]) => `<button class="${tab === k ? 'on' : ''}" data-go="${k}"${tab === k ? ' aria-current="page"' : ''}>${ic}${l}</button>`).join('')}<div class="nav-sep"></div>${S.ai ? `<button class="nav-extra${tab === 'copiloto' ? ' on' : ''}" data-go="copiloto">${__('{0}Copiloto', I.spark)}</button>` : ''}${S.me && S.me.pro && !focus() ? `<button class="nav-extra${tab === 'agentes' ? ' on' : ''}" data-go="agentes">${__('{0}Red de agentes', I.con)}</button>` : ''}<button class="nav-extra" data-go="buscar">${__('{0}Buscar', I.search)}</button><button class="nav-extra${tab === 'ajustes' ? ' on' : ''}" data-go="ajustes">${__('{0}Ajustes', I.gear)}</button></nav>`;
 }
 const header = (title, right = '') => `<div class="row" style="justify-content:space-between;margin-bottom:8px"><button class="icon-btn" data-act="back" aria-label="${__('Volver')}">${I.back}</button><div class="b">${title}</div>${right || '<span style="width:44px"></span>'}</div>`;
 
 function render() {
-  const [p, id, sub] = route();
+  let [p, id, sub] = route();
+  if (focus() && FOCUS_HIDDEN.has(p)) { history.replaceState(null, '', '#/hoy'); p = 'hoy'; }
   if (allPeers().length && S.peerIdx?.key !== peerKey() && !S.peerBusy) { S.peerBusy = true; peerIndex().finally(() => { S.peerBusy = false; if (['contacto', 'quien', 'ajustes', 'extendida', 'buscar', 'red'].includes(route()[0])) render(); }); }
   if (p === 'voz') { history.replaceState(null, '', '#/hoy'); render(); if (S.ai) sheetVoiceContact(); return; }
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
@@ -485,7 +492,7 @@ function render() {
   if (p === 'red') afterRed(); else stopPlay();
   bindZoom();
   if (p === 'hoy') loadMeetings();
-  if (p === 'hoy' && window.RedTour) window.RedTour.auto(); // la primera vez, el recorrido arranca solo
+  if (p === 'hoy' && window.RedTour && !focus()) window.RedTour.auto(); // la primera vez, el recorrido arranca solo
   if ((p === 'hoy' || p === 'agentes' || p === 'bienvenida') && window.RedPro) window.RedPro.load(); // PRO: lo que espera tu respuesta en la red de agentes
   // aviso de "en 30 min tenés reunión": abre la ficha con el brief
   if (p === 'contacto' && sub === 'brief') { history.replaceState(null, '', '#/contacto/' + id); render.last = location.hash; const c = C(+id); if (S.ai && c && !c.private) openBrief(c.id); }
@@ -2540,6 +2547,27 @@ function obState() {
   const pct = Math.round((100 * (+steps.agenda + (steps.cercanos ? 1 : Math.min(done.length, OB_GOAL) / OB_GOAL) + +steps.encuentro + +steps.avisos)) / 4);
   return { cs, done, steps, pct, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.ob.off', false) || (steps.agenda && steps.cercanos && steps.encuentro) };
 }
+// De la comunidad: tres pasos hasta el primer pedido. Traer la agenda, contar qué hacen tus más cercanos (eso es lo que tu
+// agente puede ofrecer) y pedir algo. Cada paso se tilda solo, con lo que ya hiciste.
+function focusState() {
+  const R = K.agentReadiness(S.data.contacts, S.data.interactions); const cs = realContacts().filter((c) => !c.host);
+  const steps = { agenda: cs.length > 0, gente: R.ready >= 3, pedido: !!(S.pro && (S.pro.quests || []).length) || !!LS.get('red.focus.asked', false) };
+  return { R, cs, steps, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.focus.off', false) || Object.values(steps).every(Boolean) };
+}
+function focusCard() {
+  const f = focusState(); if (f.hidden) return '';
+  const name = typeof S.me.community === 'string' && S.me.community ? S.me.community : __('tu comunidad');
+  const cur = ['agenda', 'gente', 'pedido'].find((k) => !f.steps[k]); const tick = `<span class="ob-n ok">${I.check}</span>`;
+  const row = (k, n, title, sub, doneTxt, go) => f.steps[k] ? `<div class="ob-step done">${tick}<span class="grow small muted">${doneTxt}</span></div>`
+    : k === cur ? `<div class="ob-step cur"><span class="ob-n on">${n}</span><div class="grow"><div class="b">${title}</div><div class="small muted" style="line-height:1.4;margin:2px 0 10px">${sub}</div><button class="btn primary sm" data-go="${go}">${__('Empezar')}</button></div></div>`
+    : `<button class="ob-step clickable" data-go="${go}"><span class="ob-n">${n}</span><span class="grow"><span class="small b">${title}</span><br><span class="tiny muted">${sub}</span></span></button>`;
+  return `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Tu agente en un minuto')}</h2><span class="tiny muted">${__('{0} de 3', f.n)}</span></div>
+    <div class="small muted" style="line-height:1.45;margin:4px 0 8px">${__('En {0}, tu agente les pregunta a los de los demás si llegan a alguien. Los demás miembros no ven tu red.', esc(name))}</div>
+    ${row('agenda', 1, __('Traé tu agenda'), __('Desde Google, iCloud, LinkedIn o el teléfono. Se queda en tu red: no se comparte.'), __('Tu agenda · {0} contacto{1}', f.cs.length, f.cs.length === 1 ? '' : 's'), 'importar')}
+    ${row('gente', 2, __('Contá qué hacen tus más cercanos'), __('Con 3 alcanza. Es lo que tu agente puede ofrecer cuando alguien busca.'), __('Tu agente puede ofrecer a {0}', f.R.ready), 'cercanos')}
+    ${row('pedido', 3, __('Pedí tu primera presentación'), __('Escribí a quién necesitás llegar. Tu agente pregunta por vos.'), __('Primer pedido hecho'), 'agentes')}
+    <div class="row" style="justify-content:flex-end"><button class="btn sm" data-act="focusoff">${__('Ocultar')}</button></div></div>`;
+}
 function obCard() {
   const o = obState(); if (o.hidden) return '';
   const cur = ['agenda', 'cercanos', 'encuentro', 'avisos'].find((k) => !o.steps[k]);
@@ -2772,13 +2800,13 @@ function vHoy() {
     <div class="row m-only" style="gap:8px">${S.ai ? `<button class="icon-btn" data-go="copiloto" aria-label="${__('Copiloto')}">${I.spark}</button>` : ''}<button class="icon-btn" data-go="ajustes" aria-label="${__('Ajustes')}">${I.gear}</button><button class="icon-btn" data-go="buscar" aria-label="${__('Buscar')}">${I.search}</button></div></div>`;
   if (!S.data.contacts.length) return shell(b + `<p class="sub" style="margin-top:6px">${__('Acá vas a ver cada día a quién escribirle, qué quedó pendiente y a quién conviene presentar. Primero, armemos tu red.')}</p>` + seedBanner() + tourCard() + obCard(), 'hoy');
   b += `<div class="${S.ai ? 'grid4' : 'grid3'} capture">${S.ai ? `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Contar')}</span><small>${__('por voz')}</small></button><button class="card clickable cap" data-act="vcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('voz o texto')}</small></button><label class="card clickable cap">${I.camera}<span>${__('Foto')}</span><small>${__('de tarjeta')}</small><input type="file" accept="image/*" id="photo-in" class="hidden"></label>` : `<button class="card clickable cap" data-act="s-encuentro">${I.mic}<span>${__('Encuentro')}</span><small>${__('una charla')}</small></button><button class="card clickable cap" data-act="s-newcontact">${I.plus}<span>${__('Contacto')}</span><small>${__('nuevo')}</small></button>`}<button class="card clickable cap" data-act="newtask">${I.check}<span>${__('Pendiente')}</span><small>${__('con aviso')}</small></button></div>`;
-  b += sampleBanner() + obCard();
+  b += sampleBanner() + (focus() ? focusCard() : obCard());
   if (window.RedPro) b += window.RedPro.hoyBanner();
   b += closeBanner();
   b += seedBanner() + seedNews();
   if (inbox) b += `<button class="banner" data-go="bandeja">${__('<b>{0}</b> para registrar (calendario, chats, atajos y mails) →', inbox)}</button>`;
   b += meetingsBlock();
-  const ck = goalCards() + rondaCard() + checkinCard();
+  const ck = (focus() ? '' : goalCards()) + rondaCard() + checkinCard(); // en la comunidad no hay objetivos: esa pantalla no aparece
   b += `<div class="section">${items.length ? __('Para hoy · {0}', items.length) : __('Para hoy')}</div>` + ck;
   b += items.length ? items.map(hoyCard).join('') : `<div class="empty">${__('Todo al día. Buen momento para')} <span class="clickable" style="color:var(--teal)" data-go="conectar">${__('hacer una intro')}</span>.</div>`;
   if (soon.length) b += `<div class="section">${__('Esta semana · {0}', soon.length)}</div>` + soon.map((t) => taskRow(t, { snooze: false })).join('');
@@ -3461,10 +3489,11 @@ document.addEventListener('click', async (e) => {
     // primeros pasos, glosario y mapa simple
     case 'glos': return sheetGlos(d.v);
     case 'mapadv': S.mapAdv = true; return render();
-    case 'obenough': LS.set('red.ob.enough', true); S.cercOrder = null; toast(__('Con eso alcanza para arrancar')); return go('hoy');
-    case 'cercdone': S.cercOrder = null; return go('hoy');
+    case 'obenough': LS.set('red.ob.enough', true); S.cercOrder = null; toast(__('Con eso alcanza para arrancar')); return go(focus() && !focusState().steps.pedido ? 'agentes' : 'hoy');
+    case 'cercdone': S.cercOrder = null; return go(focus() && !focusState().steps.pedido ? 'agentes' : 'hoy');
     case 'closereview': return sheetClose();
     case 'closelater': LS.set('red.close.later', addDays(today(), 7)); closeSheet(); return render();
+    case 'focusoff': LS.set('red.focus.off', true); return render();
     case 'obskip': LS.set('red.ob.avisos', true); return render();
     case 'obhide': LS.set('red.ob.off', true); render(); return toast(__('Guía oculta'), { label: __('Deshacer'), fn: () => { LS.set('red.ob.off', false); render(); } });
     case 'cercpick': S.cercOpen = +d.id || null; render(); if (S.cercOpen && matchMedia('(pointer:fine)').matches) document.getElementById('cq-help')?.focus(); return;
@@ -3794,7 +3823,7 @@ document.addEventListener('click', async (e) => {
         const list = S.importList.filter((x) => x.on).map(({ dup, on, ...c }) => ({ ...c, closeness: close, tags: tag ? [tag] : [], metAt: today() }));
         const r = await api('POST', '/api/contacts/bulk', { contacts: list }); S.data.contacts.push(...r.created); S.importList = null; invalidate();
         toast(__('{0} contactos importados', r.created.length));
-        if (!obState().steps.cercanos && !LS.get('red.ob.off', false)) { S.cercOpen = null; go('cercanos'); break; } // primeros pasos: elegir a los más cercanos
+        if (focus() || (!obState().steps.cercanos && !LS.get('red.ob.off', false))) { S.cercOpen = null; go('cercanos'); break; } // primeros pasos: elegir a los más cercanos
         S.searchQ = ''; S.searchF = tag ? 'tag:' + tag : 'todos'; go('buscar'); break;
       }
       case 'imppick': {
@@ -4038,7 +4067,7 @@ async function boot() {
     S.data = normData(cache.data); S.ai = false; S.offline = true; S.authed = true; S.me = LS.get('red.me', { admin: true, name: '' }); invalidate(); offlineBar(); await pickShared(); render(); return;
   }
   if (!me.authed) return renderLogin();
-  S.ai = !!me.ai; S.authed = true; S.me = { admin: me.admin !== false, name: me.name || '', pro: !!me.pro, welcome: !!me.welcome, community: !!me.community }; LS.set('red.me', S.me);
+  S.ai = !!me.ai; S.authed = true; S.me = { admin: me.admin !== false, name: me.name || '', pro: !!me.pro, welcome: !!me.welcome, community: me.community || false }; LS.set('red.me', S.me);
   // otra cuenta en este mismo aparato: lo guardado (y lo que esperaba para sincronizar) era de la anterior, no se mezcla
   // (sin registro previo, lo guardado solo puede ser de quien administra)
   const who = 'u' + (me.uid ?? 0); const before = LS.get('red.who', null); LS.set('red.who', who);

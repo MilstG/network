@@ -28,17 +28,22 @@
   const pickable = () => S.data.contacts.filter((c) => c.name && !c.private && !c.noOffer && !c.deletedAt && !c.host && !c.memberId && !c.peerNode && !window.RedCore.isSample(c)).sort((a, b) => (b.closeness || 2) - (a.closeness || 2) || a.name.localeCompare(b.name));
   const normName = (v) => String(v || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   const INBOX_TITLE = { pre: __('Tu agente necesita tu OK'), blind: __('¿Conocés a alguien?'), vouch: __('Te piden que respondas por alguien'), hold: __('Te piden una presentación') };
+  const titleOf = (x) => (x.self ? (x.kind === 'pre' ? __('Alguien busca a alguien como vos') : __('{0} te eligió', esc(x.who))) : INBOX_TITLE[x.blind ? 'blind' : x.kind]);
   function inboxCard(x, i) {
     const who = x.kind === 'vouch' ? __('{0} quiere llegar a alguien por vos', esc(x.who)) : __('{0} busca', esc(x.who));
-    return `<button class="banner" style="margin:0 0 8px" data-act="pro-open" data-i="${i}"><b>${INBOX_TITLE[x.blind ? 'blind' : x.kind]}</b><br>${who}: "${esc(x.need)}"${x.deadline ? `<br><span class="tiny">${__('Vence en {0} h', hoursLeft(x.deadline))}</span>` : ''}</button>`;
+    return `<button class="banner" style="margin:0 0 8px" data-act="pro-open" data-i="${i}"><b>${titleOf(x)}</b><br>${who}: "${esc(x.need)}"${x.deadline ? `<br><span class="tiny">${__('Vence en {0} h', hoursLeft(x.deadline))}</span>` : ''}</button>`;
   }
   const candRow = (c, pickable, first) => `<label class="card row" style="margin:0 0 6px;cursor:${pickable ? 'pointer' : 'default'}">${pickable ? `<input type="radio" name="pro-cand" value="${c.id}" ${first ? 'checked' : ''} style="width:20px;height:20px;flex:none">` : ''}<span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${esc(c.what || __('Sin rubro cargado'))}</div>${c.note ? `<div class="tiny" style="color:var(--amber)">${__('Ojo: {0}', esc(c.note))}</div>` : ''}</span></label>`;
   function sheetInbox(i) {
     const x = (S.pro.inbox || [])[i]; if (!x) return;
     const act = (ok, label, cls = '', extra = '') => `<button class="btn grow ${cls}" data-act="pro-answer" data-q="${x.q}" data-o="${x.o}" data-ok="${ok ? 1 : 0}"${extra}>${label}</button>`;
-    let b = `<h2>${INBOX_TITLE[x.blind ? 'blind' : x.kind]}</h2>`;
+    let b = `<h2>${titleOf(x)}</h2>`;
     b += `<div class="card col"><div class="small" style="line-height:1.45"><b>${esc(x.who)}</b>${x.voucher ? (' ' + __('(responde {0})', esc(x.voucher))) : ''} ${x.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')}:</div><div class="small">"${esc(x.need)}"</div><div class="tiny muted">${esc(x.reason)}</div></div>`;
-    if (x.kind === 'pre' && x.blind) {
+    if (x.self) { // te busca a vos: con lo que contaste de vos, no con tus contactos
+      b += x.kind === 'pre'
+        ? `<p class="sub">${__('Encaja con lo que contaste de vos. Si aceptás, {0} ve que podés ayudar vos (con tu nombre). Si te elige, te pregunto antes de pasarle tu mail.', esc(firstName(x.who)))}</p><div class="row">${act(false, __('Ahora no'))}${act(true, __('Puedo ayudar'), 'primary')}</div>`
+        : `<p class="sub">${__('Si aceptás, le pasamos tu nombre y tu mail para que te escriba. Nada más.')}</p><div class="row">${act(false, __('Ahora no'))}${act(true, __('Pasale mi mail'), 'primary')}</div>`;
+    } else if (x.kind === 'pre' && x.blind) {
       b += `<p class="sub">${__('Tu agente no encontró a nadie con lo que tenés anotado: a mucha gente de tu agenda la tenés solo con nombre y teléfono. Si conocés a alguien que encaje, elegilo.')}</p>
       <div class="card col"><label for="pro-who">${__('¿A quién presentarías?')}</label><input id="pro-who" list="pro-names" autocomplete="off" placeholder="${__('Un nombre de tu red')}"><datalist id="pro-names">${pickable().map((c) => `<option value="${esc(c.name)}">`).join('')}</datalist>
       <label for="pro-what">${__('¿Qué hace? (opcional, queda en su ficha)')}</label><input id="pro-what" maxlength="200" placeholder="${__('Ej: abogada laboral, tiene un estudio')}"></div>
@@ -70,7 +75,7 @@
     return `<div class="col" style="gap:4px">${list.map(([l, done], i) => `<div class="row small" style="gap:8px;color:${done ? 'var(--tx2)' : i === now ? 'var(--tx)' : 'var(--mut)'};font-weight:${i === now ? 600 : 400}"><span style="width:9px;height:9px;border-radius:5px;flex:none;border:1.5px solid ${done ? 'var(--green)' : i === now ? 'var(--amber)' : 'var(--mut)'};background:${done ? 'var(--green)' : i === now ? 'var(--amber)' : 'transparent'}"></span>${l}</div>`).join('')}</div>`;
   }
   function offerCard(q, o) {
-    const where = o.hops > 1 ? __('Por {0} y un contacto suyo', esc(o.by)) : __('Por {0}', esc(o.by));
+    const where = o.self ? __('{0} puede ayudarte directo', esc(o.by)) : o.hops > 1 ? __('Por {0} y un contacto suyo', esc(o.by)) : __('Por {0}', esc(o.by));
     let b = `<div class="card col" style="gap:8px${o.best ? ';border-color:var(--teal)' : ''}">${pathOf(o)}<div class="row"><span class="grow small b">${where}</span>${o.state === 'disponible' ? tag([o.strength === 'cercano' ? __('Relación cercana') : __('Conocido'), o.strength === 'cercano' ? 'tg' : 'tt']) : tag(STATE_TAG[o.state] || ['', 'tt'])}</div>`;
     if (o.best) b += `<div class="tiny" style="color:var(--teal)">${__('La ruta más confiable para vos')}</div>`;
     b += `<div class="tiny muted">${o.hops > 1 ? (__('Dos saltos.') + ' ') : ''}${esc(o.reason)}</div>`;
@@ -78,7 +83,7 @@
     else if (o.state === 'elegida') b += `<div class="small">${__('Esperando a {0}.{1}', esc(firstName(o.waiting || o.by)), o.deadline ? (' ' + __('Tiene {0} h para contestar.', hoursLeft(o.deadline))) : '')}</div>`;
     else if (o.state === 'aceptada') b += steps(o);
     else if (o.revealed && ['hecha', 'fruto', 'sin_fruto'].includes(o.state)) {
-      b += `<div class="row">${dot(o.revealed.target, 'var(--tg-bg)', 'var(--tg)')}<span class="grow small"><b>${esc(o.revealed.target)}</b><div class="tiny muted">${__('Te lo presentó {0}', esc(o.revealed.holder))}</div></span></div>`;
+      b += `<div class="row">${dot(o.revealed.target, 'var(--tg-bg)', 'var(--tg)')}<span class="grow small"><b>${esc(o.revealed.target)}</b><div class="tiny muted">${o.self ? (o.revealed.contact ? __('Escribile: {0}', `<a href="mailto:${esc(o.revealed.contact)}">${esc(o.revealed.contact)}</a>`) : __('Aceptó que le escribas')) : __('Te lo presentó {0}', esc(o.revealed.holder))}</div></span></div>`;
       if (o.state === 'hecha') b += `<div class="small">${__('¿Sirvió la presentación?')}</div><div class="row"><button class="btn grow" data-act="pro-outcome" data-q="${q.id}" data-o="${o.id}" data-ok="0">${__('No mucho')}</button><button class="btn primary grow" data-act="pro-outcome" data-q="${q.id}" data-o="${o.id}" data-ok="1">${__('Sí, dio fruto')}</button></div>`;
     } else if (o.why) b += `<div class="small muted">${esc(o.why)}</div>`;
     return b + '</div>';
@@ -97,8 +102,11 @@
     let b = `<div class="section">${__('Cómo responde tu agente')}</div><div class="card col"><div class="seg" style="grid-template-columns:repeat(3,1fr)" role="group" aria-label="${__('Cómo responde tu agente')}">${MODES.map(([k, l]) => `<button style="height:auto;padding:8px 4px;line-height:1.3" class="${P.mode === k ? 'on' : ''}" data-act="pro-mode" data-v="${k}" aria-pressed="${P.mode === k}">${l}</button>`).join('')}</div>
       <div class="tiny muted" style="line-height:1.45">${P.mode === 'off' ? __('Tu agente no contesta pedidos de nadie. Vos podés seguir buscando.') : P.mode === 'auto' ? __('Dice que hay un camino sin consultarte, solo a gente en la que ya confiás. Presentar a alguien siempre lo decidís vos.') : __('Antes de decirle a alguien que hay un camino, te pregunta.')}</div>
       ${chk('hops', __('Pasar pedidos un salto más'), __('Solo de gente por la que respondés.'))}${chk('sales', __('Aceptar pedidos de venta'))}</div>`;
+    // lo que contás de vos: así te llega lo que te busca a vos (nunca mira tus contactos)
+    b += `<div class="section">${__('Que me encuentren a mí')}</div><div class="card col"><label class="check" style="margin:0;padding:0"><input type="checkbox" id="pro-self-on" ${P.self && P.self.on ? 'checked' : ''}><span class="small">${__('Avisame cuando alguien busque lo que hago yo')}<br><span class="tiny muted">${__('Te pregunto antes de decir que podés ayudar, y otra vez antes de pasar tu mail. Lo escribís vos; no mira tus contactos.')}</span></span></label>
+      <label for="pro-self-text">${__('En qué podés ayudar vos')}</label><textarea id="pro-self-text" maxlength="200" style="min-height:60px" placeholder="${__('Ej: diseño de producto para fintech, armar equipos de ventas B2B')}">${esc((P.self && P.self.text) || '')}</textarea><button class="btn sm" data-act="pro-self">${__('Guardar')}</button></div>`;
     b += `<div class="section">${__('A quién nunca ofrece')}</div><div class="card small" style="line-height:1.45">${__('{0} "no ofrecer" y {1}. Tampoco ofrece a alguien con quien no tengas historia (un encuentro registrado, o colega para arriba). Se cambia en la ficha de cada uno.', plural(P.noOffer.no, __('contacto marcado'), __('contactos marcados')), plural(P.noOffer.priv, __('privado'), __('privados')))}</div>`;
-    b += `<div class="section">${__('En quién confía tu agente')}</div>` + (P.community ? `<div class="card small" style="line-height:1.45">${__('Sos parte de una comunidad: tu agente habla con los de las {0} personas que se sumaron, y ellos con el tuyo. Nadie ve la red de nadie.', P.peersTotal)}</div>` : '') + (P.peers.length ? P.peers.map((p) => `<div class="card col" style="gap:6px"><div class="row">${dot(p.name)}<span class="grow small"><b>${esc(p.name)}</b>${p.remote ? ` <span class="tag">${__('otra red')}</span>` : ''}<div class="tiny muted">${esc(p.reason)}</div></span></div><div class="bar" role="img" aria-label="${__('Confianza de tu agente en {0}', esc(p.name))}"><div style="width:${Math.max(4, p.trust)}%;background:${p.trust >= 55 ? 'var(--teal)' : 'var(--amber)'}"></div></div></div>`).join('') : `<div class="card small muted">${__('Todavía no tenés a nadie conectado. Invitá a alguien a Red o conectá con otra red.')}</div>`);
+    b += `<div class="section">${__('En quién confía tu agente')}</div>` + (P.community ? `<div class="card small" style="line-height:1.45">${__('Sos parte de una comunidad: tu agente habla con los de las {0} personas que se sumaron, y ellos con el tuyo. Los demás miembros no ven tu red.', P.peersTotal)}</div>` : '') + (P.peers.length ? P.peers.map((p) => `<div class="card col" style="gap:6px"><div class="row">${dot(p.name)}<span class="grow small"><b>${esc(p.name)}</b>${p.remote ? ` <span class="tag">${__('otra red')}</span>` : ''}<div class="tiny muted">${esc(p.reason)}</div></span></div><div class="bar" role="img" aria-label="${__('Confianza de tu agente en {0}', esc(p.name))}"><div style="width:${Math.max(4, p.trust)}%;background:${p.trust >= 55 ? 'var(--teal)' : 'var(--amber)'}"></div></div></div>`).join('') : `<div class="card small muted">${__('Todavía no tenés a nadie conectado. Invitá a alguien a Red o conectá con otra red.')}</div>`);
     if (P.peersTotal > P.peers.length) b += `<div class="tiny muted" style="margin-top:4px">${__('Y {0} más. Arriba, con quienes ya pasó algo.', P.peersTotal - P.peers.length)}</div>`;
     b += `<div class="tiny muted" style="margin-top:4px">${__('La barra es solo para vos: nadie ve un puntaje de nadie. Sale de lo que pasó entre ustedes.')}</div>`;
     b += `<div class="section">${__('Otras redes')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Si alguien usa Red en otro servidor, pueden conectar a sus agentes. Uno genera un código y el otro lo pega. Entre redes viajan solo pedidos y respuestas del tipo "hay un camino".')}</div>
@@ -121,10 +129,11 @@
       <div class="small" style="line-height:1.45">${__('<b style="font-size:22px">{0}</b> intros por la red de agentes dieron fruto esta semana', x.thisWeek)} <span class="muted">· ${__('la anterior: {0}', x.lastWeek)}</span></div>
       <div style="display:flex;gap:2px;height:64px;border-bottom:1px solid var(--line)">${bars}</div>
       <div class="row tiny muted" style="justify-content:space-between"><span>${fd(x.weeks[0].start)}</span><span>${__('esta semana')}</span></div></div>`;
-    b += `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px">
+    b += `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:8px">
       ${tile(x.hoursToYes == null ? dash : x.hoursToYes < 1 ? __('< 1 h') : __('{0} h', Math.round(x.hoursToYes)), __('del pedido al sí'), x.hoursToYes == null ? '' : slow ? __('meta: menos de 48 h') : __('dentro de la meta'), slow)}
       ${tile(x.answerRate == null ? dash : x.answerRate + '%', __('contestan a tiempo'), x.asked ? __('{0} decisiones', x.asked) : '', low)}
-      ${tile(x.quests ? `${x.withPath}/${x.quests}` : dash, __('búsquedas con camino'), __('últimos 30 días'))}</div>`;
+      ${tile(x.quests ? `${x.withPath}/${x.quests}` : dash, __('búsquedas con camino'), __('últimos 30 días'))}
+      ${tile(x.joinRate == null ? dash : x.joinRate + '%', __('presentados que se suman'), x.saidYes ? __('{0} de {1}: así crece la red', x.joined, x.saidYes) : __('cuando digan que sí'))}</div>`;
     return b + `<div class="tiny muted" style="margin-top:6px;line-height:1.45">${__('Solo lo ves vos, y son solo cuentas: nunca quién pidió, a quién ni qué.')}</div>`;
   }
 
@@ -153,6 +162,8 @@
     b += pulseBlock(P) + readyBlock();
     if (P.inbox.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length)}</div>` + P.inbox.map(inboxCard).join('');
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');
+    // recibos: prueba firmada de que una presentación dio fruto; los tienen solo quienes participaron
+    if ((P.receipts || []).length) b += `<div class="section">${__('Tus recibos · {0}', P.receipts.length)}</div>` + P.receipts.map((r) => `<div class="card col" style="gap:6px"><div class="small" style="line-height:1.45">${r.connector === r.to ? __('{0} ayudó directo a {1}', esc(r.connector), esc(r.from)) : __('{0} le presentó a {1} a {2}', esc(r.connector), esc(r.from), esc(r.to))}${r.topic ? ` <span class="muted">· ${esc(r.topic)}</span>` : ''}</div><div class="tiny muted">${__('Dio fruto · confirmado el {0}', esc(r.confirmedOn))}</div><div class="row"><button class="btn sm grow" data-act="copy" data-v="${esc(r.text)}">${__('Copiar el recibo')}</button><button class="btn sm grow" data-act="pro-rcpt" data-id="${r.id}">${__('Descargar')}</button></div></div>`).join('') + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Lo firma esta instalación. Lo tienen solo quienes participaron, y cualquiera lo puede comprobar en {0}/recibo. No dice montos.', esc(location.origin))}</div>`;
     b += settingsBlock(P);
     b += `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`;
     return shell(b, 'agentes').replace('class="fab"', 'class="fab hidden"');
@@ -244,6 +255,8 @@
         case 'pro-close': await api('POST', `/api/pro/quest/${d.q}/close`, {}); return refresh();
         case 'pro-mode': await api('PUT', '/api/pro/settings', { mode: d.v }); return refresh();
         case 'pro-set': await api('PUT', '/api/pro/settings', { [d.k]: el.checked }); return refresh();
+        case 'pro-rcpt': { const r = (S.pro.receipts || []).find((x) => x.id === +d.id); if (!r) return; const { text, ...payload } = r; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ receipt: text, ...payload }, null, 2)], { type: 'application/json' })); a.download = `recibo-${r.confirmedOn}.json`; a.click(); return; }
+        case 'pro-self': { const text = document.getElementById('pro-self-text').value.trim(); const on = document.getElementById('pro-self-on').checked; if (on && text.length < 3) { toast(__('Contá en qué podés ayudar')); return; } await api('PUT', '/api/pro/settings', { self: { on, text } }); await refresh(); return toast(on ? __('Listo: te aviso cuando alguien busque eso') : __('Guardado')); }
         case 'pro-linknew': await api('POST', '/api/pro/links', {}); await refresh(); return toast(__('Pasale el código a la otra persona'));
         case 'pro-linkjoin': return openSheet(`<h2>${__('Conectar con otra red')}</h2><p class="sub">${__('Pegá el código que te pasó la otra persona. Sus agentes van a poder preguntarse si hay un camino, con las mismas reglas que acá.')}</p><form id="fprolink"><label for="pl-code">${__('Código')}</label><textarea id="pl-code" required style="min-height:80px"></textarea><div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Conectar')}</button></div></form>`);
         case 'pro-linkdel': await api('DELETE', '/api/pro/links/' + d.id); return refresh();
