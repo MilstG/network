@@ -81,8 +81,6 @@ const mock = http.createServer((req, res) => {
 });
 
 const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
-// el día de hoy para el servidor (APP_TZ): de 21 a 24 h en Buenos Aires, en UTC ya es mañana
-const appDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: process.env.APP_TZ || 'America/Argentina/Buenos_Aires' }).format(new Date());
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
@@ -851,6 +849,43 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 0 && vq.waiting === false, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
         await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
+      // agenda de nombre y teléfono: lo que dice el nombre sirve para buscar ("Juan Plomero"), y si nadie encaja, el agente le
+      // pregunta a la dueña si conoce a alguien; lo que cuenta queda en la ficha
+      { const bare = ['Nico Bare', 'Sole Bare', 'Fer Bare', 'Gabi Bare', 'Lu Bare', 'Mati Bare'].map((name, i) => ({ name, methods: [{ type: 'phone', value: '11 4000-00' + (10 + i) }] }));
+        await msend('POST', '/api/contacts/bulk', { contacts: [...bare, { name: 'Juan Plomero', closeness: 3, methods: [{ type: 'phone', value: '11 4000-0099' }] }] });
+        const sql = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        const modeWas = (await mget('/api/pro')).body.mode; await msend('PUT', '/api/pro/settings', { mode: 'ask' }); // que pregunte, para ver a quién encontró
+        await post('/api/pro/quest', { need: 'un plomero de confianza' });
+        let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
+        await msend('PUT', '/api/pro/settings', { mode: modeWas });
+        ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero'), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
+        // los pedidos de antes en esta prueba ya le pudieron mandar "¿conocés a alguien?" (su agenda importada es de nombres): no cuentan para el tope acá
+        for (const r of (await sql(`SELECT id, data FROM items WHERE kind='quest'`)).rows) {
+          const offs = r.data.offers || []; if (!offs.some((o) => o.blind && o.holder === 'u' + lm.member)) continue;
+          await sql(`UPDATE items SET data=$2 WHERE id=$1`, [r.id, { ...r.data, offers: offs.map((o) => (o.blind && o.holder === 'u' + lm.member ? { ...o, blind: false } : o)) }]);
+        }
+        await post('/api/pro/quest', { need: 'alguien que importe vinos de Mendoza' }); mine = await proOf();
+        const qv = mine.quests.find((q) => /vinos/.test(q.need));
+        inb = (await mget('/api/pro')).body.inbox; const bl = inb.find((x) => x.kind === 'pre' && /vinos/.test(x.need));
+        ok(qv && qv.offers.length === 0 && !!bl && bl.blind === true && bl.candidates.length === 0 && !JSON.stringify(mine.quests).includes('Bare'), 'si nadie encaja y la red es casi toda nombre y teléfono, le pregunta a la dueña si conoce a alguien (quien busca no ve nada)');
+        await mp.goto(U + '#/agentes'); await mp.reload(); await wait(1500);
+        const card = mp.locator('[data-act=pro-open]', { hasText: 'vinos' });
+        ok(await card.count() === 1 && /Conocés a alguien/.test(await card.innerText()), 'en su pantalla aparece como "¿Conocés a alguien?"');
+        await card.click(); await wait(400);
+        await mp.fill('#pro-who', 'Nico Bare'); await mp.fill('#pro-what', 'importa vinos de Mendoza');
+        await mp.locator('[data-act=pro-answer][data-blind="1"]').click(); await wait(1200);
+        mine = await proOf(); const ov = mine.quests.find((q) => /vinos/.test(q.need)).offers[0];
+        const nico = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Nico Bare');
+        ok(ov && ov.state === 'disponible' && ov.strength === 'conocido' && !JSON.stringify(mine.quests).includes('Nico'), 'al elegir a alguien aparece el camino, como "conocido", sin el nombre');
+        ok(nico.canHelp === 'importa vinos de Mendoza', 'lo que contó de qué hace queda en su ficha');
+        // tope: ya le preguntó dos veces esta semana (la de los vinos se borra para liberar el cupo; quedan dos de otra persona)
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'alguien que importe vinos de Mendoza'`);
+        for (const k of [1, 2]) await sql(`INSERT INTO items(kind, data) VALUES ('quest', $1)`, [{ from: 'u999', need: 'tope ' + k, at: new Date().toISOString(), offers: [{ id: 1, holder: 'u' + lm.member, via: [], state: 'oculta', blind: true }] }]);
+        await post('/api/pro/quest', { need: 'una persona que sepa de cetrería' }); inb = (await mget('/api/pro')).body.inbox;
+        ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
+        await sql(`DELETE FROM items WHERE kind='quest' AND (data->>'need' = 'una persona que sepa de cetrería' OR data->>'from' = 'u999')`);
+        await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
@@ -1129,7 +1164,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
       await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
-      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === appDay()), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === require('../../lib.js').localDate()), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha del servidor (APP_TZ), no la de esta máquina
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
       await p.goto(U + '#/agentes'); await wait(1200);
       const card = p.locator('.card:has-text("Puede ofrecer a")');
@@ -1153,16 +1188,27 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         return { c, pg, get, send, notice };
       };
       const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
-      ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /Nadie ve tu red/.test(cami.notice) && !/ve tu red<\/b>De cada contacto/.test(cami.notice), 'la página de la comunidad explica que nadie ve la red de nadie');
+      ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /ve tu red, sin nombres/.test(cami.notice) && /lo apagás cuando quieras/.test(cami.notice) && /Los demás miembros no ven tu red/.test(cami.notice), 'la página de la comunidad explica qué ve quien organiza (sin nombres, y se puede apagar) y que los demás no ven nada');
+      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 2').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
       const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
       ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
       ok((await api('GET', '/api/all')).contacts.filter((c) => c.memberId && (c.tags || []).includes('comunidad')).every((c) => c.closeness === 2), 'en la red de quien organiza quedan como Conocido, en la lista "comunidad"');
       await dino.send('POST', '/api/contact', { name: 'Fer Fiscal', closeness: 4, canHelp: 'abogado tributario en Madrid', methods: [{ type: 'whatsapp', value: '+34 600 111 222' }] });
       await dino.send('POST', '/api/contact', { name: 'Gala Privada', closeness: 4, canHelp: 'asesora tributaria en Madrid', private: true });
-      ok((await api('GET', '/api/admin')).users.find((u) => u.name === 'Dino Conoce').shared === 0 && !JSON.stringify((await api('GET', '/api/all')).members || []).includes('tributario'), 'quien organiza no ve la red de nadie de la comunidad');
+      const dinoNet = async () => JSON.stringify(((await api('GET', '/api/all')).members || []).find((m) => m.from === 'Dino Conoce') || {});
+      let dn = await dinoNet();
+      ok(/tributario/.test(dn) && !/Fer Fiscal|Gala/.test(dn) && (await dino.get('/api/account')).body.netShare === true, 'quien organiza ve la red de cada miembro sin nombres (ni privados), como con una invitación personal');
+      await dino.send('POST', '/api/account/share', { on: false }); dn = await dinoNet(); const uD2 = (await api('GET', '/api/admin')).users.find((u) => u.name === 'Dino Conoce');
+      ok(!/tributario/.test(dn) && uD2.hidden === true && uD2.contacts === 0, 'si el miembro la deja de mostrar, quien organiza no ve nada (ni cuántos contactos tiene)');
+      await dino.send('POST', '/api/account/share', { on: true });
+      ok(/tributario/.test(await dinoNet()) && (await cami.send('POST', '/api/account/share', { on: false })).status === 200 && (await api('POST', '/api/account/share', { on: false })).error, 'y la vuelve a mostrar cuando quiere; lo elige cada miembro de la comunidad');
+      await cami.send('POST', '/api/account/share', { on: true });
       ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
-      // Cami busca; el agente de Dino le pregunta antes, con un link para decidir de un toque
-      await cami.send('POST', '/api/pro/quest', { need: 'un abogado tributario en Madrid' });
+      // Cami busca desde la bienvenida; el agente de Dino le pregunta antes, con un link para decidir de un toque
+      await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await cami.pg.waitForTimeout(1500);
+      ok(await cami.pg.locator('text=Paso 2 de 2').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1, 'pide algo en la bienvenida y enseguida le propone traer su agenda para ayudar a los demás');
+      await cami.pg.click('[data-act=pro-welcome-done]'); await cami.pg.waitForTimeout(600);
+      ok(await cami.pg.evaluate(() => location.hash) === '#/hoy' && (await cami.get('/api/me')).body.welcome === false, '"Más tarde" lo deja en Hoy, y la bienvenida no vuelve');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
       ok(!!pre && /^\/ok\/[\w-]+\.[\w-]{22}$/.test(pre.link) && pre.candidates.some((c) => c.name === 'Fer Fiscal') && !pre.candidates.some((c) => c.name === 'Gala Privada'), 'a quien conoce le llega el pedido con su link de un toque');
       const anon = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
