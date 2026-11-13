@@ -152,3 +152,89 @@ test('en pie: si ya hubo una presentación, deja de estarlo', () => {
   for (const state of ['hecha', 'fruto', 'sin_fruto']) assert.equal(A.standingOn({ standing: st, offers: [{ state }] }, now), false, state);
   assert.equal(A.STAND_LIFE_MS, 180 * 864e5); assert.ok(A.REMOTE_MONTH >= 10);
 });
+
+// ---------- protocolo 0.4: lo que salió de la revisión ----------
+test('0.4: los ids de los caminos son al azar y no se repiten (un hueco no dice que hay caminos ocultos)', () => {
+  const used = new Set(); const ids = Array.from({ length: 200 }, () => A.newId(used));
+  assert.equal(new Set(ids).size, 200); assert.ok(ids.every((x) => Number.isInteger(x) && x >= 1e6));
+  assert.notDeepEqual(ids.slice(0, 5), [1, 2, 3, 4, 5]);
+});
+
+test('0.4: el tema de un pedido sale del pedido, no de la ficha de un contacto', () => {
+  // un rubro de quien encaja solo vale como tema si comparte palabras con el pedido
+  assert.equal(A.topicOfNeed('busco una abogada laboral', ['abogados', 'gastronomia']), 'abogados');
+  // si no comparte nada (encajó por otra cosa), el tema es la primera palabra con peso del pedido: el rubro no viaja
+  const t = A.topicOfNeed('busco una abogada laboral', ['gastronomia']);
+  assert.notEqual(t, 'gastronomia'); assert.ok(t.length > 0 && 'busco una abogada laboral'.includes(t));
+  assert.equal(A.topicOfNeed('', []), '');
+});
+
+test('0.4: un pedido con un mail, un teléfono, un link o un usuario señala a una persona: no se contesta', () => {
+  for (const need of ['alguien con mail juan@acme.com', 'la persona de linkedin.com/in/juanperez', 'quien tenga el +54 9 11 5555-1234', 'conocés a @juanperez de la radio', 'mirá https://acme.com/equipo/juan'])
+    assert.equal(A.identifies(need), true, need);
+  for (const need of ['alguien que haya abierto operación en México', 'una contadora que trabajó de 2020 a 2024 en pymes', 'alguien de Acme que sepa de logística', 'un arquitecto con 15 años de obra'])
+    assert.equal(A.identifies(need), false, need);
+});
+
+test('0.4: por qué terminó un camino viaja como código, y de ahí sale a quién le cuesta', () => {
+  assert.equal(A.WHY_CODE['Del otro lado no encajó.'], 'no_fit'); assert.equal(A.WHY_CODE['No contestaron a tiempo.'], 'timeout');
+  assert.equal(A.faultOf('no_fit', ''), 'broken'); assert.equal(A.faultOf('timeout', ''), 'late');
+  // ni que el tercero diga que no, ni que nadie lo haya elegido, ni que lo marquen como basura le cuesta a quien presenta
+  for (const c of ['target_declined', 'target_silent', 'voucher_declined', 'lapsed', 'no_candidates', 'not_worth_passing', 'gone', 'cancelled']) assert.equal(A.faultOf(c, 'cualquier texto'), '', c);
+  // una instalación vieja no manda código: se mira el texto, como antes
+  assert.equal(A.faultOf('', 'La otra persona prefirió que no. Nadie quedó mal.'), ''); assert.equal(A.faultOf('', 'Del otro lado no encajó.'), 'broken');
+  assert.equal(A.faultOf('inventado', 'Del otro lado no encajó.'), 'broken', 'un código desconocido no cuenta como código');
+});
+
+test('0.4: no contestar a tiempo cuesta menos que decir que había camino y que no lo hubiera', () => {
+  const late = A.score({ ...A.emptyStats(), late: 1 }), broken = A.score({ ...A.emptyStats(), broken: 1 }), clean = A.score(A.emptyStats());
+  assert.ok(broken < late && late < clean, `${broken} < ${late} < ${clean}`);
+  assert.equal(A.score({ kept: 2 }), A.score({ ...A.emptyStats(), kept: 2 }), 'las filas de antes (sin "late") valen lo mismo');
+  assert.ok(!Number.isNaN(A.trustOf({ kept: 1, topics: { legal: { kept: 2 } } }, { topic: 'legal' })));
+});
+
+test('0.4: la vuelta de una búsqueda en pie espera además un rato al azar', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const iso = (ms) => new Date(ms).toISOString();
+  const q = { standing: { since: iso(now), until: iso(now + A.STAND_MS), checkedAt: iso(now), wait: 10 * 3600e3 } };
+  assert.equal(A.standingDue(q, now + A.STAND_EVERY_MS), false, 'a las 24 h todavía no');
+  assert.equal(A.standingDue(q, now + A.STAND_EVERY_MS + 10 * 3600e3), true);
+  assert.equal(A.STAND_JITTER_MS, 12 * 3600e3); assert.equal(A.PAIR_MS, 72 * 3600e3); assert.equal(A.AUTO_K, 2); assert.equal(A.TRIP_MAX, 5);
+});
+
+test('0.4: para quien busca, lo que un eslabón piensa del siguiente no cuenta: siempre el punto de partida', () => {
+  assert.equal(A.offerScore(0.8, [null]), 0.8 * A.HOP * 0.6);
+  assert.ok(A.offerScore(0.8, []) > A.offerScore(0.8, [null]), 'un camino directo le gana a uno de dos saltos');
+});
+
+// ---------- protocolo 0.5 ----------
+test('0.5: el mismo pedido en otra ciudad o en otra empresa es otro pedido', () => {
+  const keys = A.placeKeysOf([{ city: 'Madrid' }, { city: 'Barcelona', company: 'Acme' }, { company: 'Estudio Legal Sur' }]);
+  const m = A.toks('una abogada laboral senior en Madrid'), b = A.toks('una abogada laboral senior en Barcelona');
+  assert.ok(A.sameAsk(m, b) >= 0.6, 'se parecen lo suficiente como para confundirse');
+  assert.equal(A.sameNeed(m, b), true, 'sin saber qué es un lugar, cuentan como el mismo');
+  assert.equal(A.sameNeed(m, b, keys), false, 'sabiendo que Madrid y Barcelona son lugares, no');
+  assert.equal(A.sameNeed(m, A.toks('abogada laboral senior de Madrid'), keys), true, 'decirlo de otra forma sigue siendo el mismo');
+  assert.equal(A.sameNeed(A.toks('alguien de logística en Acme'), A.toks('alguien de logística'), keys), false, 'nombrar una empresa lo cambia');
+  assert.equal(A.sameNeed(A.toks('un plomero'), A.toks('una arquitecta'), keys), false);
+  // una palabra que también es un concepto ("legal") no cuenta como nombre de empresa
+  assert.ok(!keys.has(A.toks('legal')[0]) || A.toks('legal').length === 0);
+});
+
+test('0.5: un camino nuevo de una búsqueda en pie espera unos días antes de aparecer', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const day = 864e5; const until = (n) => n + 3 * day;
+  let r = A.holdStep([], ['u2||'], now, until);
+  assert.deepEqual([...r.out], []); assert.equal(r.held.length, 1, 'recién visto: espera');
+  r = A.holdStep(r.held, ['u2||'], now + 2 * day, until);
+  assert.deepEqual([...r.out], [], 'a los dos días todavía no'); assert.equal(r.held[0].until, new Date(now + 3 * day).toISOString(), 'y la espera no se corre');
+  r = A.holdStep(r.held, ['u2||', 'u5||'], now + 3 * day, until);
+  assert.deepEqual([...r.out], ['u2||'], 'cumplida la espera, aparece'); assert.equal(r.held.length, 1); assert.equal(r.held[0].key, 'u5||');
+  r = A.holdStep(r.held, [], now + 4 * day, until);
+  assert.equal(r.held.length, 0, 'si mientras esperaba dejó de encajar, se olvida sin haber aparecido');
+  assert.deepEqual([...A.holdStep([], ['a'], now, (n) => n).out], ['a'], 'sin espera (en las pruebas), aparece en el momento');
+  assert.ok(A.HOLD_MIN_MS === 2 * day && A.HOLD_MAX_MS === 6 * day);
+});
+
+test('0.5: retirar un pedido no le cuesta a nadie, y de los pedidos en curso hay uno por búsqueda', () => {
+  assert.equal(A.WHY_CODE['Quien buscaba retiró el pedido.'], 'withdrawn'); assert.equal(A.faultOf('withdrawn', ''), '');
+  assert.deepEqual(A.LIVE_PICK, ['elegida', 'aceptada']);
+});

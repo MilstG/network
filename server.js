@@ -891,18 +891,27 @@ let agents; // se arma más abajo, cuando existen las funciones que necesita
 let integrations; // ídem (Gmail / Outlook y Discord)
 const fedAuth = (handler) => async (req, res) => {
   try {
-    if (limited(req, 'fed', 600, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
+    // por dirección, antes de saber quién llama (frena a quien prueba secretos); después, por vínculo: una instalación con
+    // muchas búsquedas abiertas no le gasta el cupo a otra que salga por la misma dirección
+    if (limited(req, 'fed', 3000, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     const link = await runAs(0, () => agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1]));
-    if (!link) return res.status(401).json({ error: 'Vínculo inválido' });
+    if (!link) return res.status(401).json({ error: 'Vínculo inválido', code: 'invalid_link' });
+    if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
     res.json(await runAs(0, () => handler(link, req)));
-  } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); if (!e.status) console.error('fed', e); }
+  } catch (e) { const st = e.status || 500; if (st === 429) res.set('Retry-After', '3600'); res.status(st).json({ error: e.status ? e.message : 'Error', code: FED_CODE[st] || 'error' }); if (!e.status) console.error('fed', e); }
 };
-app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin', 20, 3600e3)) return res.status(429).json({ error: 'Probá más tarde' }); res.json(await runAs(0, () => agents.fedJoin(req.body || {}))); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); } });
+// El texto del error es para una persona; el código, para la otra instalación
+const FED_CODE = { 400: 'bad_request', 401: 'invalid_link', 403: 'network_off', 404: 'not_found', 409: 'wrong_state', 429: 'rate_limited', 500: 'error' };
+app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin', 20, 3600e3)) return res.status(429).json({ error: 'Probá más tarde' }); res.json(await runAs(0, () => agents.fedJoin(req.body || {}))); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error', code: FED_CODE[e.status || 500] || 'error' }); } });
 app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {})));
 app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
 app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
+app.post('/api/fed/quest/:id/withdraw', fedAuth((link, req) => agents.fedWithdraw(link, req.params.id, req.body?.o))); // quien buscaba retiró el camino que había elegido
+app.post('/api/fed/confirm', fedAuth(() => ({ ok: true }))); // la otra instalación confirmó la conexión (el vínculo se activa al llegar esta llamada)
+app.post('/api/fed/quest/:id/close', fedAuth((link, req) => agents.fedClose(link, req.params.id))); // quien buscaba dejó de buscar
+app.post('/api/fed/unlink', fedAuth((link) => agents.fedUnlink(link))); // la otra instalación cortó el vínculo
 // Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
 // No se le contesta si figura o no (sería una forma de averiguar quién está en la red de quién).
 app.get('/no-ofrecer', (req, res) => res.sendFile(path.join(__dirname, 'public', 'no-ofrecer.html')));
@@ -1728,7 +1737,7 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
@@ -1791,6 +1800,7 @@ app.post('/api/comms/:id/leave', proOn, memberOnly, pro(async (req) => {
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
 app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need, req.body?.brief); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
+app.post('/api/pro/quest/:id/withdraw', proOn, pro((req) => agents.withdraw(uidNow(), req.params.id, req.body?.o))); // retirar un camino que elegiste
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
 // dejarla en pie: el agente vuelve a preguntar una vez por día, hasta 90 días (on: false deja de buscar)
 app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
@@ -1804,6 +1814,7 @@ app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(u
 app.post('/api/pro/signal/:id/close', proOn, pro((req) => agents.closeSignal(uidNow(), req.params.id)));
 // abrirle la puerta al agente de alguien (se cierra con el mismo DELETE de un vínculo)
 app.post('/api/pro/doors', proOn, pro((req) => agents.newDoor(uidNow(), req.body?.name)));
+app.post('/api/pro/links/:id/confirm', proOn, pro((req) => agents.confirmLink(uidNow(), req.params.id, req.body?.ok !== false))); // quien generó el código confirma a quien lo pegó
 app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
@@ -2949,8 +2960,36 @@ async function assertPublicUrl(url) {
   let u; try { u = new URL(url); } catch { throw new Error('Esa dirección de calendario no es válida'); }
   if (u.protocol !== 'https:') throw new Error('La dirección del calendario tiene que empezar con https://');
   const addrs = await require('dns').promises.lookup(u.hostname, { all: true }).catch(() => []);
-  const priv = (a) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || /^(::1?$|f[cd]|fe[89ab]|::ffff:)/i.test(a);
-  if (!addrs.length || addrs.some((x) => priv(x.address))) throw new Error('No puedo leer esa dirección de calendario');
+  if (!addrs.length || addrs.some((x) => privateAddr(x.address))) throw new Error('No puedo leer esa dirección de calendario');
+}
+// Direcciones que no son de internet: la propia máquina, redes internas, enlace local, multidifusión, reservadas
+const privateAddr = (a) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|192\.0\.0\.|198\.1[89]\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|(22[4-9]|2[3-5]\d)\.)/.test(a) || /^(::1?$|f[cd]|fe[89ab]|ff|::ffff:|64:ff9b:)/i.test(a);
+// Llamar a otra instalación (red de agentes). assertPublicUrl comprueba el nombre y después fetch lo vuelve a resolver: entre
+// una cosa y la otra el nombre puede cambiar de dirección y apuntar adentro. Acá se resuelve una sola vez, se comprueba
+// que todas las direcciones sean públicas y la conexión va a esas mismas. Solo https, sin seguir redirecciones, con
+// tiempo límite y sin leer respuestas enormes. Devuelve lo que se usa de fetch: { ok, status, json() }.
+function publicFetch(url, { method = 'GET', headers = {}, body, timeout = 8000 } = {}) {
+  return new Promise((resolve, reject) => {
+    let u; try { u = new URL(url); } catch { return reject(new Error('Dirección inválida')); }
+    if (u.protocol !== 'https:') return reject(new Error('Solo https'));
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    if (require('net').isIP(host) && privateAddr(host)) return reject(new Error('Dirección no pública')); // una dirección escrita a mano no pasa por lookup
+    const lookup = (name, opts, cb) => require('dns').lookup(name, { ...opts, all: true }, (err, addrs) => {
+      if (err) return cb(err);
+      if (!addrs.length || addrs.some((x) => privateAddr(x.address))) return cb(new Error('Dirección no pública'));
+      return opts && opts.all ? cb(null, addrs) : cb(null, addrs[0].address, addrs[0].family);
+    });
+    const data = body == null ? null : Buffer.from(String(body));
+    const req = require('https').request(u, { method, lookup, headers: { ...headers, ...(data ? { 'content-length': data.length } : {}) } }, (res) => {
+      const parts = []; let n = 0;
+      res.on('data', (c) => { n += c.length; if (n > 1e6) { req.destroy(new Error('Respuesta demasiado grande')); return; } parts.push(c); });
+      res.on('end', () => { clearTimeout(timer); const text = Buffer.concat(parts).toString('utf8'); resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: async () => JSON.parse(text) }); });
+      res.on('error', (e) => { clearTimeout(timer); reject(e); });
+    });
+    const timer = setTimeout(() => req.destroy(new Error('La otra red tardó demasiado')), timeout);
+    req.on('error', (e) => { clearTimeout(timer); reject(e); });
+    if (data) req.write(data); req.end();
+  });
 }
 // el calendario del servidor (CALENDAR_ICS_URL) es el del dueño; cada invitado carga el suyo en Resumen
 const icsEnv = () => (isAdmin() ? process.env.CALENDAR_ICS_URL || '' : '');

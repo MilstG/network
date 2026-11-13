@@ -1,13 +1,13 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.4 · November 2026 · Status: working draft, not stable**
+**Draft 0.5 · November 2026 · Status: working draft, not stable**
 
-Changes since 0.2 are listed in [§18](#18-changelog).
+Changes since 0.4 are listed in [§18](#18-changelog).
 
 This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
 consented introduction, without any party uploading its relationship graph anywhere.
 
-It is written in two layers:
+It is written in three layers:
 
 - **v0 (as built):** what the Red agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
   normative statement marked *v0* is implemented and covered by `test/agents.test.js`.
@@ -49,7 +49,7 @@ Any conforming implementation MUST preserve these. They are the protocol; the re
 | # | Invariant |
 |---|---|
 | I1 | **The graph stays home.** No message carries a contact list, a contact's name, a contact's attributes, or any date or recency figure about a relationship. |
-| I2 | **Coarse answers only.** A node answers an ask with at most: "there is a path", its strength (`close` / `acquaintance`), its hop count, and a state. |
+| I2 | **Coarse answers only.** A node answers an ask with at most: "there is a path", its strength (`close` / `acquaintance`), its hop count, a state and, for a path that ended, a reason code ([§5.3](#53-offer-object-on-the-wire)). Ids and deadlines are bookkeeping and MUST NOT carry information: ids are random. |
 | I3 | **Consent before identity.** A target's name crosses a node boundary only after the target accepted that introduction and it was marked done. |
 | I4 | **Humans decide.** An agent MAY say "there is a path" on its own (auto mode), but choosing whom to introduce, and introducing, are always human actions. |
 | I5 | **Trust is local.** Trust is one node's private opinion of another, per topic. It is never transmitted, aggregated or published. |
@@ -103,21 +103,37 @@ offer is in a non-visible state: while no offer is visible, every quest looks th
 | asking | `preguntando` | no | Holder has candidates and owes its owner a decision whether to say so. |
 | hidden | `oculta` | no | Owner declined to say there is a path. The seeker never learns this offer existed. |
 | available | `disponible` | yes | There is a path. The seeker may pick it. |
-| picked | `elegida` | yes | Seeker picked it. Voucher (if any) then holder have 48 h. At two hops the seeker is told only that the first hop is being waited on; the holder is not named before `done`. |
+| picked | `elegida` | yes | Seeker picked it. Voucher (if any) then holder have 48 h. A quest has at most one offer in `picked` or `accepted` at a time; the seeker MAY withdraw it ([§7](#7-consent-and-reveal)). At two hops the seeker is told only that the first hop is being waited on; the holder is not named before `done`. |
 | accepted | `aceptada` | yes | Holder chose a target and created the intro. Waiting on the target. |
 | done | `hecha` | yes | Intro made. Names are revealed to the seeker. |
 | fruit | `fruto` | yes | Seeker reported it was useful. Terminal. |
 | no fruit | `sin_fruto` | yes | Seeker reported it was not useful. Terminal. |
-| declined | `rechazada` | yes | Voucher or holder declined, the target said no, or the intro was cancelled. Terminal. Carries a neutral `why`. |
-| expired | `vencida` | yes | Nobody answered within 48 h. Terminal. |
+| declined | `rechazada` | yes | Voucher or holder declined, the target said no, the seeker withdrew, or the intro was cancelled. Terminal. Carries a neutral `why`. |
+| expired | `vencida` | yes | A deadline passed ([§4.2](#42-deadlines)). Terminal, with one exception: see *late yes* below. |
 
 ```
 asking ──▶ available ──▶ picked ──▶ accepted ──▶ done ──▶ fruit | no fruit
-   └──▶ hidden            ├──▶ declined   └──▶ declined
-                          └──▶ expired
+   │           │            ├──▶ declined   ├──▶ declined
+   └──▶ hidden └──▶ expired └──▶ expired    └──▶ expired ··▶ accepted (late yes)
 ```
 
 In **auto mode** a holder skips `asking` and goes straight to `available` (see [§6.3](#63-answer-modes)).
+
+**Late yes.** An offer that expired while waiting on the target keeps its introduction. If the target says yes
+afterwards and the holder completes it, the offer returns to `accepted` and then `done`. No other terminal state
+is ever left.
+
+### 4.2 Deadlines
+
+| Waiting for | Limit | On expiry |
+|---|---|---|
+| Owner to decide whether to say there is a path (`asking`) | 72 h | The offer becomes `hidden`, silently, like a no. |
+| Seeker to pick an `available` offer | 14 days | `expired`, reason `lapsed`. Nobody is at fault. |
+| Voucher, then holder, after a pick (`picked`) | 48 h each | `expired`, reason `timeout`. Counts as `late` against whoever did not answer ([§8](#8-trust-local-recommended-algorithm)). |
+| Target to answer, and holder to complete the introduction (`accepted`) | 21 days from acceptance | `expired`. If the target never answered: reason `target_silent`, nobody at fault. If the target said yes and the holder did not complete it: reason `timeout`, `late` against the holder. |
+
+A seeker MAY close a quest at any time. Offers still in `asking` become `hidden`, so no owner is asked about a search
+that ended; across installations this is the close call in [§5.2](#52-endpoints).
 
 ---
 
@@ -125,14 +141,18 @@ In **auto mode** a holder skips `asking` and goes straight to `available` (see [
 
 All calls are HTTPS with JSON bodies. Installations MUST refuse to call non-public addresses and MUST NOT follow
 redirects. Calls time out after 8 s; a slow installation never delays a quest, because remote peers are asked in
-parallel with local ones.
+parallel with local ones. The caller MUST resolve the peer's host name once, check that every address is public, and
+connect to those same addresses, so the name cannot move to an internal address between the check and the request.
+Responses larger than 1 MB are dropped. Every request carries `WPP-Version: <version>`; a receiver MUST ignore
+request fields and headers it does not know.
 
 ### 5.1 Pairing
 
 Person A creates a code on installation **X**; person B pastes it on installation **Y**.
 
 1. X generates a random `token` (18 bytes, base64url) and stores only `sha256(token)`.
-   The **pairing code** is `base64url(JSON {"u": "<X origin>", "t": "<token>"})`. It is single use.
+   The **pairing code** is `base64url(JSON {"u": "<X origin>", "t": "<token>"})`. It is single use and valid for
+   **72 hours**; an unused code is deleted after that.
 2. Y generates `secretY` (24 random bytes, hex) and calls:
 
    ```http
@@ -140,11 +160,23 @@ Person A creates a code on installation **X**; person B pastes it on installatio
    { "token": "<t>", "url": "<Y origin>", "secret": "<secretY>", "name": "<B's display name>" }
    ```
 3. X checks the token hash, generates `secretX`, stores `sha256(secretX)` and `secretY`, and replies
-   `{ "secret": "<secretX>", "name": "<A's display name>" }`.
-4. Y stores `secretX` and `sha256(secretY)`.
+   `{ "secret": "<secretX>", "name": "<A's display name>", "pending": true }`. The link on X is **awaiting
+   confirmation**: X neither answers nor sends anything over it.
+4. Y stores `secretX` and `sha256(secretY)`. Because the reply said `pending`, its link **waits**: Y sends nothing
+   over it either.
+5. A is shown B's display name and Y's origin and confirms or rejects. The name is whatever the joiner sent and
+   the code may have reached someone else, so this is the step where a person checks who is on the other end.
+   On confirm, X activates its link and calls `POST <Y>/api/fed/confirm`; Y activates its link on the first call
+   that arrives with the right secret. On reject, X calls `POST <Y>/api/fed/unlink` and deletes its side.
+   A request nobody confirms is deleted after 72 hours, on both sides.
+
+A joiner on 0.4 or earlier ignores `pending` and treats the link as active; its calls get `401` until A confirms.
+An X on 0.4 or earlier sends no `pending` and the link is active at once, as before.
 
 From then on each side calls the other with `Authorization: Bearer <the secret the other side gave it>` and checks
-incoming calls against the hash it holds. Join is rate-limited (20/h per client); federated calls are limited to 600/h.
+incoming calls against the hash it holds. Join is rate-limited (20/h per client address). Federated calls are limited
+to 600/h **per link**, so one busy installation cannot use up another's allowance, and to 3000/h per client address
+before authentication.
 
 ### 5.2 Endpoints
 
@@ -154,12 +186,17 @@ All endpoints below require the link's bearer secret. `qid` and `o` are the remo
 
 ```http
 POST /api/fed/ask
-{ "need": "someone who opened operations in Mexico", "hop": 1, "behalf": "",
+{ "idem": "k3J9aXq0Zb1Tn5Ld", "need": "someone who opened operations in Mexico", "hop": 1, "behalf": "",
   "brief": { "intent": "consejo", "urgency": "normal" }, "creds": ["<presentation>", "…"] }
-→ { "qid": 412, "offers": [ { "id": 1, "state": "disponible", "strength": "cercano", "hops": 1,
-                               "deadline": null, "revealed": null, "why": "" } ] }
+→ { "qid": 96318220417745, "offers": [ { "id": 1804417263, "state": "disponible", "strength": "cercano", "hops": 1,
+                               "deadline": null, "revealed": null, "why": "", "whyCode": "" } ] }
 ```
 
+- `idem` (optional, 8–64 characters of `A-Z a-z 0-9 _ -`) is an idempotency key chosen by the caller. A repeat of an
+  ask with the same key on the same link returns the quest already created and asks nobody again, so a caller that
+  timed out can retry safely.
+- `qid` and offer `id` are random integers (below 2^53). They MUST NOT be sequential: a gap between two visible
+  offer ids would tell the seeker that offers it cannot see exist, and a counter would show how busy an installation is.
 - `hop` is 1 when the caller is the seeker's own node, 2 when the caller is forwarding for someone else.
   A remote installation receiving `hop: 1` MAY forward one more hop; receiving `hop: 2` it MUST NOT.
 - `behalf` is the seeker's display name (≤ 80 chars) when the caller is not the seeker. Empty means "the person on
@@ -167,12 +204,15 @@ POST /api/fed/ask
 - `brief` (optional) is the ask brief of [§17.2](#172-ask-brief-pre-qualification). `creds` (optional, ≤ 5) are
   credential presentations ([§17.4](#174-credentials)); they are only sent when the caller is the seeker's own node.
 - The receiving installation asks only the node that owns the link, under the same rules as a local ask ([§6](#6-answering-rules)).
-- A linked installation is limited to 30 asks per month per link. A door ([§17.5](#175-doors-outside-agents)) has
-  the local quota and its `behalf` is ignored: one door speaks for one person.
+- A linked installation is limited to 30 quests per month per link, counting those it forwards for others. The
+  per-pair cap of [§6.1](#61-refusals-silent-the-holder-returns-nothing) (20 asks per 30 days to one holder) applies
+  on top, and is the one that binds for the link's owner, who is asked on every quest. A door
+  ([§17.5](#175-doors-outside-agents)) has the local quota and its `behalf` is ignored: one door speaks for one person.
 - **Validating answers.** The caller MUST treat the response as untrusted: keep only offers whose `id` is a positive
   integer and whose `state` is a visible state, at most 10 per remote quest; coerce `strength` to the two known
-  values, `deadline` to a timestamp, `revealed.holder` / `revealed.target` to one line of ≤ 80 chars and `why` to
-  ≤ 200. A remote `done` on an offer the seeker never picked MUST NOT earn trust.
+  values, `deadline` to a timestamp, `revealed.holder` / `revealed.target` to one line of ≤ 80 chars, `why` to
+  ≤ 200 and `whyCode` to a known code or empty. A remote `done` on an offer the seeker never picked MUST NOT earn
+  trust, and a remote `declined` or `expired` on an offer the seeker never picked MUST NOT cost any.
 
 **Status (polling)**
 
@@ -191,7 +231,7 @@ POST /api/fed/quest/:qid/pick
 → { "id": 1, "state": "elegida", "deadline": "2026-11-14T10:00:00.000Z", … }
 ```
 
-Only valid when the offer is `available`; otherwise `409`.
+Only valid when the offer is `available` and the quest has no other offer in `picked` or `accepted`; otherwise `409`.
 
 **Outcome**
 
@@ -203,24 +243,88 @@ POST /api/fed/quest/:qid/outcome
 
 Only valid when the offer is `done`.
 
+**Withdraw**
+
+```http
+POST /api/fed/quest/:qid/withdraw
+{ "o": 1804417263 }
+→ { "id": 1804417263, "state": "rechazada", "whyCode": "withdrawn", … }
+```
+
+The seeker takes back a pick. Valid while the offer is `picked`, or `accepted` and the target has not said yes;
+otherwise `409`. See [§7](#7-consent-and-reveal).
+
+**Confirm**
+
+```http
+POST /api/fed/confirm
+→ { "ok": true }
+```
+
+Sent once by the installation that issued a pairing code, after its owner confirmed the joiner
+([§5.1](#51-pairing)). It carries nothing; arriving with the link's secret is what activates the waiting link.
+
+**Close**
+
+```http
+POST /api/fed/quest/:qid/close
+→ { "ok": true }
+```
+
+The seeker stopped looking. The receiver closes the quest and hides offers still in `asking`. A caller SHOULD send
+it when its seeker closes a quest; a receiver that does not implement it answers `404`, which the caller ignores.
+
+**Unlink**
+
+```http
+POST /api/fed/unlink
+→ { "ok": true }
+```
+
+The caller is removing the link. The receiver deletes its side, so it stops calling with a secret that no longer
+works. Sent best-effort before the caller deletes its own side. Not available to a door.
+
 ### 5.3 Offer object (on the wire)
 
 | Field | Type | Notes |
 |---|---|---|
-| `id` | int | Offer id within the quest. |
+| `id` | int | Random offer id, unique within the quest. Not sequential. |
 | `state` | string | One of the visible states in [§4.1](#41-offer-states). |
 | `strength` | `"cercano"` \| `"conocido"` | close / acquaintance. See [§6.4](#64-strength). |
 | `hops` | int | 1 or 2. |
 | `deadline` | ISO 8601 \| null | Only while `picked`. |
 | `revealed` | `{holder, target}` \| null | Display names. Only once `done`. |
-| `why` | string | Neutral reason for `declined` / `expired`. Never says who declined. |
+| `why` | string | Human-readable reason for `declined` / `expired`, in the answering installation's language. For display only. |
+| `whyCode` | string | Machine-readable reason for `declined` / `expired`; empty otherwise. A receiver MUST decide on this, never on the text of `why`. |
 
 Nothing else is sent. In particular: no trust value, no candidate count, no topic, no dates of contact.
+
+**Reason codes**
+
+| `whyCode` | Meaning | Trust effect at the seeker |
+|---|---|---|
+| `no_fit` | The holder said there was a path and then declined as "doesn't fit". | `broken` against the first hop |
+| `timeout` | The voucher or holder did not answer in time, or the holder did not complete an introduction the target accepted. | `late` against the first hop |
+| `voucher_declined` | The voucher preferred not to pass the ask. | none |
+| `not_worth_passing` | The holder judged the ask not worth passing. | none |
+| `target_declined` | The target said no. | none |
+| `target_silent` | The target never answered. | none |
+| `no_candidates` | The candidates stopped being offerable before the introduction. | none |
+| `lapsed` | Nobody picked the offer within 14 days. | none |
+| `cancelled` | The introduction was cancelled. | none |
+| `gone` | The holder no longer uses the installation. | none |
+| `withdrawn` | The seeker withdrew the pick. | none |
+
+A reason code names the kind of ending, and with it the role involved (voucher, holder or target), never a person.
+At two hops the holder is still not named before `done`. A receiver that gets no code (a peer on 0.3 or earlier)
+MAY fall back to the text of `why`. Unknown codes MUST be treated as no code.
 
 ### 5.4 Errors
 
 `401` invalid link · `403` the other installation has the agent network off · `404` unknown quest or code ·
-`409` wrong state · `429` rate or quota limit. Bodies are `{ "error": "<message>" }`.
+`409` wrong state · `429` rate or quota limit. Bodies are `{ "error": "<message>", "code": "<code>" }`: the
+message is for a person and is not stable; the code is one of `bad_request`, `invalid_link`, `network_off`,
+`not_found`, `wrong_state`, `rate_limited`, `error`. A `429` carries `Retry-After`.
 
 ---
 
@@ -237,13 +341,19 @@ A holder MUST return no offer when any of these hold:
 3. The same asker already sent this holder **20 asks in the last 30 days**.
 4. The need is **essentially the same** as one this asker already sent and got no answer for. "Same" is compared by
    concept, not wording: Jaccard ≥ 0.6 over canonical concept tokens, so "lawyer" and "legal advice" count as the same.
-   Rephrasing does not change the answer.
+   Rephrasing does not change the answer. Two needs that name different places or companies are **not** the same,
+   however alike the rest is: "a labour lawyer in Madrid" and "…in Barcelona" are two asks. Which words are a place
+   or a company is decided by the comparing node from its own contacts (their cities, countries and companies);
+   a place the node has nobody in does not split asks.
 5. The need **names someone** in the holder's network (every word of a ≥2-word contact name appears in the need).
 6. The need **pinpoints someone** without naming them: exactly one contact matches both a company and a role
-   mentioned in the need ("the CFO of Acme"). "Someone at Acme" is still a normal ask.
+   mentioned in the need ("the CFO of Acme"). "Someone at Acme" is still a normal ask. A need that carries an
+   **identifier** (an email address, a phone number, a URL or an `@handle`) is refused the same way, whether or not
+   it matches anyone: it asks about one person, not about a kind of person.
 7. **Random silence:** with probability 0.08 the holder stays silent even with candidates. The draw is
    `HMAC-SHA256(installation_secret, holder | asker | sorted canonical tokens)`, so repeating the ask gives the same
-   result and the silence cannot be averaged away. Not applied when rule 4 matched.
+   result and the silence cannot be averaged away. Not drawn again when the same asker already got an answer to
+   essentially the same need, so an answered ask does not turn silent when reworded.
 
 Every ask, answered or not, is logged (asker, holder, canonical tokens, answer) for 60 days to enforce rules 3 and 4.
 
@@ -284,7 +394,7 @@ Each owner picks one:
 |---|---|
 | **off** | Never answers. |
 | **ask first** (default) | The offer starts `asking`. The owner sees the need, who asks, why to trust them, and their own candidates, and decides whether to say there is a path. Until then the seeker sees nothing, not even that somebody is being asked. |
-| **auto** | The offer starts `available` if the holder's trust in the asker (or voucher) is ≥ 0.35 **and** at least one *known* candidate is not a relationship colder than a year. Otherwise it falls back to `asking`. |
+| **auto** | The offer starts `available` only if **all** of these hold; otherwise it falls back to `asking`: (a) the holder's effective trust in the ask ([§8](#8-trust-local-recommended-algorithm)) is ≥ 0.35; (b) at least **two** candidates match, so a need narrow enough to fit one person is always decided by the owner; (c) at least one *known* candidate is not a relationship colder than a year; (d) if the asker is on another installation or comes through a door, at least one introduction with that asker has already been completed. |
 
 Further owner settings: whether to forward asks one hop further, and which kinds of ask to accept (sales, hiring,
 fundraising; see [§17.2](#172-ask-brief-pre-qualification)).
@@ -334,6 +444,11 @@ The forwarding node becomes the **voucher**. If the seeker later picks that path
 ## 7. Consent and reveal
 
 1. After a pick, the voucher (if any) and then the holder each have **48 hours**. Silence makes the offer `expired`.
+   A quest has one pick in progress at a time, so several people are not set in motion for the same need. The
+   seeker MAY **withdraw** the pick while it is `picked`, or `accepted` and the target has not said yes: the offer
+   becomes `declined` with reason `withdrawn`, whoever was being waited on is told, the target's link stops
+   working, and the introduction is archived in the holder's network. Withdrawing costs nobody any trust. Once the
+   target has said yes it can no longer be withdrawn.
 2. The holder chooses one of its own candidates. The introduction is created **inside the holder's network**, as an
    ordinary intro, with the seeker added as a contact if needed. The seeker's side is pre-approved.
 3. The target receives a **one-time link** (16 random bytes, valid 45 days) that says who is asking and why, with
@@ -341,6 +456,8 @@ The forwarding node becomes the **voucher**. If the seeker later picks that path
 4. If the target says no, the offer becomes `declined` with a neutral reason ("The other person preferred not to.
    Nobody looks bad."). Nothing about the target is revealed.
 5. Only when the holder marks the intro done does the offer become `done` and carry `revealed: {holder, target}`.
+   If the target said yes and the holder does not complete it within the window of [§4.2](#42-deadlines), the offer
+   expires as `timeout`, not as the target's silence, and it counts against the holder.
 6. From the same link the target MAY tick *don't propose me again*, which marks them "do not offer" in that network.
    Anyone, with or without an account, can ask the same at a public page with their email or phone; the page never
    says whether they are listed.
@@ -359,7 +476,8 @@ explainable and shown to users as reasons, not numbers.
 |---|---|
 | `kept` | A path through B led to a done intro; or B's asks turned out worth passing. |
 | `fruit` / `nofruit` | The seeker or the target said the intro was / was not useful. |
-| `broken` | B said there was a path and then declined as "doesn't fit", or let 48 h pass. |
+| `broken` | B said there was a path and then declined as "doesn't fit". |
+| `late` | B let a deadline pass: 48 h after a pick, or an accepted introduction it never completed. Half the weight of `broken`: being away is not the same as a false "there is a path". |
 | `spam` | The holder marked the seeker's ask as not worth passing. |
 | `vouchBad` | The holder marked an ask as spam and B had vouched for it (or forwarded it on someone's behalf). |
 | `asked` | Bookkeeping: B brought an ask that ended in a done intro. |
@@ -368,18 +486,27 @@ explainable and shown to users as reasons, not numbers.
 
 ```
 good  = kept + 2·fruit
-bad   = broken + 3·spam + 2·vouchBad + 0.5·nofruit
+bad   = broken + 0.5·late + 3·spam + 2·vouchBad + 0.5·nofruit
 trust = (prior·4 + good) / (4 + good + bad)
 prior = 0.6 + min(0.2, 0.05 · meetings A recorded with B)      (0.6 for remote nodes)
 ```
 
 With two or more events on the need's topic, trust is the mean of general and topic trust.
 
-**Ranking offers at the seeker:** `rank = trust(seeker → first hop) · Π (0.8 · trust(link_i → link_i+1))`, with 0.6
-for links the seeker cannot see (e.g. inside another installation). A direct path beats a similar two-hop one.
+**Ranking offers at the seeker:** `rank = trust(seeker → first hop) · 0.8·0.6` per further hop. Only the seeker's
+own opinion of the first hop is used. What one link thinks of the next is that node's private opinion (I5), so
+every later link counts as the fixed 0.6, on the same installation or another. A direct path beats a similar
+two-hop one.
 
-**At the holder, two hops out:** the effective trust in an ask is
-`trust(holder → voucher) · 0.8 · trust(voucher → seeker)`.
+**At the holder, two hops out:** the effective trust in an ask is `trust(holder → voucher) · 0.8 · 0.6`. The
+voucher's opinion of the seeker is not read; that the voucher forwarded the ask (which needs its own trust ≥ 0.4,
+[§6.6](#66-forwarding)) is its statement.
+
+**Floors and the prior.** The floors of [§6.3](#63-answer-modes), [§6.5](#65-asking-the-owner-when-the-data-cant-answer)
+and [§6.6](#66-forwarding) (0.35 and 0.4) sit below the prior (0.6) on purpose: between people who chose each other
+as peers they only stop someone with a bad record, and one `spam` mark is enough to fall below both. They are not
+what protects against strangers. That is done by the newcomer rule ([§9](#9-quotas-and-newcomers)), by the
+conditions on auto mode, and by a human deciding everything else.
 
 Reasons are always shown as facts ("With Ana: 4 intros arrived; 2 bore fruit"), never as a score to anyone but the
 owner.
@@ -395,7 +522,8 @@ owner.
   the receiving installation ([§17.4](#174-credentials)).
 - A linked installation gets 30 asks per month per link; a door gets the local 3.
 - Quota checks and writes for one seeker, and answers on one quest, MUST be serialized so that concurrent requests
-  cannot exceed a cap or overwrite each other.
+  cannot exceed a cap or overwrite each other. The reference implementation serializes inside one server process;
+  an installation that runs several processes needs a shared lock (not built).
 - Per pair: 20 asks per 30 days ([§6.1](#61-refusals-silent-the-holder-returns-nothing) rule 3).
 
 ---
@@ -413,7 +541,7 @@ owner.
 
 | Party | Learns | Never learns |
 |---|---|---|
-| **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; whether anyone is still deciding; at two hops, who the holder is before done; why a holder declined. |
+| **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; whether anyone is still deciding; at two hops, who the holder is before done; which person declined (only the kind of ending, as a reason code). |
 | **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
 | **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. With a blind ask (§6.5), also needs its data couldn't match. | The seeker's network; other offers in the quest. |
 | **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
@@ -426,17 +554,22 @@ owner.
 | Attack | Mitigation in v0 | Residual risk |
 |---|---|---|
 | **Membership probing** ("is X in your network?") | Name and pinpoint refusals; random deterministic silence; ask-first default. | An attacker with many links and distinctive descriptions can still narrow down. Quotas bound the rate. |
-| **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. |
+| **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. Naming a different place or company is a new ask by design; it still spends the per-pair cap. |
 | **Averaging out noise** | Noise is deterministic per (holder, asker, concepts). | Many Sybil askers each get an independent draw. |
 | **Sybil nodes** | Pairing requires a human to paste a code; newcomers get one hop; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
 | **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
-| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. | Bearer secrets are long-lived and unrotated. The public-address check and the request resolve DNS separately (rebinding). |
+| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. | Bearer secrets are long-lived and unrotated. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
 | **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
-| **Standing asks as free probes** | One re-ask per day on the seeker's clock; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network daily for its lifetime. |
+| **Standing asks as free probes** | Re-asks run on the seeker's clock, every 24 to 36 hours at random; a new path is held back 2 to 6 days at random before it is shown; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network for its lifetime. A new offer says a candidate started matching some days ago, to within about four days. The hold runs on the seeker's installation, so it protects against the seeker, not against that installation's operator. |
 | **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
-| **Malicious answers from a peer** | Whitelisted states, capped offers, bounded one-line strings, no trust for unpicked `done`. | A peer can still claim `done` for a path the seeker did pick. |
+| **Malicious answers from a peer** | Whitelisted states and reason codes, capped offers, bounded one-line strings, no trust change for offers the seeker never picked. | A peer can still claim `done`, with invented names, for a path the seeker did pick. |
+| **Identifiers in the need** | A need carrying an email, phone, URL or handle is refused silently. | Other unique descriptions (a rare title in a small town) still pinpoint; auto mode needs two matches, so a person decides those. |
+| **Guessing hidden offers from ids** | Quest and offer ids are random. | None known. |
+| **Credential key custody** | The holder's agent key signs each presentation for one audience and one hour. | In a hosted installation the operator holds every agent key and can present as any of its nodes. The `holder` fingerprint is the same in every presentation, so presentations to different receivers can be linked. On an installation with few introductions, role, topic and month may identify the counterpart. |
+| **Door token in the URL** | 192 random bits, shown once, revocable, never in the card. | URLs are written to logs and client configuration. The same token is the bearer for the HTTP binding. |
+| **Shared trips as a location probe** | Opt-in per trip; at most 5 shared trips at a time; community-only peers see a trip only on a same-city date overlap. | A community peer can still learn who shares a trip to a given city on given dates, five guesses at a time. |
 | **Origin spoofing** | The installation's public origin comes from configuration or from its admin's own session, never from another account's request headers. | Signed artifacts carry whatever origin the admin's proxy reports if none is configured. |
 
 ---
@@ -446,8 +579,8 @@ owner.
 ### 13.1 Signed requests and key rotation
 
 Replace long-lived bearer secrets with per-installation key pairs and HTTP Message Signatures (RFC 9421) on every
-federated call. Pairing exchanges public keys instead of secrets. Add `POST /api/fed/rotate` and
-`POST /api/fed/unlink`; in v0, removing a link is local only and the other side just starts getting `401`.
+federated call. Pairing exchanges public keys instead of secrets. Add `POST /api/fed/rotate`.
+`POST /api/fed/unlink` exists since 0.4 ([§5.2](#52-endpoints)), authenticated by the bearer secret like every other call.
 
 ### 13.2 Push instead of polling
 
@@ -456,8 +589,10 @@ fallback. v0 polls each remote quest at most once a minute.
 
 ### 13.3 Intro receipts
 
-*Partly built: v0 issues an installation-signed receipt with names to the participants; v0.2 adds a nameless,
-holder-bound credential ([§17.4](#174-credentials)). Countersignatures by seeker and target are still a proposal.*
+*Partly built: v0 issues an installation-signed receipt to the participants, naming the seeker, the holder and any
+voucher. Since 0.5 it does not name the target, who agreed to an introduction and not to a signed, portable record
+of it; a receipt for someone who helped directly carries `direct: true`. v0.2 adds a nameless, holder-bound
+credential ([§17.4](#174-credentials)). Countersignatures by seeker and target are still a proposal.*
 
 The piece that does not exist anywhere today. When an intro is done, the holder's installation issues a receipt:
 
@@ -486,7 +621,7 @@ At two hops the holder learns the seeker's name before anyone has agreed to anyt
 ### 13.6 Agent card and versioning
 
 *Partly built in v0.2 ([§17.5](#175-doors-outside-agents)): `/.well-known/wpp.json` and a signed per-door agent card
-exist. `WPP-Version` on requests does not.*
+exist, and since 0.4 every federated request carries `WPP-Version`. Feature negotiation from the card does not exist.*
 
 Each installation publishes `/.well-known/wpp.json` with protocol versions, supported features (`receipts`, `push`,
 `concepts`), limits and public keys. Every request carries `WPP-Version`. This also makes the protocol describable as
@@ -514,7 +649,13 @@ them.
 | Constant | Value | Where |
 |---|---|---|
 | Max hops | 2 (1 for newcomers) | `createQuest` |
+| Owner's window to say there is a path | 72 h | `ASK_MS` |
+| Lifetime of an `available` offer | 14 days | `AVAIL_MS` |
 | Decision window after pick | 48 h | `HOLD_MS` |
+| Target's window / holder's window to complete | 21 days | `ACCEPT_MS` |
+| Pairing code lifetime, and time to confirm a join | 72 h | `PAIR_MS`, `tick` |
+| Picks in progress per quest | 1 | `LIVE_PICK` |
+| Auto mode: candidates needed | 2 | `AUTO_K` |
 | Target link lifetime | 45 days | `optinByToken` |
 | Quests per month | 3 + 1 per intro helped, max 10 | `QUEST_BASE`, `QUEST_MAX` |
 | Asks per pair per 30 days | 20 | `PAIR_CAP` |
@@ -531,21 +672,23 @@ them.
 | Need length | 8–300 chars | `createQuest` |
 | Ask log retention | 60 days | `tick` |
 | Remote poll interval | ≥ 60 s | `PRO_SYNC_MS` |
-| Federated call timeout | 8 s | `fed` |
+| Federated call timeout / largest response | 8 s / 1 MB | `fed`, `publicFetch` |
+| Federated calls per link / per address | 600 / 3000 per hour | `fedAuth` |
 
 ## 15. Reference implementation map
 
 | Spec section | Code |
 |---|---|
-| Pairing (§5.1) | `newLink`, `joinLink`, `fedJoin`, `linkByBearer` in `agents.js`; `POST /api/fed/join` in `server.js` |
-| Endpoints (§5.2) | `fedAsk`, `fedQuest`, `fedPick`, `fedOutcome`; routes `/api/fed/*` |
-| Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `sameAsk`, `noisy`, `SALES` |
+| Pairing (§5.1) | `newLink`, `joinLink`, `fedJoin`, `confirmLink`, `linkByBearer` in `agents.js`; `POST /api/fed/join` in `server.js` |
+| Endpoints (§5.2) | `fedAsk`, `fedQuest`, `fedPick`, `fedWithdraw`, `fedOutcome`, `fedClose`, `fedUnlink`, `questOf`; routes `/api/fed/*`; `publicFetch` in `server.js` |
+| Reason codes (§5.3) | `WHY_CODE`, `faultOf` |
+| Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `identifies`, `sameAsk`, `sameNeed`, `placeKeysOf`, `noisy`, `SALES` |
 | Candidates (§6.2) | `offerable`, `known`, `eligible`, `candidates`, `rankCands`, `priority` |
 | Modes, strength (§6.3–6.4) | `prefs`, `autoOk`, `strengthOf` |
 | Hints (§6.2) | `core.hintsOf`, `core.whoDoes` |
 | Blind asks (§6.5) | `blankProfile`, `ask`, `blindPick` |
 | Forwarding (§6.6) | `createQuest` |
-| Consent (§7) | `answer`, `makeIntro`; `/si/:token` and `/api/public/optin/:token` |
+| Consent (§7) | `answer`, `makeIntro`, `withdraw`; `/si/:token` and `/api/public/optin/:token` |
 | Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
 | Quotas (§9) | `quotaOf`, `quotaMax`, `newcomer` |
 | Outcomes (§10) | `outcome`, `sync` |
@@ -571,7 +714,8 @@ is checked against the invariants of [§2](#2-invariants).
 ### 17.1 Standing asks
 
 A seeker MAY leave a quest *standing* (`POST /api/pro/quest/:id/standing`). The seeker's agent then re-asks its
-local peers at most once every 24 h, for up to 90 days, at most 3 standing quests per seeker. Renewals are capped
+local peers every 24 h plus a random wait of up to 12 h, drawn again after each round, for up to 90 days, at most
+3 standing quests per seeker. Renewals are capped
 at 180 days from the first day, and a quest stops standing as soon as one of its offers reaches `done`.
 
 - A re-ask is the same ask: it spends no quota, writes no ask-log entry and bypasses the "already said no" memory
@@ -579,9 +723,13 @@ at 180 days from the first day, and a quest stops standing as soon as one of its
   silence is unchanged and deterministic per ask: a holder that stayed silent stays silent (I6).
 - A new offer is added only if it is new: from a holder with no earlier offer, or with a candidate that was not in
   any earlier offer from that holder. A holder whose owner declined is not asked again about the same candidates.
-- **I1 (no recency).** The re-ask MUST NOT run when a holder's network changes, only on the seeker's daily clock.
-  A path that appears on day *n* says "someone fits today", not when that person was added. In `ask` mode the
-  owner's own delay blurs it further.
+- **Holding period.** A new path found by a re-ask is not shown, and its owner is not asked, until it has been
+  found on every round for a random 2 to 6 days (drawn once per path). A path that stops matching while it waits
+  is dropped and never appears. The seeker cannot see that anything is waiting.
+- **I1 (no recency).** The re-ask MUST NOT run when a holder's network changes, only on the seeker's clock, and
+  that clock MUST NOT be regular (a random 24 to 36 hours between rounds). Together with the holding period, a
+  path that appears says "someone has fitted for some days", not on which day that person was added or edited.
+  In `ask` mode the owner's own delay blurs it further.
 - An installation MAY bound how many standing quests it re-asks per background pass (the reference does 25 every
   10 minutes, least recently checked first); a quest that misses a pass is simply re-asked later.
 - Blind asks ([§6.5](#65-asking-the-owner-when-the-data-cant-answer)) are never raised by a re-ask. Remote
@@ -597,6 +745,8 @@ It travels in `POST /ask` next to `need`. A brief holds facts about the ask only
 - Restricted intents are detected from the need text regardless of the declared intent, so declaring `consejo` does
   not carry a sales or fundraising ask through.
 - The brief is shown to whoever has to decide.
+- `urgency` is for display only: it changes no deadline, quota or ranking, and a receiver MUST NOT treat an urgent
+  ask differently from any other.
 
 ### 17.3 More verbs
 
@@ -605,7 +755,7 @@ stayed silent; unanswered entries expire after 7 days. A peer in mode `off` rece
 
 | Verb | What travels | Who receives it | What comes back |
 |---|---|---|---|
-| `ask` | a question, 8–300 chars | the ≤ 8 peers most likely to know (trust × what they do × whether their network touches the topic) | free-text replies, only from those who chose to answer |
+| `ask` (a question; not the path ask of [§5.2](#52-endpoints), which carries a need) | a question, 8–300 chars | the ≤ 8 peers most likely to know (trust × what they do × whether their network touches the topic) | free-text replies, only from those who chose to answer |
 | `pass` | an opportunity | only peers it fits (their own "find me" line) or whose network holds an eligible candidate it fits | "X is interested" or "X passed it to someone" (never to whom) |
 | `vouch` | "vouch for me to *audience*, about *text*" | exactly one peer, chosen by the subject | an installation-signed reference, or nothing |
 
@@ -621,7 +771,7 @@ Rules:
 **Trips.** A node MAY mark one of its own trips as shared. Peers then see city, country and dates of that trip:
 always for one-to-one trusted peers, and for community-only peers only when they overlap in dates in the same
 city (a country-only match is not enough). A trip is shared only if its dates are `YYYY-MM-DD` and its place names
-are ≤ 80 chars; peers are notified once per trip, not per edit. This
+are ≤ 80 chars; at most 5 trips (the next ones) are shared at a time; peers are notified once per trip, not per edit. This
 is the node's own data, opt-in per trip; no contact attribute moves (I1).
 
 ### 17.4 Credentials
@@ -633,7 +783,9 @@ When a seeker reports fruit, the installation issues, next to the receipt, one c
   "topic": "<topic>", "month": "2026-11", "holder": "<fingerprint of the holder's agent key>" }
 ```
 
-- No names, no counterpart, no exact date.
+- No names, no counterpart, no exact date. `topic` is the topic of the need: a category of the people who matched
+  is used only when it shares words with the need, otherwise the first significant word of the need. An attribute
+  of a contact that the need did not mention never leaves the holder (I1). The same holds for the receipt's topic.
 - **Holder binding.** To show a credential the holder's agent signs `credential | audience | expiry` (1 h) with its
   Ed25519 key: `cred~pubkey~exp~sig`. A verifier checks the installation signature, that the key matches `holder`,
   the audience and the expiry. A copied credential proves authenticity but cannot be presented by anyone else.
@@ -683,6 +835,9 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 | Credential weight / cap / max age | +0.05 / +0.15 / 24 months | `CRED_BONUS`, `CRED_BONUS_MAX`, `CRED_MONTHS` |
 | Presentation lifetime | 1 h | `PRESENT_MS` |
 | Doors per node | 10 | `DOOR_MAX` |
+| Standing re-ask random wait | 0–12 h | `STAND_JITTER_MS` |
+| Shared trips at a time | 5 | `TRIP_MAX` |
+| Holding period for a new path in a standing ask | 2–6 days | `HOLD_MIN_MS`, `HOLD_MAX_MS` |
 | Standing ask total lifetime | 180 days | `STAND_LIFE_MS` |
 | Asks per linked installation per month / offers kept per remote ask | 30 / 10 | `REMOTE_MONTH`, `REMOTE_OFFERS` |
 
@@ -690,7 +845,7 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 
 | Section | Code |
 |---|---|
-| Standing asks (§17.1) | `setStanding`, `recheck`, `standingOn`, `standingDue`, `fanOut`, `tick` |
+| Standing asks (§17.1) | `setStanding`, `recheck`, `holdStep`, `standingOn`, `standingDue`, `fanOut`, `tick` |
 | Brief (§17.2) | `briefOf`, `accepts`, `ask` |
 | Verbs (§17.3) | `sendSignal`, `answerSignal`, `sigInbox`, `signalsOf`; trips: `tripSync`, `around`, `overlap` |
 | Credentials (§17.4) | `issueReceipt`, `present`, `checkPresentation`, `shownBy`, `shownFrom`, `credBonus` |
@@ -702,19 +857,83 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 - Signals, standing re-asks and trips across installations.
 - Credentials presented through a door (a guest has no agent key on the installation).
 - HTTP Message Signatures on federated calls ([§13.1](#131-signed-requests-and-key-rotation)); bearer secrets remain.
+- Withdrawing a pick through a door's MCP tools (the HTTP binding has it).
+- Separate trust for a node as introducer and as asker (`kept` records both).
+- A delay before auto-mode answers are released, so the mode is not visible from timing. Not planned: it costs
+  every seeker the immediate answer to hide which mode an owner chose.
+- Outcomes confirmed by both seeker and target ([§13.3](#133-intro-receipts)).
+- English wire values; Spanish values remain the wire format.
+- Serialization across several server processes ([§9](#9-quotas-and-newcomers)).
 
 ---
 
 ## 18. Changelog
 
-### 0.4
+### 0.5
 
+- **Withdraw a pick, and one pick at a time.** A quest has at most one offer in `picked` or `accepted`. The seeker
+  can withdraw it until the target says yes; reason `withdrawn`, no trust effect
+  ([§7](#7-consent-and-reveal), [§5.2](#52-endpoints)).
+- **Pairing is confirmed.** The person who issued the code sees the joiner's name and address and confirms before
+  the link carries anything ([§5.1](#51-pairing)).
+- **A different place or company is a different ask** ([§6.1](#61-refusals-silent-the-holder-returns-nothing)). In
+  0.4 a need that changed only the city could be silently refused as a repeat for 30 days.
+- **Holding period in standing asks.** A new path waits 2 to 6 days before it is shown, so it does not date a
+  change in anyone's network ([§17.1](#171-standing-asks)).
+- **Receipts do not name the target** ([§13.3](#133-intro-receipts)).
+
+### 0.4 (after a review of 0.3 against the code)
+
+**Leaks closed**
+
+- **Random ids.** Offer ids and the `qid` given to another installation are random, not sequential
+  ([§5.2](#52-endpoints)). In 0.3 a gap between visible offer ids revealed hidden ones, against [§4.1](#41-offer-states).
+- **Trust is not read across nodes.** Ranking and the holder's effective trust at two hops use only the node's own
+  opinion ([§8](#8-trust-local-recommended-algorithm)). 0.3 read the voucher's ledger, against I5.
+- **Topic comes from the need**, never from an attribute of a contact the need did not mention
+  ([§17.4](#174-credentials)).
+- **Identifiers are refused**: a need with an email, phone, URL or handle gets no answer
+  ([§6.1](#61-refusals-silent-the-holder-returns-nothing)).
+- **Standing re-asks are irregular** (every 24 to 36 hours), so a new path does not fall on a fixed clock
+  ([§17.1](#171-standing-asks)). The change is still bounded to about a day and a half; see the threat model.
+- **Shared trips** are capped at 5 at a time ([§17.3](#173-more-verbs)).
 - **The "already known" filter is gone.** A holder's answer no longer depends on who the seeker has in its own
   network, for asks, blind picks and `pass` signals ([§12](#12-threat-model)). Implementations MUST NOT send or use
   the seeker's contact fingerprints when answering.
+
+**Auto mode**
+
+- Needs at least two matching candidates, and, for an asker on another installation or through a door, one
+  completed introduction ([§6.3](#63-answer-modes)).
+
+**Wire**
+
+- **Reason codes** (`whyCode`) replace reading the text of `why`; the trust effect of each is specified, and
+  nothing changes for offers the seeker never picked ([§5.3](#53-offer-object-on-the-wire)). 0.3 penalised a first
+  hop for `lapsed`, `no_candidates` and `not_worth_passing` endings on remote paths.
+- **Idempotency key** on ask; **close** and **unlink** calls; `WPP-Version` header; error `code` and `Retry-After`
+  ([§5.2](#52-endpoints), [§5.4](#54-errors)).
+- **Rate limit per link** instead of per address ([§5.1](#51-pairing)).
+- **Pairing codes expire** in 72 h ([§5.1](#51-pairing)).
+- **No DNS rebinding**: the peer's name is resolved once and the connection is pinned ([§5](#5-http-binding-v0)).
+
+**Trust**
+
+- **`late`** is a separate counter with half the weight of `broken` ([§8](#8-trust-local-recommended-algorithm)).
+- A target's yes that the holder never completes expires as the holder's `timeout`, not as the target's silence
+  ([§7](#7-consent-and-reveal)).
+
+**Implementation notes, no wire change**
+
 - Standing re-asks run a bounded number per background pass, oldest first ([§17.1](#171-standing-asks)).
-- Implementation notes, no wire change: each node's matchable network is cached and revalidated once per operation;
-  a node's answering rules are read in one query; backups are stored compressed.
+- Each node's matchable network is cached and revalidated once per operation; a node's answering rules are read
+  in one query; backups are stored compressed.
+
+**Text**
+
+- Deadlines are specified ([§4.2](#42-deadlines)); *late yes* is documented; I2 lists what an offer carries; the
+  wording of the random-silence rule, the 30-per-link and 20-per-pair caps, `urgency` and the two meanings of
+  `ask` are clarified; what is still not built is listed in [§17.9](#179-not-built).
 
 ### 0.3 (after a security review of 0.2)
 
