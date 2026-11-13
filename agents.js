@@ -484,7 +484,8 @@ module.exports = function makeAgents(d) {
       if (o.state === 'elegida' && o.deadline && Date.parse(o.deadline) < now) { const late = (o.via || []).length && !(o.vouch || {})[o.via[0]] ? o.via[0] : o.holder; set(o, { state: 'vencida', why: 'No contestaron a tiempo.' }); await bump(ctx.L, q.from, late, 'broken', o.topic); continue; }
       if (o.state === 'preguntando' && now > (o.deadline ? Date.parse(o.deadline) : at(null, q.at) + ASK_MS)) { set(o, { state: 'oculta' }); delete o.deadline; continue; } // callado, como un "no"
       if (o.state === 'disponible' && now > (o.availUntil ? Date.parse(o.availUntil) : at(null, q.at) + AVAIL_MS)) { set(o, { state: 'vencida', why: 'Ese camino ya no está disponible.' }); continue; }
-      if (['preguntando', 'disponible', 'elegida'].includes(o.state) && !(await hasCands(o))) { set(o, { state: o.state === 'preguntando' ? 'oculta' : 'vencida', why: o.state === 'preguntando' ? '' : 'Ya no hay a quién presentar.' }); continue; }
+      // "¿conocés a alguien?" no tiene candidatos hasta que el dueño elige: mientras espera, no es que se quedó sin nadie
+      if (['preguntando', 'disponible', 'elegida'].includes(o.state) && !(o.blind && o.state === 'preguntando') && !(await hasCands(o))) { set(o, { state: o.state === 'preguntando' ? 'oculta' : 'vencida', why: o.state === 'preguntando' ? '' : 'Ya no hay a quién presentar.' }); continue; }
       // una vencida que ya tenía intro se sigue mirando: si el tercero contesta tarde y la intro se hace, cuenta igual
       const lateYes = o.state === 'vencida' && !!o.intro;
       if ((!['aceptada', 'hecha', 'fruto', 'sin_fruto'].includes(o.state) && !lateYes) || !o.intro) continue;
