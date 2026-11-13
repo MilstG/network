@@ -58,7 +58,7 @@ test('la tarjeta de una puerta va firmada: cambiarle algo la invalida', () => {
   assert.equal(A.verifyCard(inst.pub, { ...card, sig: undefined }), false); assert.equal(A.verifyCard(inst.pub, null), false);
 });
 test('lo que puede hacer un agente de afuera: pedir, mirar, elegir y contar; nada que decida por el dueño', () => {
-  assert.deepEqual(A.DOOR_TOOLS.map((t) => t.name), ['find_path', 'list_paths', 'pick_path', 'report_outcome']);
+  assert.deepEqual(A.DOOR_TOOLS.map((t) => t.name), ['find_path', 'list_paths', 'pick_path', 'withdraw_path', 'report_outcome']);
   assert.ok(!A.DOOR_TOOLS.some((t) => /answer|decide|accept|approve/.test(t.name)));
   for (const t of A.DOOR_TOOLS) assert.equal(t.inputSchema.additionalProperties, false, t.name);
 });
@@ -237,4 +237,64 @@ test('0.5: un camino nuevo de una búsqueda en pie espera unos días antes de ap
 test('0.5: retirar un pedido no le cuesta a nadie, y de los pedidos en curso hay uno por búsqueda', () => {
   assert.equal(A.WHY_CODE['Quien buscaba retiró el pedido.'], 'withdrawn'); assert.equal(A.faultOf('withdrawn', ''), '');
   assert.deepEqual(A.LIVE_PICK, ['elegida', 'aceptada']);
+});
+
+// ---------- protocolo 0.6 ----------
+test('0.6: un pedido entre instalaciones va firmado; cambiarlo, mandarlo a otro lado o repetirlo tarde lo invalida', () => {
+  const k = A.newKeyPair(); const key = { kid: A.keyId(k.pub), priv: k.priv }; const now = Date.parse('2026-11-13T12:00:00Z');
+  const url = 'https://b.example/api/fed/ask', body = JSON.stringify({ need: 'alguien de fintech en México', hop: 1 }), link = 'abcdefghijklmnop1234';
+  const h = A.signRequest(key, { method: 'POST', url, body, link }, now);
+  const chk = (o = {}, at = now) => A.verifyRequest(o.pub || k.pub, { method: o.method || 'POST', urls: o.urls || [url], body: Buffer.from(o.body != null ? o.body : body), headers: { ...h, ...(o.headers || {}) } }, at);
+  assert.ok(/^sig1=\("@method" "@target-uri" "wpp-link" "content-digest"\);created=\d+;nonce="[\w-]+";keyid="[\w-]+";alg="ed25519"$/.test(h['signature-input']));
+  assert.equal(chk().keyid, key.kid);
+  assert.equal(chk({ urls: ['https://otra.example/api/fed/ask', url] }).keyid, key.kid, 'vale si coincide alguna de las formas de su propia dirección');
+  assert.equal(chk({ body: body.replace('México', 'Perú') }), null, 'otro cuerpo');
+  assert.equal(chk({ urls: ['https://c.example/api/fed/ask'] }), null, 'otra instalación');
+  assert.equal(chk({ urls: ['https://b.example/api/fed/quest/1/pick'] }), null, 'otra llamada');
+  assert.equal(chk({ method: 'GET' }), null); assert.equal(chk({ headers: { 'wpp-link': 'otrovinculo1234567' } }), null, 'otro vínculo');
+  assert.equal(chk({ pub: A.newKeyPair().pub }), null, 'otra clave');
+  assert.equal(chk({}, now + 6 * 60e3), null, 'tarde'); assert.equal(chk({}, now - 6 * 60e3), null); assert.ok(chk({}, now + 4 * 60e3));
+  // sin cuerpo no hay huella; y a un pedido firmado sin cuerpo no se le puede agregar uno
+  const g = A.signRequest(key, { method: 'GET', url: 'https://b.example/api/fed/quest/7', link }, now);
+  assert.ok(!('content-digest' in g) && A.verifyRequest(k.pub, { method: 'GET', urls: ['https://b.example/api/fed/quest/7'], body: Buffer.alloc(0), headers: g }, now));
+  assert.equal(A.verifyRequest(k.pub, { method: 'GET', urls: ['https://b.example/api/fed/quest/7'], body: Buffer.from('{"o":1}'), headers: g }, now), null);
+  // lo que hay que firmar no se negocia: una firma que no cubre la dirección no vale
+  assert.equal(chk({ headers: { 'signature-input': h['signature-input'].replace('"@target-uri" ', '') } }), null);
+  assert.equal(A.verifyRequest(k.pub, { method: 'POST', urls: [url], body: Buffer.from(body), headers: {} }, now), null);
+});
+
+test('0.6: qué sabe hacer otra instalación sale de su tarjeta: lo que lista o, para lo anterior, la versión que habla', () => {
+  assert.ok(A.FEATURES.includes('signatures') && A.FEATURES.includes('withdraw') && A.FEATURES.includes('countersigned-receipts'));
+  assert.equal(A.supportsIn({ wpp: ['0.1', '0.6'], features: ['signatures'] }, 'signatures'), true);
+  assert.equal(A.supportsIn({ wpp: ['0.1', '0.5'], features: ['receipts'] }, 'signatures'), false, 'una 0.5 no firma');
+  assert.equal(A.supportsIn({ wpp: ['0.1', '0.5'], features: ['receipts'] }, 'withdraw'), true, 'pero sí sabe retirar, aunque no lo liste');
+  assert.equal(A.supportsIn({ wpp: ['0.1', '0.4'], features: [] }, 'withdraw'), false); assert.equal(A.supportsIn({ wpp: ['0.1', '0.4'] }, 'close'), true);
+  assert.equal(A.supportsIn({ wpp: ['0.1', '0.10'] }, 'withdraw'), true, '0.10 es más nueva que 0.5');
+  assert.equal(A.supportsIn(null, 'close'), false);
+});
+
+test('0.6: el recibo lleva la firma de quien buscó y de la persona presentada, y solo valen las de las claves que el recibo nombra', () => {
+  const inst = pair(), seeker = A.newKeyPair(), target = A.newKeyPair(), otro = A.newKeyPair();
+  const payload = { type: A.RECEIPT_TYPE, v: 2, id: 'rc_x', issuer: 'https://red.example', from: 'Cami', connector: 'Dino', via: [], topic: 'impuestos', outcome: 'dio fruto', seekerKey: A.keyId(seeker.pub), targetKey: A.keyId(target.pub) };
+  const text = A.signReceipt(inst.priv, payload);
+  const s = A.countersign(seeker, text, 'seeker'), t = A.countersign(target, text, 'target');
+  assert.deepEqual(A.countersigned(payload, text), { seeker: false, target: false });
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s })), { seeker: true, target: false });
+  const full = A.withCountersigs(text, { s, t });
+  assert.deepEqual(A.countersigned(payload, full), { seeker: true, target: true });
+  assert.equal(A.splitReceipt(full).text, text); assert.ok(A.verifyReceipt(inst.pub, A.splitReceipt(full).text));
+  assert.ok(!JSON.stringify(payload).includes(target.pub), 'el recibo solo trae la huella de la clave de la persona presentada');
+  // otra clave, la firma de un papel en el lugar del otro, o la contrafirma de otro recibo: no cuentan
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(otro, text, 'target') })), { seeker: true, target: false });
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s: t, t: s })), { seeker: false, target: false });
+  const other = A.signReceipt(inst.priv, { ...payload, id: 'rc_y' });
+  assert.deepEqual(A.countersigned({ ...payload, id: 'rc_y' }, A.withCountersigs(other, { s, t })), { seeker: false, target: false });
+  assert.equal(A.countersigned({ type: A.RECEIPT_TYPE, v: 1, from: 'Cami' }, text), null, 'un recibo de antes no dice nada de contrafirmas');
+});
+
+test('0.6: dos pedidos iguales en el mismo segundo llevan firmas distintas (ninguno se toma por repetido)', () => {
+  const k = A.newKeyPair(); const key = { kid: A.keyId(k.pub), priv: k.priv }; const now = Date.parse('2026-11-13T12:00:00Z');
+  const a = A.signRequest(key, { method: 'GET', url: 'https://b.example/api/fed/quest/7', link: 'abcdefghijklmnop1234' }, now), b = A.signRequest(key, { method: 'GET', url: 'https://b.example/api/fed/quest/7', link: 'abcdefghijklmnop1234' }, now);
+  assert.notEqual(a.signature, b.signature);
+  for (const h of [a, b]) assert.ok(A.verifyRequest(k.pub, { method: 'GET', urls: ['https://b.example/api/fed/quest/7'], body: Buffer.alloc(0), headers: h }, now));
 });

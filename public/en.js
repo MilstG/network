@@ -3258,5 +3258,14 @@
   "{0} olvidó su contraseña": "{0} forgot their password",
   "Generale un link para elegir una nueva desde su cuenta, en Administración.": "Create a link for them to choose a new one from their account, in Administration.",
   "Hola {0}:\n\nPediste cambiar tu contraseña de Red. Con este link elegís una nueva:\n\n{1}\n\nSirve una sola vez y vence en {2} minutos. Si no fuiste vos, no hagas nada: tu contraseña sigue siendo la misma.": "Hi {0},\n\nYou asked to change your Red password. Use this link to choose a new one:\n\n{1}\n\nIt works once and expires in {2} minutes. If this wasn't you, do nothing: your password stays the same.",
+  "lo firmó quien buscó": "signed by the person who was looking",
+  "lo firmaron quien buscó y la persona presentada": "signed by the person who was looking and the person introduced",
+  "lo firmó quien buscó; falta la persona presentada": "signed by the person who was looking; the person introduced has not signed yet",
+  "lo firmó la persona presentada": "signed by the person introduced",
+  "Lo confirmó quien buscó": "Confirmed by the person who was looking",
+  "Lo confirmó la persona presentada": "Confirmed by the person introduced",
+  "Sí, con su firma": "Yes, with their signature",
+  "La otra red todavía no permite retirar un pedido.": "The other network doesn't support withdrawing a request yet.",
+  "Esa clave no es la que publica esa dirección.": "That key is not the one that address publishes.",
 };
 });

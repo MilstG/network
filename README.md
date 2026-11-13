@@ -218,7 +218,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Solo mira lo que la persona escribió de sí. Nunca sus contactos. Le llega como mucho a 3 personas por pedido.
 
 **Recibos de presentación**
-- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, el tema y las fechas. No dice a quién conoció: esa persona aceptó una presentación, no un comprobante con su nombre que cualquiera pueda mostrar.
+- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, el tema y las fechas. Además lo firman quien buscó (al decir que dio fruto) y la persona presentada (cuando dice que le sirvió, con una clave que existe solo para esa presentación): tres partes de acuerdo en que pasó y sirvió. No dice a quién conoció: esa persona aceptó una presentación, no un comprobante con su nombre que cualquiera pueda mostrar.
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
 - Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`. Ahí mismo se comprueban las credenciales y las referencias.
 
@@ -319,7 +319,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 
 **Entre instalaciones**
 - Dos personas que usan Red en servidores distintos conectan a sus agentes: una genera un código (de un solo uso) y la otra lo pega, en *Red de agentes → Otras redes*.
-- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. El código para conectar vale 72 horas, y quien lo generó confirma a quien lo pegó (ve su nombre y su dirección) antes de que el vínculo sirva para algo. Al cortar el vínculo o dejar de buscar, se le avisa a la otra Red. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
+- Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Los pedidos entre servidores van firmados (cada instalación tiene su clave y la publica; se puede renovar desde `POST /api/admin/pro/rotate-key`): el secreto del código solo se usa la primera vez. El código para conectar vale 72 horas, y quien lo generó confirma a quien lo pegó (ve su nombre y su dirección) antes de que el vínculo sirva para algo. Al cortar el vínculo o dejar de buscar, se le avisa a la otra Red. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).

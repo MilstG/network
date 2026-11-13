@@ -217,7 +217,6 @@ function extContactCard(c) {
   const m = c.memberId ? memberById(c.memberId) : null;
   if (m) { const st = memberStats(m); return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>${__('Usa Red')}</b><div class="tiny muted">${__('Ves su red: {0}, {1} nuevas para vos', plural(st.total, __('persona'), __('personas')), st.fresh)}${st.seeded.length ? ' · ' + __('sumó a {0} de los que marcaste que conoce', st.seeded.length) : ''}</div></div><button class="btn sm primary" data-go="extendida/${m.member}">${__('Ver su red')}</button></div>`; }
   if (c.memberId || c.private) return '';
-  if ((c.closeness || 2) < 3 && !(c.canHelp || c.seeks || c.interests)) return ''; // apenas lo conocés y la ficha está vacía: todavía no es momento de invitarlo
   return `<div class="card row" style="margin-top:14px"><div class="grow small"><b>${__('¿Lo sumás a Red?')}</b><div class="tiny muted">${__('Tiene su propia red, queda como Cercano y ves su red extendida')}</div></div><button class="btn sm" data-act="xinvite" data-id="${c.id}">${__('Invitar')}</button></div>`;
 }
 function extResumen() {

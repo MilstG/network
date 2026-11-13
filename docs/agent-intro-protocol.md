@@ -1,8 +1,8 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.5 · November 2026 · Status: working draft, not stable**
+**Draft 0.6 · November 2026 · Status: working draft, not stable**
 
-Changes since 0.4 are listed in [§18](#18-changelog).
+Changes since 0.5 are listed in [§18](#18-changelog).
 
 This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
 consented introduction, without any party uploading its relationship graph anywhere.
@@ -180,7 +180,9 @@ before authentication.
 
 ### 5.2 Endpoints
 
-All endpoints below require the link's bearer secret. `qid` and `o` are the remote installation's ids.
+All endpoints below are authenticated per link: by a signature ([§5.5](#55-signed-requests-and-keys)) once the
+link has moved to signatures, by the link's bearer secret until then, and always by the bearer token for a door.
+`qid` and `o` are the remote installation's ids. Every response carries `WPP-Version`.
 
 **Ask**
 
@@ -325,6 +327,78 @@ MAY fall back to the text of `why`. Unknown codes MUST be treated as no code.
 `409` wrong state · `429` rate or quota limit. Bodies are `{ "error": "<message>", "code": "<code>" }`: the
 message is for a person and is not stable; the code is one of `bad_request`, `invalid_link`, `network_off`,
 `not_found`, `wrong_state`, `rate_limited`, `error`. A `429` carries `Retry-After`.
+
+### 5.5 Signed requests and keys
+
+Each installation has an Ed25519 **request key**, published in its card ([§5.6](#56-installation-card-and-features))
+as `keys.requests: { alg, key, kid }` (`key` is the 32-byte public key, base64url; `kid` is the first 22 characters
+of the base64url SHA-256 of that key).
+
+**Signing.** A request is signed as in HTTP Message Signatures (RFC 9421) with the label `sig1`:
+
+```http
+POST /api/fed/ask
+WPP-Link: Xo3k…                                   the handle the receiver gave this link
+Content-Digest: sha-256=:…:                       RFC 9530, only when there is a body
+Signature-Input: sig1=("@method" "@target-uri" "wpp-link" "content-digest");created=1794600000;nonce="…";keyid="…";alg="ed25519"
+Signature: sig1=:…:
+```
+
+The covered components are `@method`, `@target-uri` and `wpp-link`, plus `content-digest` if and only if the
+request has a body, in that order. A receiver MUST reject a signature that covers anything else, that omits one
+of these, whose `created` is more than 300 seconds from its clock, whose digest does not match the bytes
+received, or that it has already seen (compared as bytes, not as text). The parameters are `created`, a random
+`nonce` (so two identical requests in the same second differ), `keyid` and `alg`, in that order. `@target-uri` is the full address the caller used; a receiver behind a
+proxy checks it against each address it is known by. The link is found by `WPP-Link`, and the signature is
+checked with the key stored for that link, so one installation key can serve many links.
+
+**Moving a link to signatures.** Pairing ([§5.1](#51-pairing)) still exchanges bearer secrets, so that either
+side may be an older version. Before any call over a bearer link, a caller that finds `signatures` in the peer's
+card sends:
+
+```http
+POST /api/fed/rotate                              authenticated with the bearer secret
+{ "key": "<caller's request key>", "link": "<handle the caller wants to be addressed by>" }
+→ { "key": "<receiver's request key>", "link": "<handle the receiver wants to be addressed by>" }
+```
+
+Each side MUST check that the key it was given is the one the other side's origin publishes in its card; this
+ties the key to the address, which pairing alone did not. The caller then signs from that call on and deletes
+the secret it used to call with. The receiver keeps calling and accepting with the bearer secret until the first
+signed request from the caller arrives; only then does it sign its own calls and delete both secrets. So a lost
+reply costs nothing: the caller repeats the same request, and the receiver answers with the same handle. Each
+side stops accepting the other's secret when it first receives a signed request over that link, and the caller
+also when its first signed request is answered. If both sides
+start at the same time, each keeps the handle it already offered.
+
+**Rotating a key.** An installation MAY replace its request key at any time. Before its next call over each
+link it sends `POST /api/fed/rotate { "key": "<new key>" }` signed with the key that link still knows; the
+receiver stores it, unless the caller's card is readable and publishes a different key. The receiver also keeps
+the previous key until it sees a request signed with the new one, so a lost reply can be repeated; a notice that
+verifies only with that previous key is accepted only if the caller's card is readable and publishes the new key. If the
+notice fails, the caller goes on signing with the key that link knows. Old private keys are kept only while
+some link still knows them. The card is served `no-cache`, since it is where the current key is read.
+
+A door ([§17.5](#175-doors-outside-agents)) keeps its bearer token: it is one-way, and its guest may be any
+assistant.
+
+### 5.6 Installation card and features
+
+`GET /.well-known/wpp.json` returns `{ wpp: [versions], installation, features: [names], limits, keys, verify }`.
+It names no person. A caller SHOULD read the peer's card (the reference caches it for an hour) and MUST NOT send a
+call the peer does not support when the card says so:
+
+| Feature | Meaning | Assumed from version when not listed |
+|---|---|---|
+| `reason-codes`, `idempotency`, `close`, `unlink` | [§5.2](#52-endpoints), [§5.3](#53-offer-object-on-the-wire) | 0.4 |
+| `withdraw`, `confirm` | [§5.2](#52-endpoints), [§5.1](#51-pairing) | 0.5 |
+| `signatures`, `rotate` | [§5.5](#55-signed-requests-and-keys) | never: only when listed |
+| `countersigned-receipts` | [§10.1](#101-receipts-and-countersignatures) | never: only when listed |
+| `receipts`, `credentials`, `doors`, `brief`, `standing` | [§17](#17-v02-the-social-layer-as-built) | never: only when listed |
+
+A peer whose card cannot be read is not assumed to lack anything: best-effort notices (`close`, `unlink`) are
+still sent, and the link stays on whatever it uses now. A card that could not be read is asked for again after
+a minute. Unknown feature names MUST be ignored.
 
 ---
 
@@ -533,7 +607,37 @@ owner.
 - The seeker reports fruit / no fruit once the offer is `done`. Across installations this is `POST …/outcome`.
 - The target reports usefulness through its own link.
 - Both feed trust at the nodes that made the path ([§8](#8-trust-local-recommended-algorithm)).
-- In v0, outcomes are self-reported and unsigned. See [§13.3](#133-intro-receipts).
+- Outcomes are self-reported. Since 0.6 a useful outcome is signed by the people who report it (below).
+
+### 10.1 Receipts and countersignatures
+
+When the seeker reports that an introduction was useful, the installation issues a **receipt**: a JSON payload
+with sorted keys, signed with the installation's Ed25519 receipt key, as `base64url(payload).base64url(signature)`.
+
+| Field | Content |
+|---|---|
+| `type`, `v` | `red.intro-receipt`, `2` |
+| `id`, `issuer` | `rc_…`; the installation's origin |
+| `from`, `connector`, `via` | Display names of the seeker, the holder and any voucher. The target is not named. |
+| `direct` | `true` when the holder was the match themselves. |
+| `topic`, `introducedOn`, `confirmedOn`, `outcome` | Topic of the need; dates; the reported outcome. |
+| `seekerKey` | Fingerprint (`kid` form) of the seeker's agent key. Absent when the seeker asked on someone's behalf. |
+| `targetKey` | Fingerprint of a key created for this one introduction. Absent on a `direct` receipt. |
+
+A **countersignature** is `<public key, base64url>.<signature, base64url>` over the bytes
+`wpp-countersign|<receipt text>|<role>|fruit`, where the role is `seeker` or `target`. Countersignatures are
+appended to the receipt: `<receipt>;s=<seeker's>;t=<target's>`. Either may be missing.
+
+- The seeker countersigns when it reports the outcome, so a receipt always starts with `s`.
+- The target countersigns when it says, from its own link, that the introduction was useful. Its key is used for
+  nothing else and does not say who the target is.
+- A verifier MUST check the installation's signature first, then count a countersignature only if its public key
+  has the fingerprint the receipt names for that role and the signature verifies. A countersignature for another
+  receipt, another role or another key counts for nothing. `POST /api/public/receipts/verify` returns
+  `{ valid, receipt, countersigned: { seeker, target } }`.
+
+A receipt with both countersignatures says three parties agree the introduction happened and was useful. It
+still names no target. Receipts are issued only when seeker, holder and target are on one installation.
 
 ---
 
@@ -558,9 +662,9 @@ owner.
 | **Averaging out noise** | Noise is deterministic per (holder, asker, concepts). | Many Sybil askers each get an independent draw. |
 | **Sybil nodes** | Pairing requires a human to paste a code; newcomers get one hop; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
-| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
+| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust. The target's key is created and held by the installation, so a full countersignature proves the target confirmed through their link on that installation, not that an independent person holds a key. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
-| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. | Bearer secrets are long-lived and unrotated. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
+| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. Requests are signed, bound to the address called, time-limited and single-use; the key is checked against the one the peer's address publishes, and can be rotated ([§5.5](#55-signed-requests-and-keys)). | The first exchange after pairing still uses a bearer secret. Request keys are stored in the installation's database: whoever copies it can sign as that installation until the key is rotated. A link to a peer older than 0.6 stays on its bearer secret. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
 | **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
 | **Standing asks as free probes** | Re-asks run on the seeker's clock, every 24 to 36 hours at random; a new path is held back 2 to 6 days at random before it is shown; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network for its lifetime. A new offer says a candidate started matching some days ago, to within about four days. The hold runs on the seeker's installation, so it protects against the seeker, not against that installation's operator. |
 | **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
@@ -578,9 +682,12 @@ owner.
 
 ### 13.1 Signed requests and key rotation
 
-Replace long-lived bearer secrets with per-installation key pairs and HTTP Message Signatures (RFC 9421) on every
-federated call. Pairing exchanges public keys instead of secrets. Add `POST /api/fed/rotate`.
-`POST /api/fed/unlink` exists since 0.4 ([§5.2](#52-endpoints)), authenticated by the bearer secret like every other call.
+*Built in 0.6 ([§5.5](#55-signed-requests-and-keys)): per-installation request keys, RFC 9421 signatures on every
+call over a link, `POST /api/fed/rotate`, and keys checked against the peer's card.*
+
+Still proposed: pairing that exchanges public keys from the start, with no bearer secret at all (it needs both
+sides on 0.6 or later); a signature by the seeker's own node over the ask, so a forwarder cannot change the
+seeker's name or the hop count; and keeping request keys outside the database.
 
 ### 13.2 Push instead of polling
 
@@ -592,7 +699,11 @@ fallback. v0 polls each remote quest at most once a minute.
 *Partly built: v0 issues an installation-signed receipt to the participants, naming the seeker, the holder and any
 voucher. Since 0.5 it does not name the target, who agreed to an introduction and not to a signed, portable record
 of it; a receipt for someone who helped directly carries `direct: true`. v0.2 adds a nameless, holder-bound
-credential ([§17.4](#174-credentials)). Countersignatures by seeker and target are still a proposal.*
+credential ([§17.4](#174-credentials)). Since 0.6 the seeker and the target countersign the receipt, the target
+under a key made for that one introduction ([§10.1](#101-receipts-and-countersignatures)). Still proposed: receipts
+across installations, a target key held by the target and not by the installation, and value classes.*
+
+The original proposal, kept for reference:
 
 The piece that does not exist anywhere today. When an intro is done, the holder's installation issues a receipt:
 
@@ -621,7 +732,8 @@ At two hops the holder learns the seeker's name before anyone has agreed to anyt
 ### 13.6 Agent card and versioning
 
 *Partly built in v0.2 ([§17.5](#175-doors-outside-agents)): `/.well-known/wpp.json` and a signed per-door agent card
-exist, and since 0.4 every federated request carries `WPP-Version`. Feature negotiation from the card does not exist.*
+exist, since 0.4 every federated request carries `WPP-Version`, and since 0.6 the card lists features and callers
+follow it ([§5.6](#56-installation-card-and-features)).*
 
 Each installation publishes `/.well-known/wpp.json` with protocol versions, supported features (`receipts`, `push`,
 `concepts`), limits and public keys. Every request carries `WPP-Version`. This also makes the protocol describable as
@@ -629,8 +741,8 @@ an A2A agent card.
 
 ### 13.7 MCP binding
 
-*Built in v0.2 for askers ([§17.5](#175-doors-outside-agents)). `pending_decisions()` is not exposed: a door's guest
-has no network and therefore no decisions.*
+*Built in v0.2 for askers ([§17.5](#175-doors-outside-agents)), with `withdraw_path` since 0.6. `pending_decisions()`
+is not exposed: a door's guest has no network and therefore no decisions.*
 
 Expose `find_path(need)`, `list_paths()`, `pick_path(id)`, `report_outcome(id, ok)` and `pending_decisions()` as MCP
 tools, so any AI assistant can act as a node's client. v0 already exposes `ver_caminos` and `buscar_camino` through
@@ -673,6 +785,8 @@ them.
 | Ask log retention | 60 days | `tick` |
 | Remote poll interval | ≥ 60 s | `PRO_SYNC_MS` |
 | Federated call timeout / largest response | 8 s / 1 MB | `fed`, `publicFetch` |
+| Signature validity window | ±300 s | `SIG_WINDOW_S` |
+| Peer card cache | 1 h | `peerCard` |
 | Federated calls per link / per address | 600 / 3000 per hour | `fedAuth` |
 
 ## 15. Reference implementation map
@@ -682,6 +796,9 @@ them.
 | Pairing (§5.1) | `newLink`, `joinLink`, `fedJoin`, `confirmLink`, `linkByBearer` in `agents.js`; `POST /api/fed/join` in `server.js` |
 | Endpoints (§5.2) | `fedAsk`, `fedQuest`, `fedPick`, `fedWithdraw`, `fedOutcome`, `fedClose`, `fedUnlink`, `questOf`; routes `/api/fed/*`; `publicFetch` in `server.js` |
 | Reason codes (§5.3) | `WHY_CODE`, `faultOf` |
+| Signed requests and keys (§5.5) | `signRequest`, `verifyRequest`, `ensureSigned`, `fedRotate`, `linkBySignature`, `fedKeys`, `rotateKey`; `fedAuth` in `server.js` |
+| Card and features (§5.6) | `wellKnown`, `peerCard`, `supportsIn`, `FEATURES` |
+| Receipts and countersignatures (§10.1) | `issueReceipt`, `signReceipt`, `verifyReceipt`, `countersign`, `countersigned`, `countersignTarget` |
 | Refusals (§6.1) | `ask`, `namesSomeone`, `pinpoints`, `identifies`, `sameAsk`, `sameNeed`, `placeKeysOf`, `noisy`, `SALES` |
 | Candidates (§6.2) | `offerable`, `known`, `eligible`, `candidates`, `rankCands`, `priority` |
 | Modes, strength (§6.3–6.4) | `prefs`, `autoOk`, `strengthOf` |
@@ -807,15 +924,15 @@ revocable, at most 10 per node. There is no listing of doors or agents.
 - `GET` returns a signed agent card: `{ type: "wpp.agent-card", wpp, agent, for, installation, key, installationKey,
   tools, http, limits, rules, sig }`. `sig` is the installation's Ed25519 signature over the card with keys sorted
   at every level. The token is never in the card.
-- `POST` speaks MCP (JSON-RPC, stateless HTTP) with four tools: `find_path(need, intent?, urgency?)`,
-  `list_paths()`, `pick_path(ask, path)`, `report_outcome(ask, path, useful)`. The same token works as the bearer
+- `POST` speaks MCP (JSON-RPC, stateless HTTP) with five tools: `find_path(need, intent?, urgency?)`,
+  `list_paths()`, `pick_path(ask, path)`, `withdraw_path(ask, path)`, `report_outcome(ask, path, useful)`. The same token works as the bearer
   for `/api/fed/ask` and `/api/fed/quest/*`.
 - A door is one-way: asks come in, none go out. The guest is a remote node named by the owner, subject to every
   rule of [§6](#6-answering-rules), plus the local monthly quota ([§9](#9-quotas-and-newcomers)).
 - **I4.** No tool answers a decision. The owner decides `asking` and `picked` as for any ask.
 - **I2.** While no path is visible the guest gets one constant answer. Whether the owner is being asked is never
   disclosed: in v0.2 neither a guest nor a local seeker sees any "waiting" state ([§6.3](#63-answer-modes)).
-- `/.well-known/wpp.json` describes the installation (versions, features, limits, signing key). It names no person.
+- `/.well-known/wpp.json` describes the installation ([§5.6](#56-installation-card-and-features)). It names no person.
 
 ### 17.6 Weekly digest
 
@@ -856,18 +973,33 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 
 - Signals, standing re-asks and trips across installations.
 - Credentials presented through a door (a guest has no agent key on the installation).
-- HTTP Message Signatures on federated calls ([§13.1](#131-signed-requests-and-key-rotation)); bearer secrets remain.
-- Withdrawing a pick through a door's MCP tools (the HTTP binding has it).
+- Pairing without any bearer secret, a seeker's signature over the ask, and request keys kept outside the
+  database ([§13.1](#131-signed-requests-and-key-rotation)).
+- Receipts across installations, and a target key held by the target ([§13.3](#133-intro-receipts)).
 - Separate trust for a node as introducer and as asker (`kept` records both).
 - A delay before auto-mode answers are released, so the mode is not visible from timing. Not planned: it costs
   every seeker the immediate answer to hide which mode an owner chose.
-- Outcomes confirmed by both seeker and target ([§13.3](#133-intro-receipts)).
+- Trust that weighs an outcome more when both seeker and target confirmed it; today the two are counted
+  separately ([§8](#8-trust-local-recommended-algorithm)).
 - English wire values; Spanish values remain the wire format.
 - Serialization across several server processes ([§9](#9-quotas-and-newcomers)).
 
 ---
 
 ## 18. Changelog
+
+### 0.6
+
+- **Signed requests and key rotation** ([§5.5](#55-signed-requests-and-keys)). Calls over a link are signed
+  (RFC 9421, Ed25519), bound to the address called, valid for 300 seconds and usable once. A bearer link moves to
+  signatures by itself on its next call when the peer's card lists `signatures`; the key is checked against the
+  one the peer's address publishes. An installation can rotate its key, and each peer learns the new one on the
+  next call.
+- **Card and feature negotiation** ([§5.6](#56-installation-card-and-features)). The card lists features and the
+  request key; callers skip calls a peer does not support.
+- **Countersigned receipts** ([§10.1](#101-receipts-and-countersignatures)). The seeker and the target countersign
+  the receipt, the target under a key made for that one introduction. Receipts are `v: 2`.
+- **`withdraw_path`** in a door's MCP tools ([§17.5](#175-doors-outside-agents)).
 
 ### 0.5
 
