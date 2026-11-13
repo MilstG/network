@@ -618,8 +618,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     if (process.env.DATA_KEY) { // cifrado en la base: lo sensible no se lee mirando Postgres, ni en la red del dueño ni en la de la invitada
       const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
       const dump = async (schema) => (await c.query(`SELECT string_agg(data::text, ' ') AS t FROM ${schema}.items WHERE kind <> 'user'`)).rows[0].t || '';
+      // se buscan los teléfonos de la prueba, no "5555" suelto: un hash al azar (de una sesión, una huella) puede tenerlo
       const pub = await dump('public'); const inv = await dump('u' + lm.member); await c.end();
-      ok(!/5555|@abre\.com/.test(pub) && pub.includes('red:enc:v1:') && pub.includes('Laura Invitada'), 'en la base, tus teléfonos y mails están cifrados (los nombres no)');
+      ok(!/5555[ -]?0[0-9]{3}|1155550|@abre\.com/.test(pub) && pub.includes('red:enc:v1:') && pub.includes('Laura Invitada'), 'en la base, tus teléfonos y mails están cifrados (los nombres no)');
       ok(!inv.includes('nota secreta') && !/555\s?0199/.test(inv) && inv.includes('Inés Arquitecta'), 'y las notas y teléfonos de la red de tu invitada también');
     }
     const lc = d.contacts.find((c) => c.id === lau.id);
@@ -699,6 +700,39 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id); ownC = (await data()).contacts.find((c) => c.id === mine.id);
       ok(ownC.seeks === 'nada' && ownC.company === 'Banco Viejo' && gC.seeks === 'algo falso', 'borrar desde un link vuelve atrás en esa red, pero no le borra a otra lo que ya aceptó');
       await api('DELETE', `/api/contact/${mine.id}?hard=1`); for (const x of [hers, short]) await msend('DELETE', `/api/contact/${x.id}?hard=1`); }
+    { // intros: el motivo dicho para cada uno, lo que contaron desde su link, recordar, archivar y "no me propongan más" en toda la instalación
+      const back = p.url(); // al terminar se vuelve a donde estaba la prueba (la siguiente sigue ahí)
+      const mk = (b) => api('POST', '/api/contact', { closeness: 3, ...b });
+      const ia = await mk({ name: 'Iara Abogada', canHelp: 'asesoría legal para sociedades', methods: [{ type: 'whatsapp', value: '+54 9 11 6666 1234' }] });
+      const ib = await mk({ name: 'Ivo Emprende', seeks: 'abogado para armar la sociedad' });
+      const sig = (await msend('POST', '/api/contact', { name: 'Iara A.', closeness: 3, methods: [{ type: 'phone', value: '11 6666-1234' }] })).body;
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
+      await p.evaluate(([a, b]) => { const el = document.createElement('button'); el.dataset.act = 'intro'; el.dataset.a = a; el.dataset.b = b; el.dataset.t = 'negocio'; el.dataset.why = 'Iara ofrece asesoría legal para sociedades, que Ivo busca.'; document.body.appendChild(el); el.click(); el.remove(); }, [ia.id, ib.id]); await wait(500);
+      const ta = await p.inputValue('#ia-a'), tb = await p.inputValue('#ia-b');
+      ok(!/\(Iara ofrece/.test(ta) && /Ivo busca asesoría legal para sociedades, que es lo tuyo/.test(ta) && /Iara tiene asesoría legal para sociedades, que vos buscás/.test(tb), 'el motivo de la intro le llega a cada uno dicho para él, no "Iara ofrece…, que Ivo busca"');
+      await p.click('[data-act=close] >> nth=0').catch(() => {}); await wait(200);
+      // recordar y archivar: Iara no contesta hace 12 días; Ivo ya dijo que sí
+      const it = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'x', date: days(-12), status: 'consultando', askedAt: days(-12), aAsked: true, aAskedAt: days(-12), bAsked: true, bOk: true });
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
+      const hc = p.locator('.card:has-text("Iara Abogada × Ivo Emprende")');
+      ok(await hc.locator('[data-act=introremind]:has-text("Recordarle a Iara")').count() === 1 && await hc.locator('[data-act=introarchiveid]').count() === 1, 'si alguien no contesta, Hoy ofrece recordarle (y, pasados 10 días, archivar)');
+      await hc.locator('[data-act=introremind]').click(); await wait(500);
+      ok(/Pudiste ver lo de conocer a Ivo/.test(await p.inputValue('#rc-msg')) && !!(await data()).intros.find((x) => x.id === it.id).aRemindedAt, 'recordarle arma el mensaje y no lo vuelve a pedir por unos días');
+      await p.click('[data-act=close] >> nth=0').catch(() => {}); await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
+      ok(await p.locator('.card:has-text("Iara Abogada × Ivo Emprende") [data-act=introremind]').count() === 0, 'después de recordarle, no insiste enseguida');
+      await p.locator('.card:has-text("Iara Abogada × Ivo Emprende") [data-act=introarchiveid]').click(); await wait(700);
+      ok((await data()).intros.find((x) => x.id === it.id).status === 'descartada' && /^Hola Ivo! .*intro con Iara no se dio/.test(await p.inputValue('#rc-msg')), 'al archivar, un mensaje listo para Ivo, que había dicho que sí');
+      await p.click('[data-act=close] >> nth=0').catch(() => {});
+      // lo que cuentan desde su link y "no me propongan más" en todas las redes
+      const done = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'x', date: days(-20), status: 'hecha' });
+      const ta2 = await api('POST', `/api/intro/${done.id}/optin`, { side: 'a' });
+      await fetch(U + 'api/public/optin/' + ta2.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
+      await p.goto(U + '#/conectar'); await p.reload(); await wait(1000);
+      const fc = p.locator('.card:has-text("Iara Abogada × Ivo Emprende"):has([data-act=introst])');
+      ok(await fc.locator(':text("Iara contó que le sirvió")').count() === 1 && await fc.locator('[data-act=introst][data-v=dio_fruto].primary').count() === 1 && await fc.locator('[data-act=askoutcome]').count() === 1, 'lo que contó desde su link se ve en "¿Cómo salieron?", con "Dio fruto" a mano y para preguntarle al otro');
+      await fetch(U + 'api/public/optin/' + ta2.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ never: true }) });
+      ok((await data()).contacts.find((c) => c.id === ia.id).noOffer === true && (await mget('/api/all')).body.contacts.find((c) => c.id === sig.id).noOffer === true, '"no quiero que me propongan más" desde el link vale en todas las redes que la tienen con ese teléfono');
+      for (const c of [ia, ib]) await api('DELETE', `/api/contact/${c.id}?hard=1`); await msend('DELETE', `/api/contact/${sig.id}?hard=1`); await p.goto(back); await wait(600); }
     { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
       const before = vm.people.length;
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
