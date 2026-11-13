@@ -421,8 +421,9 @@ const sharesVig = (u) => !!u && u.vig === true;
 // Versión 3: los nombres de los contactos no se comparten. Quien quiere se los muestra a quien lo invitó (names: true,
 // en Tu cuenta); sin elegir, o apagado, viajan sin nombre. Vale también para quien aceptó un aviso anterior.
 const sharesNames = (u) => !!u && u.names === true;
-// Quien entra con el link de la comunidad (group) arranca sin mostrarle su red a quien administra: la muestra solo si lo
-// prende en Tu cuenta (netShare: true). Con una invitación personal se comparte siempre, como dice ese aviso.
+// Quien entra con el link de la comunidad (group) le muestra su red a quien administra, como con una invitación personal,
+// pero la puede dejar de mostrar en Tu cuenta (netShare: false) y volver a prenderla. Con una invitación personal se
+// comparte siempre, como dice ese aviso.
 const sharesNet = (u) => !!u && u.netShare !== false;
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
@@ -521,7 +522,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     let uid = null;
     try {
       const salt = crypto.randomBytes(16).toString('hex');
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now, ...(inv.group ? { group: true } : {}) }, ...(inv.group ? { group: true, netShare: false, vig: false } : { vig: true }) }])).rows[0].id;
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now, ...(inv.group ? { group: true } : {}) }, ...(inv.group ? { group: true, netShare: true } : {}), vig: true }])).rows[0].id;
       await ensureSchema(uid);
       const hostCard = await hostContactData();
       await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: 4, metAt: localDate(), host: true, notes: 'Te invitó a Red.' }); await setSetting('myName', name); });
