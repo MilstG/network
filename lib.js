@@ -131,7 +131,7 @@ function emailToText(b = {}) {
   const from = pick('From', 'from', 'sender', 'Sender') || (b.FromFull && b.FromFull.Email) || '';
   const subject = pick('Subject', 'subject') || '';
   let body = pick('TextBody', 'StrippedTextReply', 'text', 'body-plain', 'stripped-text', 'plain') || '';
-  if (!body) { const html = pick('HtmlBody', 'html', 'body-html') || ''; body = String(html).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'); }
+  if (!body) { const html = pick('HtmlBody', 'html', 'body-html') || ''; body = String(html).slice(0, 400000).replace(/<style[\s\S]*?<\/style>/gi, '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/p>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&'); }
   const text = [from && `Mail de ${from}`, subject && `Asunto: ${subject}`, String(body).trim()].filter(Boolean).join('\n');
   return text.length > 15000 ? text.slice(0, 15000) + '…' : text;
 }
@@ -142,7 +142,7 @@ function emailPeople(b = {}) {
   const out = []; const seen = new Set();
   const add = (name, email) => { email = String(email || '').trim().toLowerCase(); if (!/^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/.test(email) || seen.has(email)) return; seen.add(email); out.push({ name: String(name || '').replace(/^["']|["']$/g, '').trim(), email }); };
   const parse = (v) => { if (!v) return; if (typeof v === 'object' && !Array.isArray(v)) return add(v.Name || v.name, v.Email || v.email); if (Array.isArray(v)) return v.forEach((x) => (typeof x === 'object' ? add(x.Name || x.name, x.Email || x.email) : parse(x)));
-    String(v).split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).forEach((part) => { const m = part.match(/^\s*(.*?)\s*<([^>]+)>\s*$/); if (m) add(m[1], m[2]); else add('', part); }); };
+    String(v).slice(0, 4000).split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).forEach((part) => { const m = part.match(/^\s*(.*?)\s*<([^>]+)>\s*$/); if (m) add(m[1], m[2]); else add('', part); }); };
   ['FromFull', 'From', 'from', 'sender', 'ToFull', 'To', 'to', 'CcFull', 'Cc', 'cc', 'CC'].forEach((k) => parse(b[k]));
   return out.slice(0, 30);
 }

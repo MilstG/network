@@ -17,6 +17,7 @@ const webauthn = require('@simplewebauthn/server');
 const nodemailer = require('nodemailer');
 const lib = require('./lib');
 const tools = require('./tools');
+const zlib = require('zlib');
 const makeAgents = require('./agents');
 const makeIntegrations = require('./integrations');
 const { core } = lib;
@@ -96,6 +97,16 @@ async function migrate() {
     CREATE UNIQUE INDEX IF NOT EXISTS items_user_email ON items((data->>'email')) WHERE kind='user';
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS items_kind_updated ON items(kind, updated_at)`);
+  // Lo que se busca seguido por un dato de adentro: con quién fue cada encuentro, de quién es cada consulta entre agentes,
+  // las respuestas de Claude guardadas, los tokens, el uso de IA por cuenta y lo compartido por cada uno
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS items_interaction_contacts ON items USING gin ((data->'contactIds')) WHERE kind='interaction';
+    CREATE INDEX IF NOT EXISTS items_questlog_from ON items((data->>'from')) WHERE kind='questlog';
+    CREATE INDEX IF NOT EXISTS items_questlog_to ON items((data->>'to')) WHERE kind='questlog';
+    CREATE INDEX IF NOT EXISTS items_aicache_key ON items((data->>'key')) WHERE kind='aicache';
+    CREATE INDEX IF NOT EXISTS items_token_hash ON items((data->>'hash')) WHERE kind IN ('apitoken','invite');
+    CREATE INDEX IF NOT EXISTS items_owner ON items((data->>'owner')) WHERE kind IN ('tripshare','cred');
+  `);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
   await pool.query(`
     INSERT INTO items(kind, data)
@@ -139,6 +150,11 @@ async function getSetting(key) {
   const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key'=$1 LIMIT 1`, [key]);
   return rows[0] ? rows[0].data.value : null;
 }
+// Varias opciones de una sola consulta (lo que no está guardado no aparece)
+async function getSettings(keys) {
+  const { rows } = await pool.query(`SELECT data FROM items WHERE kind='setting' AND data->>'key' = ANY($1) ORDER BY id`, [keys]);
+  const out = {}; rows.forEach((r) => { if (!(r.data.key in out)) out[r.data.key] = r.data.value; }); return out;
+}
 async function setSetting(key, value) {
   const r = await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE kind='setting' AND data->>'key'=$1`, [key, { key, value }]);
   if (!r.rowCount) await pool.query(`INSERT INTO items(kind,data) VALUES ('setting',$1)`, [{ key, value }]);
@@ -156,6 +172,22 @@ const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; /
 const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord firma el cuerpo tal cual llega: hay que verificarlo sin interpretar
 app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
+// Respuestas comprimidas: la app son ~1 MB de texto y los datos de una red grande, varios MB de JSON
+app.use(require('compression')());
+// ---------- encabezados de seguridad ----------
+// La app arma la pantalla con texto de muchas fuentes (otras personas, archivos importados, Claude). Si alguna vez algo
+// se escapara mal, esta política hace que el navegador no ejecute nada que no sea de la app: solo scripts propios y los
+// pocos que van escritos dentro de las páginas (por su huella). Nada de afuera, salvo las tipografías.
+const CSP = (() => {
+  const dir = path.join(__dirname, 'public'); const hashes = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith('.html'))) for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)) hashes.add(`'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+  return ["default-src 'self'", `script-src 'self' ${[...hashes].join(' ')}`, "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' data: https://fonts.gstatic.com", "img-src 'self' data: blob: https:", "connect-src 'self'", "worker-src 'self'", "manifest-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
+})();
+app.use((req, res, next) => {
+  res.set('content-security-policy', CSP).set('x-content-type-options', 'nosniff').set('x-frame-options', 'DENY').set('referrer-policy', 'no-referrer');
+  if (req.secure) res.set('strict-transport-security', 'max-age=15552000');
+  next();
+});
 // Idioma del pedido, y los errores en ese idioma
 app.use((req, res, next) => {
   req.lang = langOf(req); req.__ = i18n.to(req.lang);
@@ -188,10 +220,11 @@ const cookieOpts = (req) => ({ httpOnly: true, sameSite: 'lax', secure: req.secu
 const LOGIN_MAX_FAILS = 5;
 const LOGIN_WINDOW_MS = 15 * 60e3;
 const loginFails = new Map(); // ip -> { count, first }
-function loginBlocked(ip) {
+const LOGIN_ACCT_FAILS = 20;
+function loginBlocked(ip, max = LOGIN_MAX_FAILS) {
   const f = loginFails.get(ip);
   if (f && Date.now() - f.first > LOGIN_WINDOW_MS) { loginFails.delete(ip); return false; }
-  return !!f && f.count >= LOGIN_MAX_FAILS;
+  return !!f && f.count >= max;
 }
 function loginFailed(ip) {
   const f = loginFails.get(ip);
@@ -209,20 +242,21 @@ async function startSession(req, res, uid = 0) {
 app.post('/api/login', async (req, res, next) => {
   try {
     const ip = req.ip || 'unknown';
-    if (loginBlocked(ip)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
-    const email = String(req.body?.email || '').trim().toLowerCase(), pw = String(req.body?.password || '');
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 200), pw = String(req.body?.password || '');
+    const acct = 'cuenta:' + (email || 'admin'); // por cuenta: 20 fallos en 15 minutos, vengan de donde vengan
+    if (loginBlocked(ip) || loginBlocked(acct, LOGIN_ACCT_FAILS)) return res.status(429).json({ error: 'Demasiados intentos, probá en unos minutos' });
     let uid = 0;
     if (email) { // invitado: mail y contraseña
       const u = await userByEmail(email);
       if (!u) await scrypt(pw, 'sin-cuenta'); // que tarde lo mismo exista o no la cuenta
       const good = !!u && (await checkPassword(pw, u)); // el aviso de pausa, solo a quien puso bien su contraseña
-      if (!good || u.status !== 'active') { loginFailed(ip); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
+      if (!good || u.status !== 'active') { loginFailed(ip); loginFailed(acct); return res.status(401).json({ error: good ? 'Tu acceso está en pausa. Hablá con quien te invitó.' : 'Mail o contraseña incorrectos' }); }
       uid = u.id;
     } else if (!APP_PASSWORD || !safeEq(pw, APP_PASSWORD)) {
-      loginFailed(ip);
+      loginFailed(ip); loginFailed(acct);
       return res.status(401).json({ error: 'Contraseña incorrecta' });
     }
-    loginFails.delete(ip);
+    loginFails.delete(ip); loginFails.delete(acct);
     await startSession(req, res, uid);
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -273,7 +307,8 @@ async function findTenant(check) {
   return null;
 }
 const asTenant = (check, handler) => async (req, res, next) => {
-  try { const uid = await findTenant(() => check(req)); return runAs(uid || 0, () => handler(req, res, next)); } catch (e) { next(e); }
+  try { if (limited(req, 'tenant', 1200, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' }); // buscar de quién es un token recorre todas las redes: primero el tope
+    const uid = await findTenant(() => check(req)); return runAs(uid || 0, () => handler(req, res, next)); } catch (e) { next(e); }
 };
 const byApiToken = async (req) => { const tok = bearer(req); if (typeof tok !== 'string' || !/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 LIMIT 1`, [sha256(tok)])).rows.length > 0; };
 const byOptin = async (req) => !!(await optinByToken(req.params.token));
@@ -281,7 +316,7 @@ const byRequestLink = async (req) => { const l = await requestLink(); return !!(
 const bearer = (req) => (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || req.query.token;
 // Límite simple por IP para lo público (atajos, link de pedidos)
 const hits = new Map();
-function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); const now = Date.now(); const h = (hits.get(k) || []).filter((t) => now - t < ms); h.push(now); hits.set(k, h); return h.length > max; }
+function limited(req, key, max, ms) { const k = key + '|' + (req.ip || '?'); const now = Date.now(); const h = (hits.get(k) || []).filter((t) => now - t < ms); if (h.length <= max) h.push(now); hits.set(k, h); return h.length > max; }
 setInterval(() => { const now = Date.now(); for (const [k, h] of hits) if (!h.some((t) => now - t < 3600e3)) hits.delete(k); }, 600e3).unref();
 
 // Atajo de Siri / cualquier app: POST /api/hook/capture  (Authorization: Bearer red_…)  {"text": "…"} o texto plano
@@ -301,7 +336,7 @@ app.post('/api/public/discord/interactions', (req, res) => (integrations ? integ
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
-const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024 } });
+const uploadMail = multer({ storage: discard, limits: { files: 100, fileSize: 40 * 1024 * 1024, fieldSize: 10 * 1024 * 1024, fields: 60, parts: 200 } }); // sin tope de campos, un solo pedido podía ocupar toda la memoria
 app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: false, limit: '10mb' }), asTenant(byApiToken, async (req, res, next) => {
   try {
     if (limited(req, 'email', 120, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
@@ -339,7 +374,7 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     if (!me || !ot) return res.status(404).json({ error: 'Este link ya no existe' });
     const r0 = (ot.rubros || []).find((r) => r && r.name);
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
-    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
+    res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.quest ? makeAgents.introWhy(o.d.optin[o.side].why, req.__) : o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
       // la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
       agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
@@ -393,7 +428,7 @@ app.post('/api/public/ext/:token', asTenant(byRequestLink, async (req, res, next
     const l = await requestLink(); if (!l || !l.enabled || !safeEq(req.params.token, l.token)) return res.status(404).json({ error: 'Link inválido' });
     const b = req.body || {}; if (b.website) return res.json({ ok: true });
     const name = String(b.name || '').trim().slice(0, 120), contact = String(b.contact || '').trim().slice(0, 160);
-    const strip = (v, n) => String(v || '').replace(/\+?\d[\d\s().-]{6,}\d/g, '').replace(/\S+@\S+/g, '').trim().slice(0, n); // sin teléfonos ni mails de terceros
+    const strip = (v, n) => String(v || '').slice(0, 2000).replace(/\+?\d[\d\s().-]{6,}\d/g, '').replace(/\S+@\S+/g, '').trim().slice(0, n); // sin teléfonos ni mails de terceros
     const people = (Array.isArray(b.people) ? b.people : []).slice(0, 8).map((x) => ({ name: strip(x?.name, 80), role: strip(x?.role, 160), relation: strip(x?.relation, 80), city: strip(x?.city, 80) })).filter((x) => x.role);
     if (!name || !people.length) return res.status(400).json({ error: 'Completá tu nombre y al menos a qué se dedica una persona' });
     const { contact: cs } = await loadAll(); const cd = core.digits(contact); const ce = contact.toLowerCase();
@@ -799,7 +834,8 @@ async function syncExtAsk(a) {
   await saveExtAsk(a); return true;
 }
 // Lo que ve cada uno: los pedidos que le hicieron (con el nombre de su contacto) y los que hizo (sin nombre hasta que se hace)
-async function extAskState(me) {
+// El porqué de un pedido que no se hizo se guarda en español y se muestra en el idioma de quien mira
+async function extAskState(me, __ = i18n.to('es')) {
   const all = await extAsks(); const inbox = [], mine = [];
   for (const a of all.filter((x) => x.from === me || x.to === me)) {
     await syncExtAsk(a);
@@ -807,7 +843,7 @@ async function extAskState(me) {
       const c = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [a.pid])).rows[0]?.data;
       inbox.push({ id: a.id, from: await userName(a.from), why: a.why || '', who: { id: a.pid, name: c?.name || '' }, at: a.at });
     }
-    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: a.why || '', revealed: a.revealed || '', at: a.at });
+    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: ['rechazada', 'vencida'].includes(a.state) ? __(a.why || '') : a.why || '', revealed: a.revealed || '', at: a.at });
   }
   return { inbox, mine };
 }
@@ -820,7 +856,9 @@ setInterval(() => { const now = Date.now(); for (const [k, c] of challenges) if 
 // rpID y origen salen del mismo host (el público si hay proxy) para que no se contradigan
 // La dirección pública de la app, para los links que salen por mail (si no está APP_ORIGIN): la última con la que se entró
 let knownOrigin = null;
-function rememberOrigin(req) { if (process.env.APP_ORIGIN) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
+// Solo la fija un pedido de quien administra: es la que va en los mails con links para decidir y en lo que se firma,
+// así que no puede salir de un encabezado que manda cualquier cuenta.
+function rememberOrigin(req) { if (process.env.APP_ORIGIN || !isAdmin()) return; const o = rp(req).origin; if (o && o !== knownOrigin) { knownOrigin = o; runAs(0, () => setSetting('origin', o)).catch(() => {}); } }
 const rp = (req) => { const host = String(req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim(); return { rpID: process.env.RP_ID || host.replace(/:\d+$/, ''), origin: process.env.APP_ORIGIN || `${req.protocol}://${host}` }; };
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 async function passkeys() { const { rows } = await pool.query(`SELECT id, data, created_at FROM items WHERE kind='passkey' ORDER BY id`); return rows; }
@@ -856,6 +894,7 @@ const fedAuth = (handler) => async (req, res) => {
     if (limited(req, 'fed', 600, 3600e3)) return res.status(429).json({ error: 'Demasiados pedidos' });
     const link = await runAs(0, () => agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1]));
     if (!link) return res.status(401).json({ error: 'Vínculo inválido' });
+    if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
     res.json(await runAs(0, () => handler(link, req)));
   } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error' }); if (!e.status) console.error('fed', e); }
 };
@@ -1022,12 +1061,35 @@ const BUILD = sha256(['index.html', 'i18n.js', 'en.js', 'app.js', 'core.js', 'ex
 app.get('/ok/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ok.html')));
 // Recibos de presentación: la clave pública de esta instalación y una forma de comprobar uno. No hay listado: el recibo
 // lo tiene quien participó, y comprobarlo no guarda ni devuelve nada que no esté ya en el recibo.
+// La puerta: el agente de otra persona (Claude u otro) le pide caminos al de alguien de acá. La dirección es la llave y
+// es para una sola persona; no hay listado de puertas ni de agentes. GET devuelve la tarjeta firmada (de quién es, qué
+// se puede pedir, con qué reglas); POST habla MCP con cuatro herramientas. Ninguna decide por el dueño.
+const doorOf = async (req) => (/^[0-9a-f]{48}$/.test(req.params.token) ? runAs(0, () => agents.doorByToken(req.params.token)) : null);
+app.get('/puerta/:token', async (req, res, next) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json({ error: 'Too many requests' });
+  const link = await doorOf(req); if (!link) return res.status(404).json({ error: 'This door is closed.' });
+  res.set('cache-control', 'no-store').set('referrer-policy', 'no-referrer').json(await runAs(0, () => agents.doorCard(link, rp(req).origin)));
+} catch (e) { next(e); } });
+app.post('/puerta/:token', async (req, res) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Too many requests'));
+  const link = await doorOf(req); if (!link) return res.status(404).json(rpcErr(null, -32001, 'This door is closed.'));
+  const owner = (await runAs(0, () => agents.doorCard(link, rp(req).origin))).agent;
+  const host = { info: { name: 'red-door', title: `Red · ${owner}`, version: require('./package.json').version },
+    instructions: `This is a door into the warm-introduction network of ${owner || 'one person'}, opened for ${link.name || 'one person'}. You can ask whether their network reaches someone who fits a need (find_path), see the paths (list_paths), pick one (pick_path) and report whether an introduction was useful (report_outcome). Answers are coarse: a path exists or not, never who. A person is named only after they agreed to that introduction. A human decides every introduction, so paths may take hours to appear. Do not name specific people in an ask.`,
+    list: () => agents.doorTools().map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: false, idempotentHint: !t.write, openWorldHint: true } })),
+    call: (name, args) => runAs(0, () => agents.doorCall(link, name, args)) };
+  const batch = Array.isArray(req.body); const out = [];
+  for (const m of (batch ? req.body : [req.body]).slice(0, 20)) { const r = await mcpServe(m, host); if (r) out.push(r); }
+  if (!out.length) return res.status(202).end();
+  res.json(batch ? out : out[0]);
+} catch (e) { console.error('puerta', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
+app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
-app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(await runAs(0, () => agents.decisionView(req.params.token))); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
+app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(i18n.resolveAll(await runAs(0, () => agents.decisionView(req.params.token)), req.lang)); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
-app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
+app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD).set('cache-control', 'no-store'); next(); }); // los datos de cada uno no se guardan en ningún caché intermedio
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.use('/api', (req, res, next) => authed(req).then((who) => {
   if (!who) return res.status(401).json({ error: 'No autorizado' });
@@ -1157,8 +1219,11 @@ async function budgetNotice(level, spent, budget) {
       : { title: tx('IA: 80 % del presupuesto del mes'), body: tx('Van US$ {0} de {1}.', spent.toFixed(2), budget), url: '/#/admin' });
   });
 }
+// Sin elegir nada, la instalación tiene un presupuesto de IA por mes: sin eso, el gasto no tenía techo. Vacío (0) lo saca.
+const AI_BUDGET_DEFAULT = +process.env.AI_BUDGET_DEFAULT || 30;
+const aiBudgetOf = async () => { const v = await adminSetting('aiBudget'); return v == null ? AI_BUDGET_DEFAULT : +v || 0; };
 async function budgetGate(bg) {
-  const b = +(await adminSetting('aiBudget')); if (!(b > 0)) return;
+  const b = await aiBudgetOf(); if (!(b > 0)) return;
   const sp = await monthSpend(); const pct = sp.total / b;
   if (pct >= 0.8) budgetNotice(pct >= 1 ? 100 : 80, sp.total, b).catch((e) => console.error('aviso de presupuesto', e.message));
   if (pct < 1) return;
@@ -1185,7 +1250,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       users: out,
       community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: +(await getSetting('aiBudget')) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: (await getSetting('pro')) !== false, openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: (await getSetting('pro')) !== false, openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -1295,7 +1360,7 @@ app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
     if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
     const usd = (v) => (v === '' || v == null ? null : /^\d{1,6}([.,]\d{1,2})?$/.test(String(v).trim()) ? +String(v).trim().replace(',', '.') : NaN);
-    if ('aiBudget' in req.body) { const v = usd(req.body.aiBudget); if (Number.isNaN(v)) return res.status(400).json({ error: 'El presupuesto tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiBudget', v || null); await setSetting('aiBudgetNoticed', null); budgetNoticed = ''; }
+    if ('aiBudget' in req.body) { const v = usd(req.body.aiBudget); if (Number.isNaN(v)) return res.status(400).json({ error: 'El presupuesto tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiBudget', v || 0); await setSetting('aiBudgetNoticed', null); budgetNoticed = ''; }
     if ('aiBudgetHard' in req.body) await setSetting('aiBudgetHard', !!req.body.aiBudgetHard);
     if ('aiCapUsd' in req.body) { const v = usd(req.body.aiCapUsd); if (Number.isNaN(v)) return res.status(400).json({ error: 'El tope tiene que ser un monto en dólares (o vacío para no tener)' }); await setSetting('aiCapUsd', v || 'none'); }
     if ('agentFast' in req.body) await setSetting('agentFast', !!req.body.agentFast);
@@ -1437,6 +1502,8 @@ app.post('/api/account/password', async (req, res, next) => {
     if (next2.length < 8) return res.status(400).json({ error: 'La contraseña nueva tiene que tener al menos 8 caracteres' });
     const salt = crypto.randomBytes(16).toString('hex');
     await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { salt, hash: await scrypt(next2, salt) }]);
+    // las demás sesiones de esa cuenta dejan de valer (queda la de este dispositivo)
+    await gq(`DELETE FROM items WHERE kind='session' AND (data->>'uid')::int = $1 AND data->>'hash' <> $2`, [u.id, sha256(String(req.cookies.sid || ''))]);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
@@ -1487,9 +1554,13 @@ async function exportData() {
   return out;
 }
 const countsOf = (x) => Object.fromEntries(Object.entries(x.data || {}).map(([k, v]) => [k, (v || []).length]));
+// Los backups se guardan comprimidos (y, si hay DATA_KEY, cifrados enteros): una red grande ocupaba varios MB por copia
+// y se guardan ocho. Los de antes, sin comprimir, se siguen leyendo igual.
+const packBackup = (data) => sealer.seal(zlib.gzipSync(JSON.stringify(data)).toString('base64'));
+const backupData = (row) => (row && typeof row.gz === 'string' ? JSON.parse(zlib.gunzipSync(Buffer.from(row.gz, 'base64')).toString('utf8')) : row ? row.data : undefined);
 async function snapshot(reason) {
   const data = await exportData();
-  const r = await insert('backup', { at: data.exportedAt, reason, counts: countsOf(data), data });
+  const r = await insert('backup', { at: data.exportedAt, reason, counts: countsOf(data), gz: packBackup(data) });
   await pool.query(`DELETE FROM items WHERE kind='backup' AND id NOT IN (SELECT id FROM items WHERE kind='backup' ORDER BY id DESC LIMIT 8)`);
   return { id: r.id, data };
 }
@@ -1501,7 +1572,7 @@ async function mailBackup(data) {
 }
 app.get('/api/backups', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT id, data->>'at' AS at, data->>'reason' AS reason, data->'counts' AS counts FROM items WHERE kind='backup' ORDER BY id DESC`); res.json({ list: rows, email: !!(process.env.SMTP_URL && process.env.BACKUP_EMAIL) }); } catch (e) { next(e); } });
 app.post('/api/backups', async (req, res, next) => { try { const s2 = await snapshot('manual'); let mailed = false; try { mailed = await mailBackup(s2.data); } catch (e) { console.error('mail backup', e.message); } res.json({ id: s2.id, mailed }); } catch (e) { next(e); } });
-app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(rows[0].data.data); } catch (e) { next(e); } });
+app.get('/api/backups/:id', async (req, res, next) => { try { const { rows } = await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.params.id]); if (!rows[0]) return res.status(404).json({ error: 'No existe' }); res.setHeader('content-disposition', `attachment; filename="red-backup-${String(rows[0].data.at).slice(0, 10)}.json"`); res.json(backupData(rows[0].data)); } catch (e) { next(e); } });
 // Reemplaza todos los datos por los del backup (antes guarda una copia de lo actual). Los ids se renuevan y se reescriben las referencias.
 // Reclamá tu ficha, del lado de quien agendó: el link para mandarle, y usar o no lo que carga la persona
 app.post('/api/contacts/:id/claim', async (req, res, next) => {
@@ -1553,7 +1624,7 @@ app.post('/api/intro/:id/optin', async (req, res, next) => {
 
 app.post('/api/restore', async (req, res, next) => {
   try {
-    const b = req.body && req.body.backupId ? (await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data?.data : req.body;
+    const b = req.body && req.body.backupId ? backupData((await pool.query(`SELECT data FROM items WHERE kind='backup' AND id=$1`, [+req.body.backupId])).rows[0]?.data) : req.body;
     if (!b || b.app !== 'red' || !b.data || !Array.isArray(b.data.contacts)) return res.status(400).json({ error: 'Ese archivo no es un backup de Red' });
     await snapshot('antes de restaurar');
     const client = await pool.connect();
@@ -1607,11 +1678,12 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
-    out.extAsks = await extAskState(uidNow()); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
-    out.pro = await agents.summary(uidNow());
+    out.extAsks = await extAskState(uidNow(), req.__); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
+    out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()), reach: await agents.reach(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    out.settings = { about: (await getSetting('about')) || '', icsUrl: (await getSetting('icsUrl')) || '', icsEnv: !!icsEnv(), notDup: (await getSetting('notDup')) || [], notKnown: (await getSetting('notKnown')) || [], myEmails: (await getSetting('myEmails')) || [], bridgeMin: (await getSetting('bridgeMin')) || 2, cadences: core.cadenceDefaults(await getSetting('cadences')), sugLevel: (await getSetting('sugLevel')) || 'normal', dailyPush: (await getSetting('dailyPush')) !== false, requestLink: await requestLink(), aiNotes: (await getSetting('aiNotes')) !== false, myName: (await getSetting('myName')) || '', reviewAt: (await getSetting('reviewAt')) || '', sugLog: (await getSetting('sugLog')) || [], shareStats: (await getSetting('shareStats')) === true };
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats']); // de una sola consulta
+    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, requestLink: await requestLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true };
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -1641,7 +1713,7 @@ async function keepOptinAnswers(id, data) {
 function checkKind(req, res) { if (!KINDS.includes(req.params.kind)) { res.status(404).json({ error: 'Tipo desconocido' }); return false; } return true; }
 function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; delete d.updatedAt; return d; }
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
-function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
+function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; delete d.quest; delete d.source; } if (kind === 'contact') { delete d.peerNode; delete d.joined; delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
 
 // ---------- La red de agentes (ver agents.js). Viene prendida; si quien administra la apaga, nada de esto existe. ----------
 // Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
@@ -1656,11 +1728,14 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
+// Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
+const tripShared = () => { const uid = uidNow(); agents.tripSync(uid).catch((e) => console.error('viajes compartidos', e.message)); };
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes está apagada en esta instalación.' }); } catch (e) { next(e); } };
-const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
+// los motivos de confianza llegan como tx(): se contestan en el idioma de quien mira
+const pro = (fn) => async (req, res, next) => { try { res.json(i18n.resolveAll(await fn(req), req.lang)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
 // Comunidades que crea cualquier miembro (quien administra tiene la suya en Administración)
 const memberOnly = (req, res, next) => (uidNow() ? next() : res.status(400).json({ error: 'Quien administra crea su comunidad desde Administración' }));
@@ -1714,18 +1789,26 @@ app.post('/api/comms/:id/leave', proOn, memberOnly, pro(async (req) => {
   return { ok: true };
 }));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
-app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need, req.body?.brief); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
+// dejarla en pie: el agente vuelve a preguntar una vez por día, hasta 90 días (on: false deja de buscar)
+app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
 app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
 app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+// otros verbos: preguntarle a tu gente, pasar una oportunidad, pedir que alguien responda por vos
+app.post('/api/pro/signal', proOn, pro((req) => agents.sendSignal(uidNow(), req.body || {})));
+app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(uidNow(), req.params.id, req.body || {})));
+app.post('/api/pro/signal/:id/close', proOn, pro((req) => agents.closeSignal(uidNow(), req.params.id)));
+// abrirle la puerta al agente de alguien (se cierra con el mismo DELETE de un vínculo)
+app.post('/api/pro/doors', proOn, pro((req) => agents.newDoor(uidNow(), req.body?.name)));
 app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
   if (!KINDS.includes(req.params.kind)) return next(); // rutas como /api/digest se definen más abajo
-  try { const r = await insert(req.params.kind, cleanNew(req.params.kind, req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); res.json(r); } catch (e) { next(e); }
+  try { const r = await insert(req.params.kind, cleanNew(req.params.kind, req.body)); if (r && req.params.kind === 'contact') scheduleTagging(); if (req.params.kind === 'trip') tripShared(); res.json(r); } catch (e) { next(e); }
 });
 app.put('/api/:kind/:id', async (req, res, next) => {
   if (!checkKind(req, res)) return;
@@ -1733,13 +1816,14 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     const data = await keepTrashedRefs(req.params.kind, Number(req.params.id), clean(req.body));
     // campos que escribe solo el servidor (etiquetas de IA, papelera, aviso de seguimiento ya enviado): conservar los de la base
     if (req.params.kind === 'intro') await keepOptinAnswers(Number(req.params.id), data);
-    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff', 'selfPending', 'selfDeclined'], intro: ['followupPushed', 'optin'] }[req.params.kind];
+    const own = { contact: ['ai', 'deletedAt', 'memberId', 'claim', 'self', 'selfOff', 'selfPending', 'selfDeclined', 'peerNode', 'joined'], intro: ['followupPushed', 'optin', 'quest'] }[req.params.kind]; // quest: a qué pedido de la red de agentes pertenece una intro (da acceso a su recibo)
     const sql = own
       ? `UPDATE items SET data = ($1::jsonb ${own.map((k) => `- '${k}'`).join(' ')}) || jsonb_strip_nulls(jsonb_build_object(${own.map((k) => `'${k}', data->'${k}'`).join(', ')})), updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *`
       : 'UPDATE items SET data=$1, updated_at=now() WHERE id=$2 AND kind=$3 RETURNING *';
     const { rows } = await pool.query(sql, [data, Number(req.params.id), req.params.kind]);
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
     if (req.params.kind === 'contact') scheduleTagging();
+    if (req.params.kind === 'trip') tripShared();
     res.json(row(rows[0]));
   } catch (e) { next(e); }
 });
@@ -1783,6 +1867,7 @@ app.delete('/api/:kind/:id', async (req, res, next) => {
     if (req.params.kind === 'contact') await purgeContact(client, id);
     else await client.query('DELETE FROM items WHERE id=$1 AND kind=$2', [id, req.params.kind]);
     await client.query('COMMIT');
+    if (req.params.kind === 'trip') tripShared();
     res.json({ ok: true });
   } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
 });
@@ -1979,19 +2064,25 @@ async function anthropicPost(body) {
   }
 }
 // Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
+// uid → pedidos a Claude en curso (cada uno vale hasta que se anota su uso, o 2 minutos si falló)
+const aiFlying = { m: new Map(), get(uid) { const now = Date.now(); const xs = (this.m.get(uid) || []).filter((t) => t > now); this.m.set(uid, xs); return xs.length; }, add(uid) { this.m.set(uid, [...(this.m.get(uid) || []), Date.now() + 120e3]); }, done(uid) { const xs = this.m.get(uid) || []; xs.shift(); if (!xs.length) this.m.delete(uid); } };
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
   const u = await userById(uid); const cap = await aiCapOf(u);
   const { rows } = await gq(`SELECT count(*)::int AS n FROM items WHERE kind='usage' AND (data->>'uid')::int = $1 AND NOT (data ? 'bg') AND NOT (data ? 'follow') AND created_at >= date_trunc('month', now())`, [uid]);
-  if (rows[0].n >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
+  // lo que está en curso también cuenta: el uso se anota cuando Claude contesta, y varios pedidos a la vez pasaban todos
+  const flying = aiFlying.get(uid) || 0;
+  if (rows[0].n + flying >= cap) throw Object.assign(new Error(`Llegaste al tope de IA de este mes (${cap} consulta${cap === 1 ? '' : 's'}). Tu Red sigue andando sin IA y el mes que viene vuelve.`), { status: 429 });
   // además del tope de consultas, uno en dólares: un pedido largo al copiloto cuesta bastante más que una pregunta
   const capUsd = await guestCapUsd();
   if (capUsd != null && ((await monthSpend()).by.get(uid) || 0) >= capUsd) throw Object.assign(new Error('Llegaste al tope de IA de este mes. Tu Red sigue andando sin IA y el mes que viene vuelve.'), { status: 429 });
+  aiFlying.add(uid);
 }
 function logUsage(model, usage, opts) {
   const u = usage || {}; const st = als.getStore() || {};
   const row = { uid: st.uid || 0, route: opts.route || st.route || 'tarea', model, in: +u.input_tokens || 0, out: +u.output_tokens || 0, cr: +u.cache_read_input_tokens || 0, cw: +u.cache_creation_input_tokens || 0 };
   if (opts.bg) row.bg = true; if (opts.follow) row.follow = true; if (opts.batch) row.batch = true;
+  if (row.uid && !opts.bg && !opts.follow) aiFlying.done(row.uid); // ya quedó anotado: deja de contar como "en curso"
   const est = costEst(model, { tin: row.in, tout: row.out, cr: row.cr, cw: row.cw }) * (opts.batch ? 0.5 : 1); spend.total += est; spend.by.set(row.uid, (spend.by.get(row.uid) || 0) + est); // el corte no espera al próximo recuento
   gq(`INSERT INTO items(kind,data) VALUES ('usage',$1)`, [row]).catch((e) => console.error('uso', e.message));
 }
@@ -2032,7 +2123,8 @@ async function claude(system, user0, maxTokens = 1500, opts = {}) {
   if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
   if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
   if (!text.trim()) throw Object.assign(new Error(j.stop_reason === 'max_tokens' ? 'Claude se quedó sin espacio para responder. Probá de nuevo.' : 'Claude devolvió una respuesta vacía'), { status: 502 });
-  if (memoKey && j.stop_reason !== 'max_tokens') pool.query(`INSERT INTO items(kind,data) VALUES ('aicache',$1)`, [{ key: memoKey, text }]).catch((e) => console.error('memo', e.message));
+  // se espera a que quede guardado: si no, el mismo pedido repetido enseguida no lo encuentra y vuelve a llamar a Claude
+  if (memoKey && j.stop_reason !== 'max_tokens') await pool.query(`INSERT INTO items(kind,data) VALUES ('aicache',$1)`, [{ key: memoKey, text }]).catch((e) => console.error('memo', e.message));
   return text;
 }
 
@@ -2415,7 +2507,7 @@ async function toolEnv(extra = {}) {
   return {
     __: i18n.to(als.getStore()?.lang || 'es'), // el renglón de cada acción, en el idioma de quien la confirma
     today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
-    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // la red de agentes
+    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need, brief) => agents.createQuest(uidNow(), need, brief), stand: (id) => agents.setStanding(uidNow(), id, true) } : null, // Red PRO: la red de agentes
     data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
     insert: async (kind, data) => { const r = await insert(kind, data); touched(kind); return r; },
     patch: async (kind, id, fn) => {
@@ -2775,9 +2867,11 @@ async function buildDigest(auto = false) {
   ];
   core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? __('Hoy cumple {0}', x.c.name) : __('{0} cumple en {1} día{2}', x.c.name, x.inDays, x.inDays > 1 ? 's' : '') }));
   if (inbox) items.push({ kind: 'inbox', text: __('{0} encuentro{1} o chat{2} para registrar', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '') });
+  // con la red de agentes prendida: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
+  if (await agents.enabled()) { try { const w = await agents.weekFor(uidNow()); if (w.any) items.push({ kind: 'agent', text: __('Tu agente esta semana · consultas que recibió: {0} · caminos que ofreció: {1} · presentaciones hechas: {2}', w.asked, w.said, w.intros) }); } catch (e) { console.error('resumen: agente', e.message); } }
   let text = __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
   const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
-  const shareable = items.filter((i) => !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
+  const shareable = items.filter((i) => i.kind !== 'agent' && !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
     && !(i.kind === 'request' && priv.has(d.request.find((r) => r.id === i.id)?.fromId))
     && !(i.kind === 'outcome' && (() => { const x = d.intro.find((r) => r.id === i.id); return x && (priv.has(x.a) || priv.has(x.b)); })()));
   if (ANTHROPIC_API_KEY && shareable.length) {
@@ -2814,12 +2908,14 @@ async function pushAll(payload0) {
 app.get('/api/push/key', async (req, res, next) => { try { res.json({ key: (await vapid()).publicKey }); } catch (e) { next(e); } });
 app.post('/api/push/subscribe', async (req, res, next) => {
   try {
-    const sub = req.body; if (!sub?.endpoint) return res.status(400).json({ error: 'Suscripción inválida' });
+    const sub = req.body; if (typeof sub?.endpoint !== 'string' || !/^https:\/\/[^\s]{8,1000}$/.test(sub.endpoint)) return res.status(400).json({ error: 'Suscripción inválida' });
     await pool.query(`DELETE FROM items WHERE kind='pushsub' AND data->>'endpoint'=$1`, [sub.endpoint]);
     await insert('pushsub', sub);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
+// Al cerrar sesión, ese dispositivo deja de recibir avisos de esta cuenta
+app.post('/api/push/unsubscribe', async (req, res, next) => { try { const ep = String(req.body?.endpoint || ''); if (ep) await pool.query(`DELETE FROM items WHERE kind='pushsub' AND data->>'endpoint'=$1`, [ep]); res.json({ ok: true }); } catch (e) { next(e); } });
 app.post('/api/push/test', async (req, res, next) => { try { res.json({ sent: await pushAll({ title: 'Red', body: tx('Las notificaciones funcionan.'), url: '/#/resumen' }) }); } catch (e) { next(e); } });
 
 // ---------- calendario (ICS) ----------
@@ -2828,7 +2924,7 @@ async function calendarPoll() {
   const url = icsEnv() || (await getSetting('icsUrl'));
   if (!url) return { added: 0 };
   if (!isAdmin()) await assertPublicUrl(url); // un invitado no puede hacer que el servidor lea direcciones internas
-  const r = await fetch(url, { redirect: isAdmin() ? 'follow' : 'error' }); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
+  const r = await fetch(url, { redirect: isAdmin() ? 'follow' : 'error', signal: AbortSignal.timeout(15e3) }); if (!r.ok) throw new Error('No pude leer el calendario (' + r.status + ')');
   const evs = parseIcs(await r.text());
   tstate().calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
@@ -2931,7 +3027,9 @@ async function todayItems(date) {
   return out;
 }
 // las tareas periódicas corren una vez por cada red (la del dueño y la de cada invitado activo)
-async function tickAll() { try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } }
+// Una vuelta a la vez: si la anterior no terminó (una red lenta, muchas cuentas), esta se saltea en vez de encimarse
+let ticking = false;
+async function tickAll() { if (ticking) return; ticking = true; try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } finally { ticking = false; } }
 async function tick() {
   try {
     const ts = tstate();
@@ -3004,22 +3102,26 @@ const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const mcpToken = (req) => req.params.token || (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || '';
 const byMcpToken = async (req) => { const tok = mcpToken(req); if (!/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 AND data->>'scope'='mcp' LIMIT 1`, [sha256(tok)])).rows.length > 0; };
 const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
-async function mcpMessage(m, env) {
+// host: quién contesta (info, instrucciones, qué herramientas hay y cómo se llama a una). Lo usan el conector de cada
+// uno (las herramientas de tools.js) y la puerta para agentes de afuera (las cuatro del protocolo).
+const mcpMessage = (m, env) => mcpServe(m, { info: { name: 'red', title: 'Red', version: require('./package.json').version },
+  instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.',
+  list: () => tools.forMcp(!!env.pro), has: (name) => tools.TOOLS.some((t) => t.name === name), call: (name, args) => tools.runTool(name, args, env) });
+async function mcpServe(m, host) {
   if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0') return rpcErr(null, -32600, 'Pedido inválido');
   if (typeof m.method !== 'string') return null; // una respuesta del cliente: nada que contestar
   const note = m.id === undefined || m.id === null; const ok = (result) => (note ? null : { jsonrpc: '2.0', id: m.id, result });
   if (m.method.startsWith('notifications/')) return null;
   if (m.method === 'initialize') {
     const want = m.params && m.params.protocolVersion;
-    return ok({ protocolVersion: MCP_VERSIONS.includes(want) ? want : MCP_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'red', title: 'Red', version: require('./package.json').version },
-      instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.' });
+    return ok({ protocolVersion: MCP_VERSIONS.includes(want) ? want : MCP_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: host.info, instructions: host.instructions });
   }
   if (m.method === 'ping') return ok({});
-  if (m.method === 'tools/list') return ok({ tools: tools.forMcp(!!env.pro) });
+  if (m.method === 'tools/list') return ok({ tools: host.list() });
   if (m.method === 'tools/call') {
     const name = m.params && m.params.name;
-    if (!tools.TOOLS.some((t) => t.name === name)) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);
-    const r = await tools.runTool(name, (m.params && m.params.arguments) || {}, env);
+    if (!(host.has ? host.has(name) : host.list().some((t) => t.name === name))) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);
+    const r = await host.call(name, (m.params && m.params.arguments) || {});
     return ok({ content: [{ type: 'text', text: String(r.error || r.text) }], isError: !!r.error });
   }
   return note ? null : rpcErr(m.id, -32601, 'Método no soportado: ' + m.method.slice(0, 60));
@@ -3038,6 +3140,8 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
 }));
 app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
+// Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con la red de agentes prendida.
+app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------
@@ -3055,7 +3159,8 @@ const sendIndex = (req, res) => res.set('cache-control', 'public, max-age=0').ty
 app.get(['/', '/index.html'], sendIndex);
 app.use(express.static(path.join(__dirname, 'public'), { maxAge: 0 }));
 app.get(/^\/(?!api\/).*/, sendIndex);
-app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: err.message || 'Error' }); });
+// Un error de la base (trae un código de Postgres) no se le muestra a nadie: queda en el registro
+app.use((err, req, res, next) => { console.error(err); res.status(err.status || 500).json({ error: (!err.status && /^[0-9A-Z]{5}$/.test(String(err.code || '')) ? '' : err.message) || 'Error' }); });
 
 // Al arrancar: verifica que DATA_KEY sea la clave con la que se cifró (una marca en public) y cifra lo que todavía
 // esté en claro, en la red del dueño y en la de cada invitado. Si los datos están cifrados y la clave falta o es otra,

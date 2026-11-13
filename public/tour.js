@@ -17,8 +17,12 @@
     { at: 'conectar', el: () => q('#fwho'), title: __('¿Quién hace…?'), text: __('Preguntale a tu red: "un contador", "alguien de UX en Madrid". Te muestra quién lo hace, quién lo busca y por quién llegar.') },
     { at: 'ideas', el: () => q('.wrap > .empty'), title: __('Ideas: lo que querés armar'), text: __('Cargá un proyecto y lo que te falta (un inversor, un local, un socio). La red te dice quién lo cubre y por quién llegar.') },
     { at: 'copiloto', ai: true, el: () => q('.wrap > .col'), title: __('Copiloto: pedilo hablando'), text: __('Contale qué pasó o preguntale lo que quieras: "¿a quién estoy descuidando?". Busca en tu red y te propone los cambios; nada se guarda sin tu OK.') },
+    { at: 'agentes', pro: true, el: () => q('#fquest'), title: __('Red de agentes: llegar a quien no conocés'), text: __('Cuando nadie de tu red lo hace, tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie. Si hoy no hay, la dejás en pie y vuelve a preguntar todos los días.') },
+    { at: 'agentes', pro: true, el: () => q('#pro-verbs'), title: __('Tu agente hace más que buscar'), text: __('Puede hacerle una pregunta a tu gente, pasarle una oportunidad a quien le sirva o pedirle a alguien que responda por vos. Les llega solo a quienes corresponde, y nadie puede preguntar por otra persona.') },
+    { at: 'agentes', pro: true, el: () => q('#pro-week'), title: __('Lo que hizo tu agente'), text: __('Cada semana ves cuántas veces le preguntaron, qué caminos ofreció y qué presentaciones salieron. Solo lo ves vos.') },
     { at: 'hoy', el: () => q('.fab') || q('.nav-add'), title: __('Todo se carga desde acá'), text: __('Un contacto, un encuentro, un pendiente o un pedido: siempre desde el botón de agregar.') },
     { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Armá tu red" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro.'), end: true },
+    { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Tu agente en un minuto" te lleva: traer tu agenda, contar qué hacen tus más cercanos, pedir tu primera presentación y contar en qué podés ayudar vos.'), end: true, focus: true },
   ];
   let STEPS = ALL, starting = false, i = -1, $t = null, target = null, loaded = false, busy = false;
 
@@ -52,7 +56,9 @@
   }
   async function start() {
     if ($t || starting) return; starting = true;
-    STEPS = ALL.filter((s) => !s.ai || S.ai); // el copiloto solo está con IA
+    const pro = !!(window.RedPro && window.RedPro.on()); // la red de agentes viene prendida, salvo que quien administra la apague
+    const focused = pro && !!(S.me && (S.me.community || S.me.hosted)); // la app enfocada no tiene Dinámicas ni Ideas, y su guía es otra
+    STEPS = ALL.filter((s) => (!s.ai || S.ai) && (!s.pro || pro) && !(focused && ['dinamicas', 'ideas'].includes(s.at)) && (s.end ? !!s.focus === focused : true)); // el copiloto solo está con IA
     // Sin gente propia, el recorrido va sobre la red de ejemplo (si quedó de antes, no se carga dos veces). Con gente cargada, sobre tu red.
     loaded = fresh() && !S.offline;
     try { if (loaded && !sampleContacts().length) { await sampleLoad(); render(); } } catch (_) { loaded = sampleContacts().length > 0; }

@@ -54,6 +54,8 @@ button:disabled{opacity:.6}
   var first = function (n) { return String(n || '').split(/\s+/)[0]; };
   var hours = function (iso) { return Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 3600e3)); };
   var foot = '<div class="foot">' + __('Este link es solo para vos: no lo reenvíes.') + '<br><a href="/#/agentes">' + __('Abrir la red de agentes') + '</a></div>';
+  var INTENT = { consejo: __('Un consejo'), servicio: __('Contratar un servicio'), trabajo: __('Búsqueda laboral'), inversion: __('Inversión'), socio: __('Un socio'), venta: __('Vender algo') }; var URG = { ya: __('Para esta semana'), sin_apuro: __('Sin apuro') };
+  var brief = function (b) { var xs = [b && INTENT[b.intent], b && URG[b.urgency]].filter(Boolean); return xs.length ? '<div class="tiny">' + xs.join(' · ') + '</div>' : ''; };
   var TITLE = { pre: __('Tu agente necesita tu OK'), vouch: __('Te piden que respondas por alguien'), hold: __('Te piden una presentación') };
   function fail(err) { m.innerHTML = '<div class="done"><h1>' + __('Ups') + '</h1><p>' + esc(err.message) + '</p></div>' + foot; }
   function get() { return fetch(api).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Este link ya no sirve.')); return j; }); }); }
@@ -84,7 +86,7 @@ button:disabled{opacity:.6}
     // "¿conocés a alguien?": hay que elegir a la persona de toda tu red, y eso se hace adentro de la app
     if (d.blind) { m.innerHTML = '<h1>' + __('¿Conocés a alguien?') + '</h1><div class="card"><div class="small"><b>' + esc(d.who) + '</b> ' + __('busca') + ':</div><div class="need">"' + esc(d.need) + '"</div></div><p>' + __('Tu agente no encontró a nadie con lo que tenés anotado. Para elegir a quién presentarías, abrilo en la app.') + '</p><div class="btns"><a class="btn yes" href="/#/agentes">' + __('Abrir Red') + '</a></div>' + foot; return; }
     var html = '<h1>' + (d.self ? (d.kind === 'pre' ? __('Alguien busca a alguien como vos') : __('{0} te eligió', esc(first(d.who)))) : TITLE[d.kind]) + '</h1>';
-    html += '<div class="card"><div class="small"><b>' + esc(d.who) + '</b>' + (d.voucher && d.kind !== 'pre' ? ' ' + __('(responde {0})', esc(d.voucher)) : '') + ' ' + (d.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')) + ':</div><div class="need">"' + esc(d.need) + '"</div>' + (d.reason ? '<div class="tiny">' + esc(d.reason) + '</div>' : '') + (d.deadline ? '<div class="tiny warn">' + __('Vence en {0} h', hours(d.deadline)) + '</div>' : '') + '</div>';
+    html += '<div class="card"><div class="small"><b>' + esc(d.who) + '</b>' + (d.voucher && d.kind !== 'pre' ? ' ' + __('(responde {0})', esc(d.voucher)) : '') + ' ' + (d.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')) + ':</div><div class="need">"' + esc(d.need) + '"</div>' + brief(d.brief) + (d.reason ? '<div class="tiny">' + esc(d.reason) + '</div>' : '') + (d.shown && d.shown.n ? '<div class="tiny">' + (d.shown.n === 1 ? __('Muestra 1 credencial: una presentación en la que participó dio fruto') : __('Muestra {0} credenciales: presentaciones en las que participó dieron fruto', d.shown.n)) + (d.shown.topics && d.shown.topics.length ? ' (' + esc(d.shown.topics.join(', ')) + ')' : '') + '.</div>' : '') + (d.deadline ? '<div class="tiny warn">' + __('Vence en {0} h', hours(d.deadline)) + '</div>' : '') + '</div>';
     var cands = d.candidates || [];
     if (d.self) { // te busca a vos, por lo que contaste de vos: nada de tus contactos
       html += d.kind === 'pre'
