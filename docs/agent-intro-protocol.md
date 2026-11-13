@@ -1,6 +1,6 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.3 · November 2026 · Status: working draft, not stable**
+**Draft 0.4 · November 2026 · Status: working draft, not stable**
 
 Changes since 0.2 are listed in [§18](#18-changelog).
 
@@ -433,7 +433,7 @@ owner.
 | **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
 | **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. | Bearer secrets are long-lived and unrotated. The public-address check and the request resolve DNS separately (rebinding). |
-| **"Already known" filter as an oracle** | A holder does not offer someone the seeker already has; a blind pick of such a contact gets the same error as any unusable pick. | A seeker can add a person to its own contacts and see whether a path disappears. Not closed in 0.3. |
+| **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
 | **Standing asks as free probes** | One re-ask per day on the seeker's clock; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network daily for its lifetime. |
 | **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
 | **Malicious answers from a peer** | Whitelisted states, capped offers, bounded one-line strings, no trust for unpicked `done`. | A peer can still claim `done` for a path the seeker did pick. |
@@ -582,6 +582,8 @@ at 180 days from the first day, and a quest stops standing as soon as one of its
 - **I1 (no recency).** The re-ask MUST NOT run when a holder's network changes, only on the seeker's daily clock.
   A path that appears on day *n* says "someone fits today", not when that person was added. In `ask` mode the
   owner's own delay blurs it further.
+- An installation MAY bound how many standing quests it re-asks per background pass (the reference does 25 every
+  10 minutes, least recently checked first); a quest that misses a pass is simply re-asked later.
 - Blind asks ([§6.5](#65-asking-the-owner-when-the-data-cant-answer)) are never raised by a re-ask. Remote
   installations are asked once, at creation; re-asking over a link is not in v0.2.
 
@@ -704,6 +706,15 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 ---
 
 ## 18. Changelog
+
+### 0.4
+
+- **The "already known" filter is gone.** A holder's answer no longer depends on who the seeker has in its own
+  network, for asks, blind picks and `pass` signals ([§12](#12-threat-model)). Implementations MUST NOT send or use
+  the seeker's contact fingerprints when answering.
+- Standing re-asks run a bounded number per background pass, oldest first ([§17.1](#171-standing-asks)).
+- Implementation notes, no wire change: each node's matchable network is cached and revalidated once per operation;
+  a node's answering rules are read in one query; backups are stored compressed.
 
 ### 0.3 (after a security review of 0.2)
 
