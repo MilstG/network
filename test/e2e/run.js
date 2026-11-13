@@ -112,6 +112,20 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   const data = () => p.evaluate(() => fetch('/api/all').then((r) => r.json()));
   const wait = (ms = 500) => p.waitForTimeout(ms);
   try {
+    console.log('La red de agentes viene prendida');
+    { const all0 = await api('GET', '/api/all');
+      ok((await api('GET', '/api/admin')).settings.pro === true && (await api('GET', '/api/pro')).enabled === true && all0.pro && all0.pro.reach === 0, 'en una instalación nueva la red de agentes ya está prendida, sin que nadie la toque');
+      const c0 = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [cn, cv] = cookie.split('='); await c0.addCookies([{ name: cn, value: cv, url: U }]); const p0 = await c0.newPage(); p0.on('pageerror', (e) => errs.push('solo: ' + e.message));
+      await p0.addInitScript(() => { try { localStorage.setItem('red.tour.done', 'true'); } catch (_) {} });
+      await p0.goto(U + '#/agentes'); await p0.waitForTimeout(1500);
+      ok(await p0.locator('#pro-alone').count() === 1 && await p0.locator('#pro-alone [data-go="agentes/ajustes"]').count() === 1, 'sin nadie del otro lado, la red de agentes avisa que todavía no hay a quién preguntarle y lleva a sumar gente');
+      await p0.goto(U + '#/conectar'); await p0.waitForTimeout(800);
+      ok(await p0.locator('[data-go=agentes]:has-text("Todavía no hay a quién preguntarle")').count() === 1, 'y la entrada en Conectar lo dice igual');
+      await p0.goto(U + '#/hoy'); await p0.waitForTimeout(800);
+      ok(await p0.locator('.ob').count() === 1 && await p0.locator('.ob:has-text("Pedile algo a tu agente")').count() === 0, 'la guía del primer día no ofrece pedirle algo al agente mientras no tenga con quién hablar');
+      await c0.close();
+      await api('PUT', '/api/admin/settings', { pro: false }); // lo que sigue prueba Red sin la red de agentes; más abajo se vuelve a prender
+    }
     console.log('Entrar y Hoy');
     await p.goto(U); await p.fill('#pw', PW); await p.click('#flogin button'); await wait(1200);
     ok(await p.locator('h1:has-text("Hoy")').count() === 1, 'entra a Hoy');
@@ -776,10 +790,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await wait(200);
     ok((await msend('POST', '/api/ai/ask', { question: 'otra más' })).status === 429, 'el tope en dólares por invitado también corta');
     await api('PUT', '/api/admin/settings', { aiCapUsd: '5' });
-    console.log('Red PRO: la red de agentes');
+    console.log('La red de agentes');
     { const put = (url, body) => api('PUT', url, body); const proOf = async () => api('GET', '/api/pro');
       const post = async (url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body || {}) }); return { status: r.status, body: await r.json().catch(() => null) }; };
-      ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'con PRO apagado la red de agentes no existe (LITE)');
+      ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'si quien administra la apaga, la red de agentes no existe');
       await p.goto(U + '#/conectar'); await wait(400);
       ok(await p.locator('[data-go=agentes]').count() === 0, 'ni aparece en la app');
       await put('/api/admin/settings', { pro: true });
@@ -933,20 +947,20 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
       const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
       await p.goto(U + '#/agentes/ajustes'); await wait(1200);
-      ok(mainOk && await p.locator('.pro-tag').count() >= 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la red de agentes muestra búsquedas y caminos; las reglas están en "Tu agente"');
+      ok(mainOk && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la red de agentes muestra búsquedas y caminos; las reglas están en "Tu agente"');
       await p.goto(U + '#/agentes'); await wait(800);
       await p.goto(U + '#/conectar'); await wait(600);
-      ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
+      ok(await p.locator('[data-go=agentes]').count() >= 1, 'con la red de agentes prendida hay acceso desde Conectar');
       // copiloto y conector
       { const mk = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); const rpc = (body) => fetch(U + 'mcp/' + mk.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
         const names = (await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map((t) => t.name);
         const seen = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } });
-        ok(names.includes('buscar_camino') && /arquitecta de locales/.test(seen.result.content[0].text) && !/Inés/.test(seen.result.content[0].text), 'con PRO, Claude también puede ver y lanzar búsquedas');
+        ok(names.includes('buscar_camino') && /arquitecta de locales/.test(seen.result.content[0].text) && !/Inés/.test(seen.result.content[0].text), 'con la red de agentes prendida, Claude también puede ver y lanzar búsquedas');
         await put('/api/admin/settings', { pro: false });
         ok(!(await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools.some((t) => t.name === 'buscar_camino') && (await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } })).result.isError === true, 'y con PRO apagado esas herramientas no existen');
         await put('/api/admin/settings', { pro: true }); for (const t of await api('GET', '/api/tokens')) if (t.id === mk.id) await api('DELETE', '/api/tokens/' + t.id); }
 
-      console.log('Red PRO: entre dos instalaciones');
+      console.log('Red de agentes: entre dos instalaciones');
       const PB = PORT + 2, UB = `http://localhost:${PB}/`; const dbB = process.env.DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/red_e2e_b$1');
       { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); if (!(await c.query(`SELECT 1 FROM pg_database WHERE datname='red_e2e_b'`)).rows.length) await c.query('CREATE DATABASE red_e2e_b'); await c.end();
         const cb = new Client({ connectionString: dbB }); await cb.connect(); await cb.query('DROP TABLE IF EXISTS items'); await cb.end(); }
@@ -958,7 +972,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
         const code = (await post('/api/pro/links', {})).body.code;
-        ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
+        await apiB('PUT', '/api/admin/settings', { pro: false }); // viene prendida: la apagamos para ver que así no se conecta
+        ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red con la red de agentes apagada no se puede conectar');
         await apiB('PUT', '/api/admin/settings', { pro: true }); await apiB('PUT', '/api/pro/settings', { mode: 'auto' });
         ok((await post('/api/pro/links/join', { code })).status === 400, 'un código propio no sirve para conectarse con uno mismo');
         const join = await apiB('POST', '/api/pro/links/join', { code }); mine = await proOf();
@@ -980,7 +995,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       } finally { srvB.kill(); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
-      ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
+      ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagarla, Red queda sin red de agentes'); }
 
     ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null, status: 'paused' });
@@ -1466,7 +1481,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await J(rita.cookie, 'DELETE', '/api/friends/invite/' + last.body.id);
       ok((await fetch(U + last.body.path.slice(1))).status === 404 && (await J(rita.cookie, 'POST', '/api/friends/invite', {})).status === 200, 'una invitación anulada deja de servir y libera el lugar');
       // ---------- la capa social entre agentes: en pie, de qué se trata, la puerta, credenciales, otros verbos, viajes, la semana ----------
-      console.log('Red PRO: la capa social entre agentes');
+      console.log('Red de agentes: la capa social entre agentes');
       { const AG = require('../../agents.js'); const JSONH = { 'content-type': 'application/json' };
         const nilda = await J('', 'POST', '/api/public/crear', { accept: true, community: 'Social', name: 'Nilda Nodo', email: 'nilda@nodo.com', password: 'clave-larga-1' }, '10.7.0.1');
         const tokN = (await J(nilda.cookie, 'POST', '/api/friends/invite', {})).body.path.split('/').pop();
@@ -1575,7 +1590,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(await sp.locator('#pro-news').count() === 0, 'y no vuelve después de "Entendido"');
         await sp.evaluate(() => window.RedTour.start()); await sp.waitForTimeout(900); const tseen = [];
         for (let k = 0; k < 14 && await sp.locator('.tour [data-tour=next]').count(); k++) { await sp.click('.tour [data-tour=next]'); await sp.waitForTimeout(900); tseen.push(await sp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
-        ok(/agentes agentes agentes/.test(tseen.join(' ')) && !/dinamicas|ideas/.test(tseen.join(' ')) && /Tu agente en un minuto/.test(await sp.innerText('.tour-card')), 'con PRO el recorrido muestra la red de agentes, y en la app enfocada no pasa por lo que no tiene (' + tseen.join(' ') + ')');
+        ok(/agentes agentes agentes/.test(tseen.join(' ')) && !/dinamicas|ideas/.test(tseen.join(' ')) && /Tu agente en un minuto/.test(await sp.innerText('.tour-card')), 'con la red de agentes el recorrido muestra la red de agentes, y en la app enfocada no pasa por lo que no tiene (' + tseen.join(' ') + ')');
         await sp.click('.tour [data-tour=start]'); await sp.waitForTimeout(600); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
         await sp.click('[data-act=pro-verb][data-v=ask]'); await sp.waitForTimeout(300);
         ok(await sp.locator('#fsig[data-verb=ask] #sg-text').count() === 1, 'preguntarle a tu gente se abre desde ahí');

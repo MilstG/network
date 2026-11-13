@@ -269,10 +269,10 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-// welcome: quien se acaba de sumar a una instalación con PRO arranca por "¿A quién necesitás llegar?" (una vez, en sus
+// welcome: quien se acaba de sumar a una instalación con la red de agentes prendida arranca por "¿A quién necesitás llegar?" (una vez, en sus
 // primeras dos semanas; quien administra no)
 const welcomeFor = (u, pro) => !!u && pro && !u.welcomed && Date.now() - (Date.parse(u.acceptedAt) || 0) < 14 * 864e5;
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && !!(await adminSetting('pro')); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: a?.user?.community ? a.user.communityName || true : false, hosted: !!a?.user?.hosted }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && (await adminSetting('pro')) !== false; res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: a?.user?.community ? a.user.communityName || true : false, hosted: !!a?.user?.hosted }); } catch (e) { next(e); } });
 app.post('/api/me/welcomed', async (req, res, next) => { try { const a = await authed(req); if (!a) return res.status(401).json({ error: 'Entrá de nuevo' }); if (a.uid) await gq(`UPDATE items SET data = data || jsonb_build_object('welcomed', $2::text) WHERE id=$1 AND kind='user'`, [a.uid, new Date().toISOString()]); res.json({ ok: true }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
@@ -375,7 +375,7 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     const r0 = (ot.rubros || []).find((r) => r && r.name);
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
     res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.quest ? makeAgents.introWhy(o.d.optin[o.side].why, req.__) : o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
-      // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
+      // la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
       agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
       join: o.d.quest && !(me.joined) ? (await liveCommunity(uidNow()))?.name || '' : '',
@@ -593,7 +593,7 @@ async function inviteByToken(token) {
   return { id: rows[0].id, ...d };
 }
 // Crear una comunidad sin tener cuenta: la página pública existe solo si quien administra la prendió (Privacidad y uso)
-const openComms = async () => !!(await adminSetting('openComms')) && !!(await adminSetting('pro'));
+const openComms = async () => !!(await adminSetting('openComms')) && (await adminSetting('pro')) !== false;
 app.get('/crear', async (req, res, next) => { try { if (!(await openComms())) return res.status(404).send(req.__('Esta página no está disponible.')); res.sendFile(path.join(__dirname, 'public', 'crear.html')); } catch (e) { next(e); } });
 app.get('/api/public/crear', async (req, res, next) => { try { if (!(await openComms())) return res.status(404).json({ error: 'Esta página no está disponible.' }); res.json({ host: await hostName(), sealed: sealer.on, max: COMM_MAX, days: COMM_DAYS }); } catch (e) { next(e); } });
 app.post('/api/public/crear', async (req, res, next) => {
@@ -886,7 +886,7 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
   } catch (e) { loginFailed(ip); next(Object.assign(e, { status: 400 })); }
 });
 
-// ---------- Red PRO: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
+// ---------- Red de agentes: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
 let agents; // se arma más abajo, cuando existen las funciones que necesita
 let integrations; // ídem (Gmail / Outlook y Discord)
 const fedAuth = (handler) => async (req, res) => {
@@ -1250,7 +1250,7 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       users: out,
       community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
-      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: !!(await getSetting('pro')), openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
+      settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: (await getSetting('pro')) !== false, openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
       budget: { spent: usage.reduce((a, r) => a + r.est, 0) },
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
@@ -1286,7 +1286,7 @@ app.post('/api/admin/community', adminOnly, async (req, res, next) => {
     await pool.query(`DELETE FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner')`); // un link vivo por vez: el anterior deja de servir
     const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
     await insert('invite', { hash: sha256(token), sealed: sealer.seal(token), community: true, name, max, uses: 0, createdAt: new Date(now).toISOString(), expiresAt: new Date(now + days * 864e5).toISOString() });
-    if (!(await getSetting('pro'))) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
+    if ((await getSetting('pro')) === false) await setSetting('pro', true); // sin la red de agentes, una comunidad no tiene sentido
     res.json({ path: '/sumate/' + token, name, max });
   } catch (e) { next(e); }
 });
@@ -1679,7 +1679,7 @@ app.get('/api/all', async (req, res, next) => {
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
     out.extAsks = await extAskState(uidNow(), req.__); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
-    out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
+    out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()), reach: await agents.reach(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
     const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats']); // de una sola consulta
@@ -1715,7 +1715,7 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; delete d.quest; delete d.source; } if (kind === 'contact') { delete d.peerNode; delete d.joined; delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
 
-// ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
+// ---------- La red de agentes (ver agents.js). Viene prendida; si quien administra la apaga, nada de esto existe. ----------
 // Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
 async function mailDecision(uid, payload, linkPath) {
   if (!process.env.SMTP_URL) return false;
@@ -1733,7 +1733,7 @@ agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetti
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
 const tripShared = () => { const uid = uidNow(); agents.tripSync(uid).catch((e) => console.error('viajes compartidos', e.message)); };
-const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
+const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes está apagada en esta instalación.' }); } catch (e) { next(e); } };
 // los motivos de confianza llegan como tx(): se contestan en el idioma de quien mira
 const pro = (fn) => async (req, res, next) => { try { res.json(i18n.resolveAll(await fn(req), req.lang)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
@@ -2867,7 +2867,7 @@ async function buildDigest(auto = false) {
   ];
   core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? __('Hoy cumple {0}', x.c.name) : __('{0} cumple en {1} día{2}', x.c.name, x.inDays, x.inDays > 1 ? 's' : '') }));
   if (inbox) items.push({ kind: 'inbox', text: __('{0} encuentro{1} o chat{2} para registrar', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '') });
-  // con PRO: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
+  // con la red de agentes prendida: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
   if (await agents.enabled()) { try { const w = await agents.weekFor(uidNow()); if (w.any) items.push({ kind: 'agent', text: __('Tu agente esta semana · consultas que recibió: {0} · caminos que ofreció: {1} · presentaciones hechas: {2}', w.asked, w.said, w.intros) }); } catch (e) { console.error('resumen: agente', e.message); } }
   let text = __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
   const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
@@ -3140,7 +3140,7 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
 }));
 app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
-// Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
+// Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con la red de agentes prendida.
 app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 

@@ -56,7 +56,7 @@
   }
   async function start() {
     if ($t || starting) return; starting = true;
-    const pro = !!(window.RedPro && window.RedPro.on()); // la red de agentes solo está con PRO
+    const pro = !!(window.RedPro && window.RedPro.on()); // la red de agentes viene prendida, salvo que quien administra la apague
     const focused = pro && !!(S.me && (S.me.community || S.me.hosted)); // la app enfocada no tiene Dinámicas ni Ideas, y su guía es otra
     STEPS = ALL.filter((s) => (!s.ai || S.ai) && (!s.pro || pro) && !(focused && ['dinamicas', 'ideas'].includes(s.at)) && (s.end ? !!s.focus === focused : true)); // el copiloto solo está con IA
     // Sin gente propia, el recorrido va sobre la red de ejemplo (si quedó de antes, no se carga dos veces). Con gente cargada, sobre tu red.

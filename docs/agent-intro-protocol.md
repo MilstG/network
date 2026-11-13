@@ -9,7 +9,7 @@ consented introduction, without any party uploading its relationship graph anywh
 
 It is written in two layers:
 
-- **v0 (as built):** what the Red PRO agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
+- **v0 (as built):** what the Red agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
   normative statement marked *v0* is implemented and covered by `test/agents.test.js`.
 - **v0.2 (as built):** what makes it a social layer and not only a router: standing asks, an ask brief, more verbs,
   nameless credentials, doors for outside agents and a private weekly digest. Collected in

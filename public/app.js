@@ -500,7 +500,7 @@ function render() {
   bindZoom();
   if (p === 'hoy') loadMeetings();
   if (p === 'hoy' && window.RedTour && !focus()) window.RedTour.auto(); // la primera vez, el recorrido arranca solo
-  if ((p === 'hoy' || p === 'agentes' || p === 'bienvenida') && window.RedPro) window.RedPro.load(); // PRO: lo que espera tu respuesta en la red de agentes
+  if ((p === 'hoy' || p === 'agentes' || p === 'bienvenida') && window.RedPro) window.RedPro.load(); // lo que espera tu respuesta en la red de agentes
   // aviso de "en 30 min tenés reunión": abre la ficha con el brief
   if (p === 'contacto' && sub === 'brief') { history.replaceState(null, '', '#/contacto/' + id); render.last = location.hash; const c = C(+id); if (S.ai && c && !c.private) openBrief(c.id); }
   markJobButtons();
@@ -2562,8 +2562,8 @@ function obState() {
     encuentro: S.data.interactions.some((i) => (i.contactIds || []).some((x) => ids.has(x))),
     avisos: pushGranted() || !!(st.icsUrl || st.icsEnv) || !!LS.get('red.ob.avisos', false),
   };
-  // con PRO, un paso más (opcional, como los avisos): pedirle algo a tu agente
-  if (S.me && S.me.pro) steps.agente = !!(S.pro && ((S.pro.quests || []).length || (S.pro.signals || []).length)) || !!LS.get('red.ob.agente', false);
+  // con la red de agentes y alguien del otro lado, un paso más (opcional, como los avisos): pedirle algo a tu agente
+  if (S.me && S.me.pro && window.RedPro && window.RedPro.reach()) steps.agente = !!(S.pro && ((S.pro.quests || []).length || (S.pro.signals || []).length)) || !!LS.get('red.ob.agente', false);
   const total = Object.keys(steps).length;
   const pct = Math.round((100 * (+steps.agenda + (steps.cercanos ? 1 : Math.min(done.length, OB_GOAL) / OB_GOAL) + +steps.encuentro + +steps.avisos + +!!steps.agente)) / total);
   return { cs, done, steps, pct, total, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.ob.off', false) || (steps.agenda && steps.cercanos && steps.encuentro) };
@@ -2656,7 +2656,7 @@ const sampleBanner = () => (sampleContacts().length ? `<div class="card row ob-s
 // ---------- ¿son cercanos? ----------
 // La agenda importada arranca toda en "Conocido". Con encuentros, mails (la conexión de mail) y lo que quedó en la bandeja
 // (reuniones del calendario, chats), la app propone subir a quien claramente conocés más (core.closenessSuggestions).
-// Lo confirmás en una sola pantalla. Con PRO eso es lo que deja a tu agente ofrecer a tu gente desde el primer día.
+// Lo confirmás en una sola pantalla. Eso es lo que deja a tu agente ofrecer a tu gente desde el primer día.
 let _cs = null;
 const closeSugs = () => _cs || (_cs = K.closenessSuggestions(S.data.contacts, S.data.interactions, S.data.inboxs, { today: today() }));
 const closeLater = () => (LS.get('red.close.later', '') || '') > today();
@@ -2724,7 +2724,7 @@ const GLOS = {
   repaso: [__('Repaso'), __('Cinco minutos para confirmar qué anda buscando tu gente. Lo que alguien busca se da por viejo a los 3 meses.')],
   vigencia: [__('Vigencia'), __('Qué tan frescos están un vínculo o un dato. Para llegar a alguien, la app prefiere caminos por gente con la que hablaste hace poco.')],
   intro: ['Intro', __('Presentar a dos personas. La app las sugiere cuando lo que uno ofrece coincide con lo que el otro busca, o comparten intereses.')],
-  // las de la red de agentes (solo con PRO)
+  // las de la red de agentes (solo si está prendida)
   camino: [__('Camino'), __('Una forma de llegar a alguien que no conocés: por una persona de tu gente que sí la conoce. Ves que hay un camino y por quién pasa; quién es la persona, recién cuando ella dice que sí.'), true],
   enpie: [__('En pie'), __('Una búsqueda que sigue abierta. Si hoy no hay camino, tu agente vuelve a preguntar una vez por día y te avisa si aparece uno. Dura hasta 90 días y se puede renovar una vez.'), true],
   salto: [__('Salto'), __('Cada persona por la que pasa un pedido. Un salto: alguien de tu gente conoce a quien buscás. Dos saltos: lo conoce alguien de la gente de tu gente, y la persona del medio responde por vos.'), true],
@@ -3517,7 +3517,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act, d = el.dataset;
   if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault();
-  if (a[0] === 'x' || a.startsWith('pro-')) return; // invitados, red extendida y administración: los atiende ext.js; la red de agentes (PRO), pro.js
+  if (a[0] === 'x' || a.startsWith('pro-')) return; // invitados, red extendida y administración: los atiende ext.js; la red de agentes, pro.js
   switch (a) {
     case 'fab': return sheetFab();
     // primeros pasos, glosario y mapa simple
@@ -3946,7 +3946,7 @@ async function saveParsed() {
 }
 
 document.addEventListener('submit', async (e) => {
-  if (e.target.id === 'fquest' || e.target.id === 'fprolink') return; // PRO: los atiende pro.js
+  if (e.target.id === 'fquest' || e.target.id === 'fprolink') return; // la red de agentes: los atiende pro.js
   e.preventDefault(); const f = e.target; const btn = e.submitter || f.querySelector('button[type=submit]') || f.querySelector('button:not([type=button])');
   await busy(btn, async () => {
     if (f.id === 'fwho') { const q = document.getElementById('w-q').value.trim(); if (!q) { document.getElementById('w-q').focus(); return; } whoStart(q); return; }

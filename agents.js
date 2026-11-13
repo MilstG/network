@@ -1,4 +1,4 @@
-// Red PRO — la red de agentes: "un GPS de personas".
+// La red de agentes: "un GPS de personas".
 // Cada persona tiene un agente que conoce su red. Cuando alguien busca ("alguien que haya abierto operación en México"), su
 // agente les pregunta a los agentes de su gente de confianza, que contestan solo "hay un camino" (nunca quién). Quien busca
 // elige un camino, cada eslabón da su OK, el tercero decide por sí mismo, y recién ahí se revelan los nombres.
@@ -7,7 +7,7 @@
 // conectada por un vínculo entre redes (fedlink). Lo que se guarda acá (búsquedas, confianza, vínculos) va en el esquema
 // común; las redes de cada uno siguen aparte y solo las lee su propio agente.
 //
-// Reglas que cuidan a la gente (ver README → Red PRO):
+// Reglas que cuidan a la gente (ver README → La red de agentes):
 //  - respuestas gruesas (hay / no hay, cercano / conocido), cupo por persona y por par, memoria de pedidos parecidos,
 //    silencio si el pedido parece el nombre de alguien, y un poco de ruido: a veces calla aunque tenga a alguien;
 //  - solo se ofrece a quien tiene historia con el dueño, no es privado y no pidió quedar afuera;
@@ -354,7 +354,7 @@ module.exports = function makeAgents(d) {
   // respuestas sobre el mismo pedido no se pisan.
   const queues = new Map();
   const serial = (key, fn) => { const prev = queues.get(key) || Promise.resolve(); const run = prev.catch(() => {}).then(fn); const tail = run.catch(() => {}); queues.set(key, tail); tail.then(() => { if (queues.get(key) === tail) queues.delete(key); }); return run; };
-  const enabled = async () => !!(await adminSetting('pro'));
+  const enabled = async () => (await adminSetting('pro')) !== false; // prendida salvo que quien administra la apague
   const isRemote = (n) => String(n)[0] === 'r';
   const uidOf = (n) => +String(n).slice(1);
   const U = (uid) => 'u' + (+uid || 0);
@@ -768,6 +768,8 @@ module.exports = function makeAgents(d) {
     const w = weekDigest({ me, Q: ctx.Q || (await quests()), SG: ctx.SG || (await signals()), logs, L });
     return { ...w, trust: w.trust.filter((n) => P.has(n)).map((n) => ({ name: P.get(n).name, reason: reasonOf(L.get(me + '>' + n), P.get(n).name) })) };
   }
+  // con cuántos agentes habla el tuyo (0 = todavía no hay a quién preguntarle)
+  const reach = async (uid) => ((await enabled()) ? peersOf(U(uid), await people()).length : 0);
   const badge = async (uid) => { if (!(await enabled())) return 0; const P = await people(); const me = U(uid); return (await inboxOf(uid, await quests(), { P, L: await ledger() })).length + (await signals()).filter((s) => signalOpen(s) && P.has(s.from) && (s.to || []).some((x) => x.node === me && x.state === 'pendiente')).length; };
 
   // --- elegir un camino ---
@@ -977,7 +979,7 @@ module.exports = function makeAgents(d) {
   }
   // del otro lado: llega quien pegó el código
   async function fedJoin(b) {
-    if (!(await enabled())) throw fail('Esa Red no tiene PRO activo.', 403);
+    if (!(await enabled())) throw fail('Esa Red tiene la red de agentes apagada.', 403);
     const l = (await links()).find((x) => x.status === 'pendiente' && x.tokenHash === sha256(String(b.token || '')));
     if (!l) throw fail('Ese código ya se usó o no existe.', 404);
     let url; try { url = new URL(String(b.url)); } catch (_) { throw fail('Dirección inválida.'); }
@@ -994,7 +996,7 @@ module.exports = function makeAgents(d) {
   async function dropLink(uid, id) { await gq(`DELETE FROM items WHERE kind='fedlink' AND id=$1 AND (data->>'owner')::int=$2`, [+id, uid]); return { ok: true }; }
   // pedidos que llegan de otra instalación
   async function fedAsk(link, b) {
-    if (!(await enabled())) throw fail('PRO apagado', 403);
+    if (!(await enabled())) throw fail('La red de agentes está apagada.', 403);
     const behalf = link.guest ? '' : String(b.behalf || '').slice(0, 80); // por una puerta pide una sola persona: no hay "en nombre de"
     const q = await askS('r' + link.id, b.need, { brief: b.brief, shown: behalf ? null : await shownFrom(link, b.creds), behalf, maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
     const ctx = { P: await people(), L: await ledger() };
@@ -1205,7 +1207,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
+  return { reach, touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pickS('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcomeS('r' + link.id, q, o, ok) };
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link

@@ -1,4 +1,4 @@
-// Red PRO como capa social entre agentes: búsquedas en pie, de qué se trata un pedido, la puerta para otros agentes,
+// La red de agentes como capa social: búsquedas en pie, de qué se trata un pedido, la puerta para otros agentes,
 // credenciales sin nombres, otros verbos (preguntar, pasar una oportunidad, responder por alguien, viajes) y el
 // resumen de la semana. Acá van las reglas que no necesitan base.
 const test = require('node:test');

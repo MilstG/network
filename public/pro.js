@@ -1,9 +1,11 @@
-/* Red PRO — la red de agentes ("un GPS de personas"). Solo existe si quien administra prendió PRO; con PRO apagado
+/* La red de agentes ("un GPS de personas"). Viene prendida; si quien administra la apaga
    este archivo no dibuja nada y Red queda como siempre. Usa lo que define app.js (S, api, esc, openSheet…). */
 (function () {
   const { I, S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
   const on = () => !!(S.me && S.me.pro);
-  const TAG = `<span class="tag pro-tag">${__('PRO')}</span>`;
+  const TAG = ''; // antes llevaba la etiqueta PRO: la red de agentes ya no es una versión aparte
+  // con cuántos agentes habla el tuyo; 0 = todavía no hay a quién preguntarle
+  const reach = () => (S.pro ? S.pro.peersTotal : S.data && S.data.pro && S.data.pro.reach) || 0;
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const hoursLeft = (iso) => Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 3600e3));
   const dot = (name, bg = 'var(--ta-bg)', fg = 'var(--ta)') => `<span class="av" style="width:28px;height:28px;font-size:10px;background:${bg};color:${fg}">${esc(initials(name))}</span>`;
@@ -282,13 +284,14 @@
   function vAgentes() {
     const sub = route()[1] === 'ajustes'; // la configuración (cómo responde, tu gente, otras redes) va en su propia pantalla
     let b = header(sub ? __('Tu agente') : __('Red de agentes'), sub ? TAG : `<button class="icon-btn" data-go="agentes/ajustes" aria-label="${__('Cómo responde tu agente')}">${I.gear}</button>`);
-    if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
+    if (!on()) return shell(b + `<div class="empty">${__('La red de agentes está apagada en esta instalación.')}</div>`, 'agentes');
     const P = S.pro;
     if (!P || !P.enabled) { loadPro(); return shell(b + (S.proErr ? `<div class="card small">${esc(S.proErr)}</div><button class="btn full" data-act="pro-reload">${__('Reintentar')}</button>` : '<div class="empty"><span class="spin"></span></div>'), 'agentes'); }
     if (sub) return shell(b + settingsBlock(P) + `<div class="tiny muted" style="margin-top:14px;line-height:1.5">${__('Quien no quiera ser propuesto para presentaciones puede pedirlo en')} <span style="color:var(--tx2)">${__('{0}/no-ofrecer', esc(location.origin))}</span>${__(', tenga o no cuenta.')}</div>`, 'agentes').replace('class="fab"', 'class="fab hidden"');
     // primero lo que espera tu respuesta (vence), después pedir, y al final lo que es para mirar
     const sigs = P.sigs || [];
     if (P.inbox.length + sigs.length) b += `<div class="section" style="margin-top:4px">${__('Para vos · {0}', P.inbox.length + sigs.length)}</div>` + P.inbox.map(inboxCard).join('') + sigs.map(sigCard).join('');
+    if (!P.peersTotal) b += `<div class="card col" id="pro-alone" style="gap:8px;border-color:var(--amber)"><div class="small" style="line-height:1.45"><b>${__('Tu agente todavía no tiene a quién preguntarle')}</b><br>${__('Sumá a alguien de confianza, creá una comunidad o conectá otra red. Hasta entonces, lo que pidas acá no le llega a nadie.')}</div><button class="btn sm" data-go="agentes/ajustes">${__('Sumar gente')}</button></div>`;
     b += `<h1 style="font-size:24px">${__('¿A quién necesitás llegar?')}</h1><p class="sub">${__('Tu agente les pregunta a los agentes de tu gente de confianza. Te contestan solo si hay un camino: nadie ve la red de nadie.')}</p>
     <form id="fquest" class="col"><textarea id="q-need" style="min-height:72px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea>
     <details class="tiny"><summary style="cursor:pointer;color:var(--tx2);padding:4px 0">${__('Para qué es y si apura (opcional)')}</summary><div class="row" style="margin-top:6px;align-items:flex-end"><span class="grow"><label for="q-intent">${__('Para qué')}</label><select id="q-intent"><option value="">${__('No lo digo')}</option>${Object.entries(INTENT).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></span><span class="grow"><label for="q-urg">${__('¿Apura?')}</label><select id="q-urg"><option value="normal">${__('Lo normal')}</option><option value="ya">${URG.ya}</option><option value="sin_apuro">${URG.sin_apuro}</option></select></span></div><div class="muted" style="margin-top:6px;line-height:1.45">${__('Los agentes lo usan para no avisarle a quien no acepta ese tipo de pedido.')}</div></details>
@@ -316,7 +319,7 @@
   window.vAgentes = vAgentes;
 
   // ---------- la primera vez: tres pasos, un par de minutos ----------
-  // Quien se suma a una instalación con PRO arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
+  // Quien se suma a una instalación con la red de agentes prendida arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
   // su gente; si hoy no hay camino queda en pie), 2) en qué puede ayudar él y qué más hace su agente (preguntar, pasar una
   // oportunidad, pedir una referencia, el resumen de la semana), 3) traer su agenda, para que su agente también pueda
   // ayudar a los demás. Se ve una vez.
@@ -362,11 +365,11 @@
     go(to);
   }
 
-  // accesos desde el resto de la app (solo con PRO)
+  // accesos desde el resto de la app (solo con la red de agentes prendida)
   window.RedPro = {
-    on, load: loadPro,
+    on, reach, load: loadPro,
     hoyBanner: () => { if (!on()) return ''; const n = (S.pro ? S.pro.inbox.length + (S.pro.sigs || []).length : S.data.pro && S.data.pro.inbox) || 0; return n ? `<button class="banner" data-go="agentes">${__('<b>{0}</b> {1} tu respuesta en la red de agentes →', n, n === 1 ? __('pedido espera') : __('pedidos esperan'))}</button>` : ''; },
-    entryCard: () => (on() ? `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-go="agentes"><span class="grow">${__('<b>Red de agentes</b> {0}', TAG)}<div class="tiny muted">${__('¿Nadie de tu red lo hace? Buscá un camino por tu gente de confianza.')}</div></span><span aria-hidden="true">→</span></button>` : ''),
+    entryCard: () => (on() ? `<button class="card row clickable" style="width:100%;text-align:left;color:inherit" data-go="agentes"><span class="grow">${__('<b>Red de agentes</b> {0}', TAG)}<div class="tiny muted">${reach() ? __('¿Nadie de tu red lo hace? Buscá un camino por tu gente de confianza.') : __('Todavía no hay a quién preguntarle. Sumá gente para que tu agente tenga con quién hablar.')}</div></span><span aria-hidden="true">→</span></button>` : ''),
     // en el viaje: contárselo (o no) a tu gente de confianza
     tripField: (t) => (on() ? `<label class="check" style="margin-top:12px;padding:0"><input type="checkbox" id="tr-share" ${t.share ? 'checked' : ''}><span>${__('Contárselo a mi gente de confianza {0}', TAG)}<br><span class="tiny muted">${__('Sus agentes les avisan que vas a estar ahí. Ven solo la ciudad y las fechas.')}</span></span></label>` : ''),
     noOfferField: (c) => (on() ? `<label class="check" style="margin-top:12px;padding:0"><input type="checkbox" id="f-nooffer" ${c.noOffer ? 'checked' : ''}><span>${__('No ofrecerlo en la red de agentes {0}', TAG)}<br><span class="tiny muted">${__('Tu agente nunca lo va a proponer para una presentación.')}</span></span></label>` : ''),

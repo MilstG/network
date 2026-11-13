@@ -354,10 +354,10 @@ const TOOLS = [
       return { text: `Favor anotado con ${c.name}.`, id: row.id, kind: 'favor' };
     },
   },
-  // ----- Red PRO: la red de agentes (solo si está prendida) -----
+  // ----- La red de agentes (solo si está prendida) -----
   {
     name: 'ver_caminos', write: false, pro: true, title: 'Ver búsquedas en la red de agentes',
-    description: 'Red PRO. Las búsquedas del usuario en la red de agentes: qué caminos encontró su agente para llegar a alguien fuera de su red (por quién pasa cada uno, a cuántos saltos, en qué estado está) y cuántos pedidos de otros esperan su respuesta. La persona final no se conoce hasta que todos en el camino aceptan.',
+    description: 'Red de agentes. Las búsquedas del usuario en la red de agentes: qué caminos encontró su agente para llegar a alguien fuera de su red (por quién pasa cada uno, a cuántos saltos, en qué estado está) y cuántos pedidos de otros esperan su respuesta. La persona final no se conoce hasta que todos en el camino aceptan.',
     input_schema: schema({}),
     async run(a, d, env) {
       const st = await env.pro.state(); const lab = { disponible: 'disponible para pedir', elegida: 'pedido, esperando respuesta', aceptada: 'aceptado, le están preguntando a la persona', hecha: 'presentados', fruto: 'dio fruto', sin_fruto: 'no sirvió', rechazada: 'no salió', vencida: 'venció' };
@@ -370,7 +370,7 @@ const TOOLS = [
   },
   {
     name: 'buscar_camino', write: true, pro: true, title: 'Buscar un camino en la red de agentes',
-    description: 'Red PRO. Cuando en la red del usuario no hay nadie que sirva, su agente les pregunta a los agentes de su gente de confianza si llegan a alguien así. Gasta una de sus búsquedas del mes. Usalo solo después de buscar en su propia red con buscar_contactos. Describí a quién se busca en una frase, sin nombres propios.',
+    description: 'Red de agentes. Cuando en la red del usuario no hay nadie que sirva, su agente les pregunta a los agentes de su gente de confianza si llegan a alguien así. Gasta una de sus búsquedas del mes. Usalo solo después de buscar en su propia red con buscar_contactos. Describí a quién se busca en una frase, sin nombres propios.',
     input_schema: schema({ a_quien: P.s('A quién necesita llegar, ej: "alguien que haya abierto operación en México, idealmente fintech"'), para_que: { type: 'string', enum: ['consejo', 'servicio', 'trabajo', 'inversion', 'socio', 'venta'], description: 'Para qué es el pedido, si está claro: pedir un consejo, contratar un servicio, una búsqueda laboral, levantar inversión, encontrar un socio o vender algo. Cada agente descarta solo los tipos de pedido que su dueño no acepta.' }, apuro: { type: 'string', enum: ['ya', 'normal', 'sin_apuro'], description: 'Si apura: "ya" (esta semana), "normal" o "sin_apuro".' }, dejar_en_pie: P.b('Si hoy no hay camino, dejar la búsqueda en pie: el agente vuelve a preguntar una vez por día, hasta 90 días, y avisa si aparece uno. Usalo cuando el usuario no tiene apuro.') }, ['a_quien']),
     label: (a, d, env) => T(env)('Buscar un camino en la red de agentes: {0}', str(a.a_quien, 110)),
     async run(a, d, env) {
