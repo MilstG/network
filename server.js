@@ -167,10 +167,12 @@ async function insert(kind, data) {
 const app = express();
 app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwarded-For
 // Cuerpos JSON: chicos para lo público, grandes solo para restaurar y mails con adjuntos
+// entre instalaciones: se guardan los bytes tal como llegaron, que es lo que va firmado
+const jsonFed = express.json({ limit: '100kb', verify: (req, res, buf) => { req.rawBody = buf; } });
 const jsonTiny = express.json({ limit: '100kb' }), jsonCapture = express.json({ limit: '2mb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
 const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
 const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord firma el cuerpo tal cual llega: hay que verificarlo sin interpretar
-app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
+app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : req.path.startsWith('/api/fed/') ? jsonFed : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 // Respuestas comprimidas: la app son ~1 MB de texto y los datos de una red grande, varios MB de JSON
 app.use(require('compression')());
@@ -894,8 +896,15 @@ const fedAuth = (handler) => async (req, res) => {
     // por dirección, antes de saber quién llama (frena a quien prueba secretos); después, por vínculo: una instalación con
     // muchas búsquedas abiertas no le gasta el cupo a otra que salga por la misma dirección
     if (limited(req, 'fed', 3000, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
-    const link = await runAs(0, () => agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1]));
+    // Firmado (RFC 9421) o, para un vínculo que todavía no pasó a firmas y para las puertas, con su secreto. Lo firmado
+    // incluye la dirección completa: se prueba con las formas en que esta instalación se conoce (detrás de un proxy, más de una).
+    res.set('WPP-Version', makeAgents.WPP_VERSION);
+    const signed = !!req.headers['signature-input'];
+    const link = await runAs(0, async () => (signed
+      ? agents.linkBySignature({ method: req.method, urls: [...new Set([process.env.APP_ORIGIN, await adminSetting('origin'), rp(req).origin, `${req.protocol}://${req.get('host')}`].filter(Boolean).map((o) => String(o).replace(/\/+$/, '') + req.originalUrl))], raw: req.rawBody || Buffer.alloc(0), headers: req.headers })
+      : agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1])));
     if (!link) return res.status(401).json({ error: 'Vínculo inválido', code: 'invalid_link' });
+    req.fedSigned = signed;
     if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
     res.json(await runAs(0, () => handler(link, req)));
@@ -909,7 +918,8 @@ app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.p
 app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/fed/quest/:id/withdraw', fedAuth((link, req) => agents.fedWithdraw(link, req.params.id, req.body?.o))); // quien buscaba retiró el camino que había elegido
-app.post('/api/fed/confirm', fedAuth(() => ({ ok: true }))); // la otra instalación confirmó la conexión (el vínculo se activa al llegar esta llamada)
+app.post('/api/fed/confirm', fedAuth(() => ({ ok: true })));
+app.post('/api/fed/rotate', fedAuth((link, req) => agents.fedRotate(link, req.body || {}, !!req.fedSigned))); // pasar el vínculo a firmas, o avisar que la clave se renovó // la otra instalación confirmó la conexión (el vínculo se activa al llegar esta llamada)
 app.post('/api/fed/quest/:id/close', fedAuth((link, req) => agents.fedClose(link, req.params.id))); // quien buscaba dejó de buscar
 app.post('/api/fed/unlink', fedAuth((link) => agents.fedUnlink(link))); // la otra instalación cortó el vínculo
 // Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
@@ -1095,7 +1105,7 @@ app.post('/puerta/:token', async (req, res) => { try {
 app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
-app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
+app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceiptFull(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, ...p } : { valid: false }); } catch (e) { next(e); } });
 app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(i18n.resolveAll(await runAs(0, () => agents.decisionView(req.params.token)), req.lang)); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD).set('cache-control', 'no-store'); next(); }); // los datos de cada uno no se guardan en ningún caché intermedio
@@ -1365,6 +1375,8 @@ app.delete('/api/admin/users/:id', adminOnly, async (req, res, next) => {
 });
 // A propósito no hay forma de bajar la red completa de un invitado desde acá: el aviso que aceptó dice que el dueño
 // no ve sus teléfonos, mails ni notas. Cada invitado baja sus datos desde su propio Resumen › Backups.
+// renovar la clave con la que esta instalación firma lo que le manda a otras (a cada una se le avisa en la próxima llamada)
+app.post('/api/admin/pro/rotate-key', adminOnly, async (req, res, next) => { try { res.json(await runAs(0, () => agents.rotateKey())); } catch (e) { next(e); } });
 app.put('/api/admin/settings', adminOnly, async (req, res, next) => {
   try {
     if ('aiCap' in req.body) { if (capInput(req.body.aiCap) == null) return res.status(400).json({ error: 'El tope tiene que ser un número' }); await setSetting('aiCap', capInput(req.body.aiCap)); }
@@ -3180,7 +3192,7 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
 app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
 // Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
-app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
+app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(w); /* sin guardar: de acá se lee la clave vigente cuando se renueva */ } catch (e) { next(e); } });
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------

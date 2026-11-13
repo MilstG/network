@@ -3232,5 +3232,14 @@
   "La otra red no pudo retirar el pedido.": "The other network couldn't withdraw the request.",
   "La otra persona ya dijo que sí: ya no se puede retirar.": "The other person already said yes: it can no longer be withdrawn.",
   "Ese pedido de conexión ya no existe.": "That connection request no longer exists.",
+  "lo firmó quien buscó": "signed by the person who was looking",
+  "lo firmaron quien buscó y la persona presentada": "signed by the person who was looking and the person introduced",
+  "lo firmó quien buscó; falta la persona presentada": "signed by the person who was looking; the person introduced has not signed yet",
+  "lo firmó la persona presentada": "signed by the person introduced",
+  "Lo confirmó quien buscó": "Confirmed by the person who was looking",
+  "Lo confirmó la persona presentada": "Confirmed by the person introduced",
+  "Sí, con su firma": "Yes, with their signature",
+  "La otra red todavía no permite retirar un pedido.": "The other network doesn't support withdrawing a request yet.",
+  "Esa clave no es la que publica esa dirección.": "That key is not the one that address publishes.",
 };
 });
