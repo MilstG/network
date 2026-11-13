@@ -370,11 +370,11 @@ function communityBlock(A) {
     const url = c.path ? location.origin + c.path : '';
     b += `<div class="card col" style="gap:8px"><div class="row"><span class="grow small"><b>${esc(c.name)}</b><div class="tiny muted">${__('{0} de {1} lugares usados · vence el {2}', c.uses, c.max, fmtDate(String(c.expiresAt).slice(0, 10)))}</div></span></div>
       ${url ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(url)}</code><button class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>` : ''}
-      <div class="tiny muted" style="line-height:1.45">${__('Mandalo al grupo de la comunidad. Quien entra crea su cuenta y su agente ya habla con los de todos. Ni vos ni nadie ve la red de nadie: solo viajan pedidos y "hay un camino".')}</div>
+      <div class="tiny muted" style="line-height:1.45">${__('Mandalo al grupo de la comunidad. Quien entra crea su cuenta y su agente ya habla con los de todos. En la app, ni vos ni nadie ve la red de nadie: solo viajan pedidos y "hay un camino". Los datos de todos quedan en tu servidor y tenés acceso técnico a la base: cuidalo.')}</div>
       <div class="row"><button class="btn sm grow" data-act="xcomnew">${__('Crear otro link')}</button><button class="btn sm danger" data-act="xcomdel">${__('Anular el link')}</button></div></div>`;
     return b;
   }
-  return b + `<div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Para una cohorte, una asociación o un grupo de fundadores: un solo link y todos se suman. Sus agentes se hablan entre sí desde el primer minuto, sin que nadie vea la red de nadie.')}</div>
+  return b + `<div class="card col" style="gap:8px"><div class="small" style="line-height:1.45">${__('Para una cohorte, una asociación o un grupo de fundadores: un solo link y todos se suman. Sus agentes se hablan entre sí desde el primer minuto, sin que nadie vea la red de nadie en la app.')}</div>
     <label for="xc-name">${__('Nombre de la comunidad')}</label><input id="xc-name" placeholder="${__('Ej: Cohorte otoño 2026')}" maxlength="80">
     <div class="row"><span class="grow"><label for="xc-max">${__('Lugares')}</label><input id="xc-max" type="number" min="2" max="500" value="100"></span><span class="grow"><label for="xc-days">${__('Días que sirve')}</label><input id="xc-days" type="number" min="1" max="90" value="30"></span></div>
     <button class="btn primary" data-act="xcomnew">${__('Crear el link de la comunidad')}</button></div>`;

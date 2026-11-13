@@ -339,7 +339,9 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
       // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
       agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
-      join: o.d.quest && !(me.joined) ? (await liveCommunity())?.name || '' : '' });
+      join: o.d.quest && !(me.joined) ? (await liveCommunity())?.name || '' : '',
+      // la persona presentada también participó: si la presentación dio fruto, tiene su copia del recibo
+      receipt: o.d.quest && o.side === 'b' ? await agents.receiptFor(o.d.quest.q, o.d.quest.o) : '' });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
@@ -495,7 +497,7 @@ async function inviteByToken(token) {
 app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteByToken(req.params.token))) return res.status(404).send(req.__('Esta invitación ya no sirve. Pedile otra a quien te invitó.')); res.sendFile(path.join(__dirname, 'public', 'sumate.html')); } catch (e) { next(e); } });
 app.get('/api/public/invite/:token', async (req, res, next) => {
   try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); let viaName = ''; if (inv.community && typeof req.query.via === 'string') { const owner = await findTenant(() => optinByToken(req.query.via)).catch(() => null); if (owner != null) { const o = await runAs(owner, () => optinByToken(req.query.via)); if (o && o.d.quest) viaName = (await runAs(owner, () => pool.query(`SELECT data->>'name' AS n FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]))).rows[0]?.n || ''; } }
-    res.json({ from: await hostName(), name: inv.community ? viaName : inv.name || '', community: inv.community ? inv.name || '' : '' }); } catch (e) { next(e); }
+    res.json({ from: await hostName(), name: inv.community ? viaName : inv.name || '', community: inv.community ? inv.name || '' : '', sealed: sealer.on }); } catch (e) { next(e); }
 });
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
@@ -891,6 +893,11 @@ async function ensureClaim(id, renew = false) {
 const BUILD = sha256(['index.html', 'i18n.js', 'en.js', 'app.js', 'core.js', 'ext.js', 'pro.js', 'tour.js', 'styles.css', 'sw.js'].map((f) => { try { return fs.readFileSync(path.join(__dirname, 'public', f)); } catch (e) { return ''; } }).join('|')).slice(0, 12);
 // Decidir con un toque (desde el aviso, el mail o WhatsApp): el link firmado es la llave, no hace falta la sesión
 app.get('/ok/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ok.html')));
+// Recibos de presentación: la clave pública de esta instalación y una forma de comprobar uno. No hay listado: el recibo
+// lo tiene quien participó, y comprobarlo no guarda ni devuelve nada que no esté ya en el recibo.
+app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
+app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
+app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
 app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(await runAs(0, () => agents.decisionView(req.params.token))); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD); next(); });
@@ -1494,7 +1501,9 @@ async function mailDecision(uid, payload, linkPath) {
   await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || to, to, subject: 'Red · ' + t(payload.title), text: t(payload.body) + '\n\n' + t(tx('Decidí con un toque: {0}', origin + linkPath)) });
   return true;
 }
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
+// El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
+const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };

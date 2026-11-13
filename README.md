@@ -196,12 +196,22 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Comunidad**
 - Para una cohorte, una asociación o un grupo de fundadores: en Administración → Usuarios → *Comunidad*, quien organiza crea un solo link con un nombre, un cupo de lugares (hasta 500) y cuántos días sirve (hasta 90). Lo manda al grupo y cada uno crea su cuenta desde ahí. Crear la comunidad prende PRO.
 - Los agentes de todos los que se sumaron se hablan entre sí desde el primer minuto (y con el de quien organiza). Quienes invitaste uno a uno siguen como siempre.
-- **Nadie ve la red de nadie:** quien organiza no ve la red de quien entró por la comunidad (ni con nombres ni sin ellos), y alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*.
+- **Nadie ve la red de nadie en la app:** quien organiza no ve la red de quien entró por la comunidad (ni con nombres ni sin ellos), y alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*. Ojo, sin vueltas: quien administra el servidor tiene acceso técnico a la base (y a la llave `DATA_KEY`, si los datos van cifrados). La página para sumarse lo dice así, y dice si los datos van cifrados o no.
 - En la red de quien organiza, cada persona que se suma queda como *Conocido* en la lista `comunidad` (no se conocen por eso), y en la suya quien organiza también queda como *Conocido*.
 - Con el cupo lleno, el link deja de servir. Crear otro link anula el anterior; anularlo no saca a nadie.
 - **La app enfocada:** quien entra por la comunidad ve lo que lleva a su primera presentación: Hoy, *Llegar* (la red de agentes), su red y Conectar. Mesa, árbol, Dinámicas, Ideas, viajes, eventos y objetivos no aparecen (sus datos no cambian). Hoy le muestra *Tu agente en un minuto*: traer la agenda, contar qué hacen sus más cercanos (con 3 alcanza) y pedir su primera presentación. Cada paso se tilda solo y lleva al siguiente.
 - **Un pedido no le llega a todo el mundo:** en una comunidad grande, cada búsqueda le pregunta solo a los 8 agentes de la instalación con más chance de ayudar (confianza, cercanía y cuántos de su red encajan). Al resto no le llega ningún aviso. Con 200 personas de 300 contactos cada una, una búsqueda tarda alrededor de un segundo.
 - **Así crece la red:** a quien presentan por la red de agentes, después de decir que sí, se le ofrece tener su propio agente en la comunidad (si hay lugar). Se suma con su nombre ya puesto, y en su red nueva ya están quien la presentó y quien la buscaba.
+
+**Que me encuentren a mí**
+- En *Red de agentes* → *Que me encuentren a mí*, cada uno puede contar en una línea en qué puede ayudar (apagado hasta que lo prende). Cuando un pedido encaja con eso, le llega: "Alguien busca a alguien como vos".
+- Dos permisos, como en una presentación: primero, si quiere que quien busca sepa que puede ayudar (ve su nombre). Después, solo si lo eligen, si le pasan su mail para que le escriba. Se decide desde el aviso o el link de un toque.
+- Solo mira lo que la persona escribió de sí. Nunca sus contactos. Le llega como mucho a 3 personas por pedido.
+
+**Recibos de presentación**
+- Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, a quién conoció, el tema y las fechas.
+- Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
+- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
 
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.

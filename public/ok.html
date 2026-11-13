@@ -81,10 +81,14 @@ button:disabled{opacity:.6}
       if (d.send) return sendStep(d);
       m.innerHTML = '<div class="done"><h1>' + __('Ya está decidido') + '</h1><p>' + __('Esto ya se contestó (o venció). No hace falta hacer nada más.') + '</p></div>' + foot; return;
     }
-    var html = '<h1>' + TITLE[d.kind] + '</h1>';
+    var html = '<h1>' + (d.self ? (d.kind === 'pre' ? __('Alguien busca a alguien como vos') : __('{0} te eligió', esc(first(d.who)))) : TITLE[d.kind]) + '</h1>';
     html += '<div class="card"><div class="small"><b>' + esc(d.who) + '</b>' + (d.voucher && d.kind !== 'pre' ? ' ' + __('(responde {0})', esc(d.voucher)) : '') + ' ' + (d.kind === 'vouch' ? __('quiere llegar a alguien pasando por vos') : __('busca')) + ':</div><div class="need">"' + esc(d.need) + '"</div>' + (d.reason ? '<div class="tiny">' + esc(d.reason) + '</div>' : '') + (d.deadline ? '<div class="tiny warn">' + __('Vence en {0} h', hours(d.deadline)) + '</div>' : '') + '</div>';
     var cands = d.candidates || [];
-    if (d.kind === 'pre') {
+    if (d.self) { // te busca a vos, por lo que contaste de vos: nada de tus contactos
+      html += d.kind === 'pre'
+        ? '<p>' + __('Encaja con lo que contaste de vos. Si aceptás, {0} ve que podés ayudar vos (con tu nombre). Si te elige, te pregunto antes de pasarle tu mail.', esc(first(d.who))) + '</p><div class="btns"><button class="yes" data-c="yes">' + __('Puedo ayudar') + '</button><button class="no" data-c="no">' + __('Ahora no') + '</button></div>'
+        : '<p>' + __('Si aceptás, le pasamos tu nombre y tu mail para que te escriba. Nada más.') + '</p><div class="btns"><button class="yes" data-c="yes">' + __('Pasale mi mail') + '</button><button class="no" data-c="no">' + __('Ahora no') + '</button></div>';
+    } else if (d.kind === 'pre') {
       if (cands.length) html += '<div class="sec">' + __('En tu red encajan · solo lo ves vos') + '</div>' + cands.map(function (c) { return '<div class="card small"><b>' + esc(c.name) + '</b>' + (c.what ? '<div class="tiny">' + esc(c.what) + '</div>' : '') + (c.note ? '<div class="tiny warn">' + __('Ojo: {0}', esc(c.note)) + '</div>' : '') + '</div>'; }).join('');
       html += '<p>' + __('Si aceptás, solo se entera de que hay un camino por vos. No ve nombres. Si decís que no, no se entera de nada.') + '</p><div class="btns"><button class="yes" data-c="yes">' + __('Decirle que hay camino') + '</button><button class="no" data-c="no">' + __('Ahora no') + '</button></div>';
     } else if (d.kind === 'vouch') {

@@ -1177,6 +1177,34 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(pl.saidYes >= 1 && pl.joined >= 1 && pl.joinRate > 0, 'el pulso cuenta cuántos presentados se suman: así crece la red');
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1500);
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
+      // recibos: la presentación dio fruto, y los que participaron tienen su recibo firmado
+      { const rc = (await cami.get('/api/pro')).body.receipts || []; const rd = (await dino.get('/api/pro')).body.receipts || [];
+        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && rc[0].to === 'Fer Fiscal' && rc[0].from === 'Cami Busca' && rc[0].outcome === 'dio fruto' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
+        ok(!((await api('GET', '/api/pro')).receipts || []).some((r) => r.id === rc[0].id) && !((await (await fetch(U + 'api/public/receipts/key')).json()).list), 'quien no participó no lo ve: no hay directorio');
+        const v = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: rc[0].text }) })).json();
+        const t = rc[0].text; const bad = t.slice(0, 30) + (t[30] === 'A' ? 'B' : 'A') + t.slice(31);
+        const v2 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: bad }) })).json();
+        ok(v.valid === true && v.receipt.connector === 'Dino Conoce' && v2.valid === false, 'cualquiera con el recibo comprueba que es auténtico; uno tocado no pasa');
+        await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(700);
+        ok(await ap.locator('text=Tu recibo de esta presentación').count() === 1 && (await ap.inputValue('textarea[readonly]')) === rc[0].text, 'la persona presentada también tiene su copia, en su link');
+        await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
+        ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba'); }
+      // que me encuentren a mí: el pedido encaja con la persona misma, por lo que contó de sí (nunca por sus contactos)
+      { await dino.send('PUT', '/api/pro/settings', { self: { on: true, text: 'marketing de crecimiento para startups' } });
+        await cami.send('POST', '/api/pro/quest', { need: 'alguien de marketing de crecimiento' });
+        const pre = (await dino.get('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.self);
+        ok(!!pre && !(await cami.get('/api/pro')).body.quests[0].offers.some((o) => o.self), 'a quien contó que hace eso le llega primero, y quien busca no sabe nada todavía');
+        const spc = await browser.newContext({ locale: 'es-AR' }); const sp = await spc.newPage(); await sp.goto(U + pre.link.slice(1)); await sp.waitForTimeout(600);
+        ok(await sp.locator('h1:has-text("Alguien busca a alguien como vos")').count() === 1 && await sp.locator('text=Fer Fiscal').count() === 0, 'decide con un toque, sin mostrar sus contactos');
+        await sp.click('button[data-c=yes]'); await sp.waitForTimeout(600);
+        let q = (await cami.get('/api/pro')).body.quests[0]; const so = q.offers.find((o) => o.self);
+        ok(so && so.state === 'disponible' && so.by === 'Dino Conoce' && !so.revealed, 'con su OK, quien busca ve que puede ayudar, todavía sin su mail');
+        await cami.send('POST', `/api/pro/quest/${q.id}/pick`, { o: so.id });
+        const hold = (await dino.get('/api/pro')).body.inbox.find((x) => x.kind === 'hold' && x.self);
+        await sp.goto(U + hold.link.slice(1)); await sp.waitForTimeout(600); await sp.click('button[data-c=yes]'); await sp.waitForTimeout(600);
+        q = (await cami.get('/api/pro')).body.quests[0]; const done2 = q.offers.find((o) => o.self);
+        ok(done2.state === 'hecha' && done2.revealed.contact === 'dino@comunidad.com', 'y solo si lo eligen y vuelve a decir que sí, le pasamos su mail');
+        await spc.close(); }
       // en una comunidad grande, un pedido no le llega a todo el mundo
       await api('POST', '/api/admin/community', { name: 'Grande', max: 20, days: 1 });
       { const big = U + (await api('GET', '/api/admin')).community.path.replace('/sumate/', 'api/public/invite/'); const many = [];
@@ -1188,7 +1216,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await fetch(U + 'api/pro/quest', { method: 'POST', headers: { 'content-type': 'application/json', cookie: many[0] }, body: JSON.stringify({ need: 'un sommelier de vinos naturales' }) });
         const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
         const q = (await c.query(`SELECT data FROM items WHERE kind='quest' AND data->>'need'='un sommelier de vinos naturales'`)).rows[0]; await c.end();
-        ok(q && q.data.offers.filter((o) => !o.remote).length === 8, 'en una comunidad grande un pedido le llega solo a los 8 con más chance, no a todos'); }
+        ok(q && q.data.offers.filter((o) => !o.remote && !o.self).length === 8, 'en una comunidad grande un pedido le llega solo a los 8 con más chance, no a todos'); }
       // la comunidad se llena: el link deja de servir
       await api('POST', '/api/admin/community', { name: 'Chica', max: 2, days: 1 });
       const small = U + (await api('GET', '/api/admin')).community.path.replace(/^\//, '');

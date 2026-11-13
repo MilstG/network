@@ -160,3 +160,17 @@ test('pulso: de los presentados que dijeron que sí, cuántos se sumaron (el cir
   assert.equal(A.pulse([], now).joinRate, null);
   assert.equal(A.MAX_ASK, 8);
 });
+
+test('recibos: firmados por la instalación; cambiar una letra o usar otra clave los invalida', () => {
+  const crypto = require('crypto'); const pem = (k) => ({ pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }) });
+  const a = pem(crypto.generateKeyPairSync('ed25519')), b = pem(crypto.generateKeyPairSync('ed25519'));
+  const payload = { type: A.RECEIPT_TYPE, v: 1, id: 'rc_x', from: 'Cami', connector: 'Dino', via: [], to: 'Fer', topic: 'legal', introducedOn: '2026-11-10', confirmedOn: '2026-11-12', outcome: 'dio fruto' };
+  const r = A.signReceipt(a.priv, payload);
+  assert.deepEqual(A.verifyReceipt(a.pub, r), payload);
+  assert.equal(A.verifyReceipt(b.pub, r), null); // otra instalación
+  const [body, sig] = r.split('.'); const forged = Buffer.from(Buffer.from(body, 'base64url').toString().replace('Dino', 'Dina')).toString('base64url') + '.' + sig;
+  assert.equal(A.verifyReceipt(a.pub, forged), null); // cambiar quién conectó rompe la firma
+  assert.equal(A.verifyReceipt(a.pub, A.signReceipt(a.priv, { ...payload, type: 'otra-cosa' })), null); // solo recibos de presentación
+  assert.equal(A.verifyReceipt(a.pub, 'basura'), null);
+  assert.ok(!('amount' in payload) && !('value' in payload)); // no dice montos
+});

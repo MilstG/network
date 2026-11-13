@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Red · comprobar un recibo</title>
+<meta name="description" content="Comprobá un recibo de presentación de Red.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:dark;--bg:#0F1115;--card:#171A21;--line:#2A2F3A;--tx:#E8EAF0;--mut:#9AA3B2;--ok:#7DD87D;--err:#F47C7C;--acc:#4FB3BF}
+@media (prefers-color-scheme: light){:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--line:#D3D8E0;--tx:#14171D;--mut:#5F6878;--ok:#2E9A44;--err:#D64545;--acc:#1F7F8A}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:Inter,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:520px;margin:0 auto;padding:calc(28px + env(safe-area-inset-top,0px)) 16px calc(32px + env(safe-area-inset-bottom,0px))}
+h1{font-size:24px;margin:0 0 10px;line-height:1.2}
+p{color:var(--mut);line-height:1.5;margin:0 0 14px;font-size:15px}
+textarea{width:100%;font:13px ui-monospace,monospace;color:var(--tx);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;min-height:120px;resize:vertical;word-break:break-all}
+button{width:100%;min-height:50px;border:none;border-radius:10px;font:inherit;font-weight:600;font-size:16px;cursor:pointer;background:var(--acc);color:#fff;margin-top:12px}
+textarea:focus-visible,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-top:16px;line-height:1.55;font-size:15px}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--err);font-weight:700}
+dl{margin:8px 0 0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px}dt{color:var(--mut)}dd{margin:0}
+</style>
+</head>
+<body>
+<main>
+<h1 id="h">Comprobar un recibo</h1>
+<p id="sub">Un recibo de presentación dice que una presentación hecha por la red de agentes dio fruto. Lo firma la instalación de Red donde pasó. Pegalo acá para comprobar que es auténtico.</p>
+<textarea id="r" aria-label="Recibo" spellcheck="false"></textarea>
+<button id="go">Comprobar</button>
+<div id="out" role="status" aria-live="polite"></div>
+</main>
+<script src="/i18n.js"></script>
+<script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
+<script>RedI18n.page()</script>
+<script>
+(function () {
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  document.getElementById('h').textContent = __('Comprobar un recibo');
+  document.getElementById('sub').textContent = __('Un recibo de presentación dice que una presentación hecha por la red de agentes dio fruto. Lo firma la instalación de Red donde pasó. Pegalo acá para comprobar que es auténtico.');
+  document.getElementById('r').setAttribute('aria-label', __('Recibo')); document.getElementById('go').textContent = __('Comprobar');
+  var out = document.getElementById('out');
+  document.getElementById('go').addEventListener('click', function () {
+    var t = document.getElementById('r').value.trim(); if (!t) return;
+    try { var j = JSON.parse(t); if (j && j.receipt) t = j.receipt; } catch (e) { /* texto pegado tal cual */ }
+    fetch('/api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: t }) }).then(function (r) { return r.json(); }).then(function (x) {
+      if (!x.valid) { out.innerHTML = '<div class="card"><span class="bad">' + __('No es válido') + '</span><br>' + __('La firma no coincide con la de esta instalación, o el recibo fue modificado.') + '</div>'; return; }
+      var p = x.receipt; var row = function (k, v) { return v ? '<dt>' + k + '</dt><dd>' + esc(v) + '</dd>' : ''; };
+      out.innerHTML = '<div class="card"><span class="ok">' + __('Auténtico') + '</span><dl>' + row(__('Buscó'), p.from) + row(__('Lo conectó'), p.connector) + row(__('Pasando por'), (p.via || []).join(', ')) + row(__('Conoció a'), p.to) + row(__('Tema'), p.topic) + row(__('Presentados el'), p.introducedOn) + row(__('Confirmado el'), p.confirmedOn) + row(__('Resultado'), p.outcome) + row(__('Lo firmó'), p.issuer) + '</dl></div>';
+    }).catch(function () { out.innerHTML = '<div class="card"><span class="bad">' + __('No se pudo comprobar') + '</span></div>'; });
+  });
+})();
+</script>
+</body>
+</html>
