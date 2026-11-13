@@ -1022,6 +1022,29 @@ const BUILD = sha256(['index.html', 'i18n.js', 'en.js', 'app.js', 'core.js', 'ex
 app.get('/ok/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ok.html')));
 // Recibos de presentación: la clave pública de esta instalación y una forma de comprobar uno. No hay listado: el recibo
 // lo tiene quien participó, y comprobarlo no guarda ni devuelve nada que no esté ya en el recibo.
+// La puerta: el agente de otra persona (Claude u otro) le pide caminos al de alguien de acá. La dirección es la llave y
+// es para una sola persona; no hay listado de puertas ni de agentes. GET devuelve la tarjeta firmada (de quién es, qué
+// se puede pedir, con qué reglas); POST habla MCP con cuatro herramientas. Ninguna decide por el dueño.
+const doorOf = async (req) => (/^[0-9a-f]{48}$/.test(req.params.token) ? runAs(0, () => agents.doorByToken(req.params.token)) : null);
+app.get('/puerta/:token', async (req, res, next) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json({ error: 'Too many requests' });
+  const link = await doorOf(req); if (!link) return res.status(404).json({ error: 'This door is closed.' });
+  res.set('cache-control', 'no-store').set('referrer-policy', 'no-referrer').json(await runAs(0, () => agents.doorCard(link, rp(req).origin)));
+} catch (e) { next(e); } });
+app.post('/puerta/:token', async (req, res) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Too many requests'));
+  const link = await doorOf(req); if (!link) return res.status(404).json(rpcErr(null, -32001, 'This door is closed.'));
+  const owner = (await runAs(0, () => agents.doorCard(link, rp(req).origin))).agent;
+  const host = { info: { name: 'red-door', title: `Red · ${owner}`, version: require('./package.json').version },
+    instructions: `This is a door into the warm-introduction network of ${owner || 'one person'}, opened for ${link.name || 'one person'}. You can ask whether their network reaches someone who fits a need (find_path), see the paths (list_paths), pick one (pick_path) and report whether an introduction was useful (report_outcome). Answers are coarse: a path exists or not, never who. A person is named only after they agreed to that introduction. A human decides every introduction, so paths may take hours to appear. Do not name specific people in an ask.`,
+    list: () => agents.doorTools().map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: false, idempotentHint: !t.write, openWorldHint: true } })),
+    call: (name, args) => runAs(0, () => agents.doorCall(link, name, args)) };
+  const batch = Array.isArray(req.body); const out = [];
+  for (const m of (batch ? req.body : [req.body]).slice(0, 20)) { const r = await mcpServe(m, host); if (r) out.push(r); }
+  if (!out.length) return res.status(202).end();
+  res.json(batch ? out : out[0]);
+} catch (e) { console.error('puerta', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
+app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceipt(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, receipt: p } : { valid: false }); } catch (e) { next(e); } });
@@ -1723,6 +1746,8 @@ app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNo
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
 app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
 app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+// abrirle la puerta al agente de alguien (se cierra con el mismo DELETE de un vínculo)
+app.post('/api/pro/doors', proOn, pro((req) => agents.newDoor(uidNow(), req.body?.name)));
 app.delete('/api/pro/links/:id', proOn, pro((req) => agents.dropLink(uidNow(), req.params.id)));
 
 app.post('/api/:kind', async (req, res, next) => {
@@ -3006,22 +3031,26 @@ const MCP_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const mcpToken = (req) => req.params.token || (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1] || '';
 const byMcpToken = async (req) => { const tok = mcpToken(req); if (!/^red_[0-9a-f]{40}$/.test(tok)) return false; return (await pool.query(`SELECT 1 FROM items WHERE kind='apitoken' AND data->>'hash'=$1 AND data->>'scope'='mcp' LIMIT 1`, [sha256(tok)])).rows.length > 0; };
 const rpcErr = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
-async function mcpMessage(m, env) {
+// host: quién contesta (info, instrucciones, qué herramientas hay y cómo se llama a una). Lo usan el conector de cada
+// uno (las herramientas de tools.js) y la puerta para agentes de afuera (las cuatro del protocolo).
+const mcpMessage = (m, env) => mcpServe(m, { info: { name: 'red', title: 'Red', version: require('./package.json').version },
+  instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.',
+  list: () => tools.forMcp(!!env.pro), has: (name) => tools.TOOLS.some((t) => t.name === name), call: (name, args) => tools.runTool(name, args, env) });
+async function mcpServe(m, host) {
   if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0') return rpcErr(null, -32600, 'Pedido inválido');
   if (typeof m.method !== 'string') return null; // una respuesta del cliente: nada que contestar
   const note = m.id === undefined || m.id === null; const ok = (result) => (note ? null : { jsonrpc: '2.0', id: m.id, result });
   if (m.method.startsWith('notifications/')) return null;
   if (m.method === 'initialize') {
     const want = m.params && m.params.protocolVersion;
-    return ok({ protocolVersion: MCP_VERSIONS.includes(want) ? want : MCP_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'red', title: 'Red', version: require('./package.json').version },
-      instructions: 'Red es la red de contactos del usuario: quién es cada persona, qué ofrece y qué busca, quién conoce a quién, encuentros, pendientes, pedidos, favores e intros. Empezá por agenda_de_hoy o buscar_contactos; ver_contacto da la ficha completa. Los ids de contacto son los números después de "#". Las herramientas que escriben cambian la red real del usuario: usalas cuando te lo pida. No hay teléfonos ni mails (están en la app) y los contactos que marcó como privados no aparecen.' });
+    return ok({ protocolVersion: MCP_VERSIONS.includes(want) ? want : MCP_VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: host.info, instructions: host.instructions });
   }
   if (m.method === 'ping') return ok({});
-  if (m.method === 'tools/list') return ok({ tools: tools.forMcp(!!env.pro) });
+  if (m.method === 'tools/list') return ok({ tools: host.list() });
   if (m.method === 'tools/call') {
     const name = m.params && m.params.name;
-    if (!tools.TOOLS.some((t) => t.name === name)) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);
-    const r = await tools.runTool(name, (m.params && m.params.arguments) || {}, env);
+    if (!(host.has ? host.has(name) : host.list().some((t) => t.name === name))) return note ? null : rpcErr(m.id, -32602, `No existe la herramienta "${String(name).slice(0, 60)}"`);
+    const r = await host.call(name, (m.params && m.params.arguments) || {});
     return ok({ content: [{ type: 'text', text: String(r.error || r.text) }], isError: !!r.error });
   }
   return note ? null : rpcErr(m.id, -32601, 'Método no soportado: ' + m.method.slice(0, 60));
@@ -3040,6 +3069,8 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
 }));
 app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POST').json(rpcErr(null, -32000, 'Este conector solo acepta POST')));
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
+// Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
+app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, () => agents.wellKnown(rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'public, max-age=3600').json(w); } catch (e) { next(e); } });
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------

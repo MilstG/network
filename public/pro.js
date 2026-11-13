@@ -158,6 +158,11 @@
     b += `<div class="section">${__('Otras redes')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Si alguien usa Red en otro servidor, pueden conectar a sus agentes. Uno genera un código y el otro lo pega. Entre redes viajan solo pedidos y respuestas del tipo "hay un camino".')}</div>
       ${P.links.map((l) => `<div class="row small"><span class="grow">${esc(l.name || __('Esperando que peguen el código'))} <span class="tiny muted">${l.status === 'activo' ? esc(String(l.url).replace(/^https?:\/\//, '')) : __('pendiente')}</span></span><button class="btn sm danger" data-act="pro-linkdel" data-id="${l.id}">${__('Desconectar')}</button></div>${l.code ? `<div class="row"><code class="grow tiny" style="word-break:break-all">${esc(l.code)}</code><button class="btn sm" data-act="copy" data-v="${esc(l.code)}">${__('Copiar')}</button></div>` : ''}`).join('')}
       <div class="row"><button class="btn sm grow" data-act="pro-linknew">${__('Generar un código')}</button><button class="btn sm grow" data-act="pro-linkjoin">${__('Tengo un código')}</button></div></div>`;
+    // la puerta: para el agente de alguien que no usa Red (Claude u otro asistente)
+    const doors = P.doors || [];
+    b += `<div class="section">${__('Agentes de afuera')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Si alguien no usa Red pero tiene un asistente (Claude u otro), podés abrirle una puerta: una dirección solo para esa persona. Su agente le pregunta al tuyo si llegás a alguien, con las mismas reglas: nunca ve tu red, y cada presentación la decidís vos.')}</div>
+      ${doors.map((x) => `<div class="row small" style="border-top:1px solid var(--line);padding-top:8px"><span class="grow"><b>${esc(x.name)}</b><div class="tiny muted">${x.lastUsed ? __('La usó el {0}', window.RedApp.fmtDate(x.lastUsed)) : __('Todavía no la usó')}</div></span><button class="btn sm danger" data-act="pro-doordel" data-id="${x.id}" data-name="${esc(x.name)}">${__('Cerrar la puerta')}</button></div>`).join('')}
+      <button class="btn sm" data-act="pro-doornew" ${doors.length >= (P.doorMax || 10) ? 'disabled' : ''}>${__('Abrir una puerta')}</button></div>`;
     return b;
   }
 
@@ -269,6 +274,19 @@
       catch (err) { toast(err.message); btn.disabled = false; }
       return;
     }
+    if (e.target.id === 'fprodoor') {
+      e.preventDefault(); const name = document.getElementById('pd-name').value.trim(); if (name.length < 2) return toast(__('Contá de quién es el agente'));
+      const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
+      try {
+        const r = await api('POST', '/api/pro/doors', { name }); const url = location.origin + r.path; await refresh();
+        openSheet(`<h2>${__('La puerta de {0}', esc(r.name))}</h2><p class="sub">${__('Pasale esta dirección solo a esa persona. Es la llave: la ves esta única vez, y la cerrás cuando quieras.')}</p>
+          <div class="card col"><code class="tiny" style="word-break:break-all">${esc(url)}</code><button class="btn primary" data-act="copy" data-v="${esc(url)}">${__('Copiar la dirección')}</button></div>
+          <p class="sub">${__('En Claude: Configuración → Conectores → Agregar conector personalizado, y pega la dirección. Otros asistentes la usan como servidor MCP.')}</p>
+          <p class="sub">${__('Su agente puede pedir un camino, ver en qué está, elegir uno y contar si sirvió. Te llega a vos como cualquier pedido: tu agente te pregunta antes, y hasta que la persona diga que sí no ve ningún nombre.')}</p>
+          <button class="btn full" data-act="close">${__('Listo')}</button>`);
+      } catch (err) { toast(err.message); btn.disabled = false; }
+      return;
+    }
     if (e.target.id !== 'fquest' && e.target.id !== 'fprolink') return;
     e.preventDefault(); const btn = e.target.querySelector('button[type=submit]'); if (btn) btn.disabled = true;
     try {
@@ -315,6 +333,8 @@
         case 'pro-self': { const text = document.getElementById('pro-self-text').value.trim(); const on = document.getElementById('pro-self-on').checked; if (on && text.length < 3) { toast(__('Contá en qué podés ayudar')); return; } await api('PUT', '/api/pro/settings', { self: { on, text } }); await refresh(); return toast(on ? __('Listo: te aviso cuando alguien busque eso') : __('Guardado')); }
         case 'pro-linknew': await api('POST', '/api/pro/links', {}); await refresh(); return toast(__('Pasale el código a la otra persona'));
         case 'pro-linkjoin': return openSheet(`<h2>${__('Conectar con otra red')}</h2><p class="sub">${__('Pegá el código que te pasó la otra persona. Sus agentes van a poder preguntarse si hay un camino, con las mismas reglas que acá.')}</p><form id="fprolink"><label for="pl-code">${__('Código')}</label><textarea id="pl-code" required style="min-height:80px"></textarea><div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Conectar')}</button></div></form>`);
+        case 'pro-doornew': return openSheet(`<h2>${__('Abrir una puerta')}</h2><p class="sub">${__('Es para el agente de una sola persona. Poné su nombre: así te aparece cuando su agente pida algo.')}</p><form id="fprodoor"><label for="pd-name">${__('¿De quién es el agente?')}</label><input id="pd-name" required maxlength="80" autocomplete="off" placeholder="${__('Nombre y apellido')}"><div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Abrir la puerta')}</button></div></form>`);
+        case 'pro-doordel': if (!confirm(__('¿Cerrar la puerta de {0}? Su agente deja de poder pedirle nada al tuyo.', d.name))) return; await api('DELETE', '/api/pro/links/' + d.id); await refresh(); return toast(__('Puerta cerrada'));
         case 'pro-linkdel': await api('DELETE', '/api/pro/links/' + d.id); return refresh();
       }
     } catch (err) { toast(err.message || __('No se pudo')); el.disabled = false; if (a === 'pro-set') el.checked = !el.checked; }

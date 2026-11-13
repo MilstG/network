@@ -200,6 +200,35 @@ function verifyReceipt(pubPem, text) {
   } catch (_) { return null; }
 }
 
+// ---------- la puerta: que el agente de otra persona (Claude u otro, no solo Red) le pregunte al tuyo ----------
+// Una puerta es una dirección que nadie puede adivinar, para UNA persona con nombre. No hay listado ni buscador de
+// agentes: solo llega quien recibió la dirección. Por ahí su agente puede pedir caminos con las mismas reglas que
+// cualquiera (respuestas gruesas, cupo, el dueño decide todo), y nada más. La tarjeta que describe la puerta va
+// firmada por la instalación, así quien la lee sabe que es de acá.
+const WPP_VERSION = '0.2'; const DOOR_MAX = 10;
+const b64u = (buf) => Buffer.from(buf).toString('base64url');
+const rawPub = (pem) => crypto.createPublicKey(pem).export({ type: 'spki', format: 'der' }).subarray(-32); // los 32 bytes de una clave Ed25519
+const pemOfRaw = (raw) => crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(raw, 'base64url')]), format: 'der', type: 'spki' });
+const keyId = (raw) => b64u(crypto.createHash('sha256').update(Buffer.from(raw, 'base64url')).digest()).slice(0, 22); // huella corta de una clave
+const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((a, k) => ((a[k] = deep(v[k])), a), {}) : v);
+const signCard = (privPem, card) => ({ ...card, sig: b64u(crypto.sign(null, Buffer.from(JSON.stringify(deep(card))), crypto.createPrivateKey(privPem))) });
+function verifyCard(pubPem, card) {
+  try { const { sig, ...rest } = card || {}; return typeof sig === 'string' && crypto.verify(null, Buffer.from(JSON.stringify(deep(rest))), crypto.createPublicKey(pubPem), Buffer.from(sig, 'base64url')); } catch (_) { return false; }
+}
+// Lo que puede hacer un agente de afuera (los nombres de la propuesta §13.7 del protocolo). Va en inglés: del otro
+// lado puede haber cualquier asistente. No hay ninguna herramienta que decida por el dueño.
+const DOOR_TOOLS = [
+  { name: 'find_path', title: 'Find a warm path', write: true, description: 'Ask this person\'s agent whether their network reaches someone who fits a need. Describe who you need in one sentence, without naming a specific person (asks that name or pinpoint someone are never answered). The answer is coarse: whether a path exists, never who. The owner may be asked first, so paths can appear later: check list_paths. Uses one of a small monthly quota.',
+    inputSchema: { type: 'object', properties: { need: { type: 'string', description: 'Who you need to reach, e.g. "someone who has opened operations in Mexico, ideally fintech". 8 to 300 characters.' }, intent: { type: 'string', enum: INTENTS, description: 'What it is for, if clear: consejo (advice), servicio (hire a service), trabajo (hiring / job search), inversion (fundraising), socio (partner), venta (selling).' }, urgency: { type: 'string', enum: URGENCY, description: 'ya (this week), normal, or sin_apuro (no rush).' } }, required: ['need'], additionalProperties: false } },
+  { name: 'list_paths', title: 'List your asks and their paths', write: false, description: 'Your asks through this door and the state of each path: asking (owner deciding), available (you can pick it), picked, accepted (the third person is being asked), done (introduced: names are revealed), plus outcomes. A person\'s name only appears after they said yes.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+  { name: 'pick_path', title: 'Pick a path', write: true, description: 'Choose an available path. The introducer then has 48 hours to accept and ask the third person, who decides for themselves.',
+    inputSchema: { type: 'object', properties: { ask: { type: 'integer', description: 'The ask id from find_path or list_paths.' }, path: { type: 'integer', description: 'The path id within that ask.' } }, required: ['ask', 'path'], additionalProperties: false } },
+  { name: 'report_outcome', title: 'Say whether an introduction was useful', write: true, description: 'After an introduction is done, say whether it was useful. This is what trust is learned from.',
+    inputSchema: { type: 'object', properties: { ask: { type: 'integer' }, path: { type: 'integer' }, useful: { type: 'boolean' } }, required: ['ask', 'path', 'useful'], additionalProperties: false } },
+];
+const DOOR_STATE = { preguntando: 'asking', disponible: 'available', elegida: 'picked', aceptada: 'accepted', hecha: 'done', fruto: 'useful', sin_fruto: 'not useful', rechazada: 'declined', vencida: 'expired' };
+
 // ---------- el pulso: la métrica que importa ----------
 // Para quien administra: cuántas intros hechas por la red de agentes dieron fruto cada semana (la estrella del norte), y
 // las dos cosas que la mueven: cuánto tarda un pedido en llegar al "sí" del tercero y cuántos de los que tienen que
@@ -295,7 +324,7 @@ module.exports = function makeAgents(d) {
     if (uid !== 0 && mine.size) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && !out.includes(k) && (v.comms || []).some((c) => mine.has(c))) out.push(k); });
     // gente de confianza: a quien invitaste, o quien te invitó, uno por uno
     (me.friends || []).forEach((f) => { const k = U(f); if (f && k !== node && P.get(k)?.active && !out.includes(k)) out.push(k); });
-    P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid) out.push(k); });
+    P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid && !v.link.guest) out.push(k); }); // por una puerta entran pedidos, no salen
     return out;
   }
   const notify = (node, payload) => { if (!isRemote(node)) runAs(uidOf(node), () => pushAll({ url: '/#/agentes', ...payload })).catch(() => {}); };
@@ -501,7 +530,7 @@ module.exports = function makeAgents(d) {
       .find((x) => standingOn(x) || (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos (ni en pie), decide cada agente (y su memoria de pedidos)
     if (same) return { ...same, existing: true };
     if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
-    if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
+    if (!isRemote(asker) || ctx.P.get(asker)?.link?.guest) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
     const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, await newcomer(asker, ctx));
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => askDecision(o.holder, quest, o, 'pre'));
@@ -568,6 +597,8 @@ module.exports = function makeAgents(d) {
     if (!(await enabled())) return { enabled: false };
     const me = U(uid); let Q = await quests(); const ctx = { P: await people(), L: await ledger() };
     for (const q of Q.filter((x) => x.from === me || (x.offers || []).some((o) => o.holder === me || (o.via || []).includes(me)))) await sync(q, ctx);
+    // sus búsquedas en pie a las que les toca la vuelta de hoy (si no abre la app, la hace la tarea de fondo)
+    for (const q of Q.filter((x) => x.from === me && standingDue(x))) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
     const pf = await prefs(me); let peers = []; const all = peersOf(me, ctx.P);
     // en una comunidad grande se muestran primero con quienes ya pasó algo
     const seen = (p) => events(ctx.L.get(me + '>' + p)) + events(ctx.L.get(p + '>' + me));
@@ -584,7 +615,8 @@ module.exports = function makeAgents(d) {
       inbox: await inboxOf(uid, Q, ctx),
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       receipts: await receiptsOf(me),
-      links: (await links()).filter((l) => +l.owner === uid).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
+      doors: (await links()).filter((l) => +l.owner === uid && l.guest).map((l) => ({ id: l.id, name: l.name || '', lastUsed: String(l.lastUsed || '').slice(0, 10) })), doorMax: DOOR_MAX,
+      links: (await links()).filter((l) => +l.owner === uid && !l.guest).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
   }
   const badge = async (uid) => ((await enabled()) ? (await inboxOf(uid, await quests(), { P: await people(), L: await ledger() })).length : 0);
@@ -819,6 +851,53 @@ module.exports = function makeAgents(d) {
     return { offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
   }
 
+  // --- la puerta: agentes de afuera ---
+  // La clave del agente de cada uno (se crea la primera vez que hace falta). Va en su tarjeta, y ata a esa persona las
+  // credenciales que muestra.
+  const agentKey = (node) => runAs(uidOf(node), async () => (await getSetting('agentKey')) || (await (async () => {
+    const k = crypto.generateKeyPairSync('ed25519'); const v = { pub: b64u(rawPub(k.publicKey.export({ type: 'spki', format: 'pem' }))), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }), at: new Date().toISOString() };
+    await d.setSetting('agentKey', v); return v;
+  })()));
+  async function newDoor(uid, name0) {
+    const name = String(name0 || '').trim().replace(/\s+/g, ' ').slice(0, 80); if (name.length < 2) throw fail('Contá de quién es el agente.');
+    if ((await links()).filter((l) => +l.owner === uid && l.guest).length >= DOOR_MAX) throw fail(`Podés tener hasta ${DOOR_MAX} puertas abiertas. Cerrá alguna para abrir otra.`, 409);
+    const token = crypto.randomBytes(24).toString('hex');
+    const l = await create('fedlink', { owner: uid, status: 'activo', guest: true, name, inHash: sha256(token), createdAt: new Date().toISOString() });
+    return { id: l.id, name, path: '/puerta/' + token };
+  }
+  const doorByToken = async (tok) => { const l = await linkByBearer(tok); return l && l.guest && (await enabled()) ? l : null; };
+  const touchDoor = async (l) => { const day = localDate(); if (String(l.lastUsed || '') !== day) { l.lastUsed = day; await save('fedlink', l.id, l); } };
+  // La tarjeta de la puerta: de quién es, para quién, qué se puede pedir y con qué reglas. Firmada por la instalación.
+  async function doorCard(link, origin) {
+    const P = await people(); const owner = U(link.owner); const k = await receiptKey();
+    return signCard(k.priv, { type: 'wpp.agent-card', wpp: WPP_VERSION, agent: P.get(owner)?.name || '', for: link.name || '', installation: origin, key: (await agentKey(owner)).pub, installationKey: b64u(rawPub(k.pub)),
+      tools: DOOR_TOOLS.map((t) => t.name), mcp: 'POST to this same URL (JSON-RPC, Model Context Protocol)',
+      http: { auth: 'Authorization: Bearer <the token at the end of this URL>', ask: origin + '/api/fed/ask', state: origin + '/api/fed/quest/{id}', pick: origin + '/api/fed/quest/{id}/pick', outcome: origin + '/api/fed/quest/{id}/outcome' },
+      limits: { asksPerMonth: QUEST_BASE, hops: 2, needChars: [8, 300], decisionHours: HOLD_MS / 3600e3 },
+      rules: ['Answers are coarse: whether a path exists and how close it is. Never who.', 'A person is named only after they said yes to that introduction.', 'Asks that name or pinpoint a person are not answered.', 'A human decides every introduction; no tool can decide for the owner.', 'No answer never means nobody: the agent sometimes stays silent.'] });
+  }
+  // Lo que cualquier instalación dice de sí (§13.6): versiones, qué soporta, límites y la clave con la que firma. De personas, nada.
+  async function wellKnown(origin) {
+    if (!(await enabled())) return null;
+    return { wpp: ['0.1', WPP_VERSION], installation: origin, features: ['receipts', 'credentials', 'doors', 'brief', 'standing'], limits: { hops: 2, asksPerMonth: QUEST_BASE, pairAsksPer30Days: PAIR_CAP, needChars: [8, 300] }, keys: { receipts: { alg: 'Ed25519', key: b64u(rawPub((await receiptKey()).pub)), pem: (await receiptKey()).pub } }, verify: origin + '/api/public/receipts/verify' };
+  }
+  const doorQuests = async (link) => { const ctx = { P: await people(), L: await ledger() }; const mine = (await quests()).filter((q) => q.from === 'r' + link.id && !q.closed).sort((a, b) => b.id - a.id).slice(0, 20); for (const q of mine) await sync(q, ctx); return mine.map((q) => ({ id: q.id, need: q.need, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)), waiting: q.offers.some((o) => o.state === 'preguntando') })); };
+  const doorLine = (o) => `  - path ${o.id}: ${o.hops} hop${o.hops > 1 ? 's' : ''}, ${o.strength === 'cercano' ? 'close relationship' : 'acquaintance'}, ${DOOR_STATE[o.state] || o.state}${o.revealed ? ` — introduced to ${o.revealed.target} by ${o.revealed.holder}` : ''}`;
+  // Una herramienta llamada por la puerta → { text } o { error }
+  async function doorCall(link, name, a = {}) {
+    try {
+      await touchDoor(link);
+      if (name === 'find_path') {
+        const r = await fedAsk(link, { need: a.need, hop: 1, brief: { intent: a.intent, urgency: a.urgency } }); const q = (await doorQuests(link)).find((x) => x.id === r.qid);
+        return { text: `Ask ${r.qid} sent.\n` + (q && q.offers.length ? q.offers.map(doorLine).join('\n') + '\nUse pick_path on an available path.' : q && q.waiting ? 'No paths yet: the owner is asked before anything is answered. Check list_paths later.' : 'No path for now. No answer never means nobody.') };
+      }
+      if (name === 'list_paths') { const qs = await doorQuests(link); return { text: qs.length ? qs.map((q) => `[ask ${q.id}] "${q.need}"\n` + (q.offers.length ? q.offers.map(doorLine).join('\n') : q.waiting ? '  - no paths yet: the owner is deciding' : '  - no paths')).join('\n') : 'No asks yet. Use find_path.' }; }
+      if (name === 'pick_path') { await pick('r' + link.id, a.ask, a.path); return { text: 'Picked. The introducer has 48 hours to accept and then asks the third person, who decides for themselves. Check list_paths.' }; }
+      if (name === 'report_outcome') { await outcome('r' + link.id, a.ask, a.path, a.useful === true); return { text: 'Thanks: noted.' }; }
+      return { error: 'Unknown tool' };
+    } catch (e) { if (!e.status) throw e; return { error: e.status === 429 ? 'Monthly quota used. Asks are limited so nobody can sweep a network.' : e.status === 404 ? 'That ask or path does not exist.' : e.status === 409 ? 'That path is not in a state that allows this.' : 'The ask needs more detail (8 to 300 characters, describing who you need).' }; }
+  }
+
   // --- decidir con un toque, desde el link ---
   async function decisionFor(token) {
     if (!(await enabled())) throw fail('La red de agentes está apagada.', 403);
@@ -862,7 +941,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
+  return { newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
