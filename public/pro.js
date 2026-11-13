@@ -1,11 +1,11 @@
-/* Red PRO — la red de agentes ("un GPS de personas"). Solo existe si quien administra prendió PRO; con PRO apagado
+/* La red de agentes ("un GPS de personas"). Viene prendida; si quien administra la apaga
    este archivo no dibuja nada y Red queda como siempre. Usa lo que define app.js (S, api, esc, openSheet…). */
 (function () {
   const { S, K, C, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, initials, esc, reload, route, closeSugs } = window.RedApp;
   const on = () => !!(S.me && S.me.pro);
   // con cuántos agentes habla el tuyo; 0 = todavía no hay a quién preguntarle
   const reach = () => (S.pro ? S.pro.peersTotal : S.data && S.data.pro && S.data.pro.reach) || 0;
-  const TAG = `<span class="tag pro-tag">${__('PRO')}</span>`;
+  const TAG = ''; // antes llevaba la etiqueta PRO: la red de agentes ya no es una versión aparte
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const hoursLeft = (iso) => Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 3600e3));
   const dot = (name, bg = 'var(--ta-bg)', fg = 'var(--ta)') => `<span class="av" style="width:28px;height:28px;font-size:10px;background:${bg};color:${fg}">${esc(initials(name))}</span>`;
@@ -187,7 +187,7 @@
 
   function vAgentes() {
     let b = header(__('Red de agentes'), TAG);
-    if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
+    if (!on()) return shell(b + `<div class="empty">${__('La red de agentes está apagada en esta instalación.')}</div>`, 'agentes');
     const P = S.pro;
     if (!P || !P.enabled) { loadPro(); return shell(b + (S.proErr ? `<div class="card small">${esc(S.proErr)}</div><button class="btn full" data-act="pro-reload">${__('Reintentar')}</button>` : '<div class="empty"><span class="spin"></span></div>'), 'agentes'); }
     const alone = !P.peersTotal && !P.quests.length && !P.inbox.length;
@@ -207,7 +207,7 @@
   window.vAgentes = vAgentes;
 
   // ---------- la primera vez: pedir algo en menos de un minuto ----------
-  // Quien se suma a una instalación con PRO arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
+  // Quien se suma a una instalación con la red de agentes prendida arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
   // su gente), 2) traer su agenda, para que su agente también pueda ayudar a los demás. Se ve una vez.
   const EXAMPLES = [__('Alguien que haya levantado una ronda seed'), __('Un abogado que sepa de startups'), __('Alguien que trabaje en logística en México')];
   function vBienvenida() {
@@ -240,7 +240,7 @@
     go(to);
   }
 
-  // accesos desde el resto de la app (solo con PRO)
+  // accesos desde el resto de la app (solo con la red de agentes prendida)
   window.RedPro = {
     on, load: loadPro,
     hoyBanner: () => { if (!on()) return ''; const n = (S.pro ? S.pro.inbox.length : S.data.pro && S.data.pro.inbox) || 0; return n ? `<button class="banner" data-go="agentes">${__('<b>{0}</b> {1} tu respuesta en la red de agentes →', n, n === 1 ? __('pedido espera') : __('pedidos esperan'))}</button>` : ''; },

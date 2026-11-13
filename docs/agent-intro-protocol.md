@@ -7,7 +7,7 @@ consented introduction, without any party uploading its relationship graph anywh
 
 It is written in two layers:
 
-- **v0 (as built):** what the Red PRO agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
+- **v0 (as built):** what the Red agent network does today (`agents.js`, `/api/fed/*` in `server.js`). Every
   normative statement marked *v0* is implemented and covered by `test/agents.test.js`.
 - **v1 (proposed):** what is missing to make this an open protocol that other implementations and AI agents can
   join. Marked *v1 proposal* throughout and collected in [§13](#13-from-v0-to-v1-proposals).

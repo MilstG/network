@@ -235,7 +235,7 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-// welcome: quien se acaba de sumar a una instalación con PRO arranca por "¿A quién necesitás llegar?" (una vez, en sus
+// welcome: quien se acaba de sumar a una instalación con la red de agentes prendida arranca por "¿A quién necesitás llegar?" (una vez, en sus
 // primeras dos semanas; quien administra no)
 const welcomeFor = (u, pro) => !!u && pro && !u.welcomed && Date.now() - (Date.parse(u.acceptedAt) || 0) < 14 * 864e5;
 app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); const pro = !!a && (await adminSetting('pro')) !== false; res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro, vigAsk: !!a?.user && a.user.vig == null, welcome: welcomeFor(a?.user, pro), community: a?.user?.community ? a.user.communityName || true : false, hosted: !!a?.user?.hosted }); } catch (e) { next(e); } });
@@ -340,7 +340,7 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     const r0 = (ot.rubros || []).find((r) => r && r.name);
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
     res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
-      // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
+      // la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
       agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
       join: o.d.quest && !(me.joined) ? (await liveCommunity(uidNow()))?.name || '' : '',
@@ -848,7 +848,7 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
   } catch (e) { loginFailed(ip); next(Object.assign(e, { status: 400 })); }
 });
 
-// ---------- Red PRO: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
+// ---------- Red de agentes: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
 let agents; // se arma más abajo, cuando existen las funciones que necesita
 let integrations; // ídem (Gmail / Outlook y Discord)
 const fedAuth = (handler) => async (req, res) => {
@@ -1643,7 +1643,7 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 // campos que solo escribe el servidor: no se aceptan al crear (el link de una intro, a qué cuenta está atado un contacto)
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; delete d.selfPending; delete d.selfDeclined; } return d; }
 
-// ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
+// ---------- La red de agentes (ver agents.js). Viene prendida; si quien administra la apaga, nada de esto existe. ----------
 // Sin avisos activados, lo que hay que decidir en la red de agentes llega por mail con el link para decidir de un toque
 async function mailDecision(uid, payload, linkPath) {
   if (!process.env.SMTP_URL) return false;
@@ -1659,7 +1659,7 @@ const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : proc
 agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
-const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
+const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes está apagada en esta instalación.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
 // Comunidades que crea cualquier miembro (quien administra tiene la suya en Administración)
@@ -2415,7 +2415,7 @@ async function toolEnv(extra = {}) {
   return {
     __: i18n.to(als.getStore()?.lang || 'es'), // el renglón de cada acción, en el idioma de quien la confirma
     today: localDate(), cadences: await getSetting('cadences'), refs: new Map(),
-    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // Red PRO: la red de agentes
+    pro: (await agents.enabled()) ? { state: () => agents.stateFor(uidNow()), quest: (need) => agents.createQuest(uidNow(), need) } : null, // la red de agentes
     data: async () => cache || (cache = await aiData()), // lo que puede ver Claude: sin privados (y sin notas si así lo elegiste)
     insert: async (kind, data) => { const r = await insert(kind, data); touched(kind); return r; },
     patch: async (kind, id, fn) => {

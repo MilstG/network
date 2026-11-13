@@ -1,4 +1,4 @@
-// Red PRO — la red de agentes: "un GPS de personas".
+// La red de agentes: "un GPS de personas".
 // Cada persona tiene un agente que conoce su red. Cuando alguien busca ("alguien que haya abierto operación en México"), su
 // agente les pregunta a los agentes de su gente de confianza, que contestan solo "hay un camino" (nunca quién). Quien busca
 // elige un camino, cada eslabón da su OK, el tercero decide por sí mismo, y recién ahí se revelan los nombres.
@@ -7,7 +7,7 @@
 // conectada por un vínculo entre redes (fedlink). Lo que se guarda acá (búsquedas, confianza, vínculos) va en el esquema
 // común; las redes de cada uno siguen aparte y solo las lee su propio agente.
 //
-// Reglas que cuidan a la gente (ver README → Red PRO):
+// Reglas que cuidan a la gente (ver README → La red de agentes):
 //  - respuestas gruesas (hay / no hay, cercano / conocido), cupo por persona y por par, memoria de pedidos parecidos,
 //    silencio si el pedido parece el nombre de alguien, y un poco de ruido: a veces calla aunque tenga a alguien;
 //  - solo se ofrece a quien tiene historia con el dueño, no es privado y no pidió quedar afuera;
@@ -727,7 +727,7 @@ module.exports = function makeAgents(d) {
   }
   // del otro lado: llega quien pegó el código
   async function fedJoin(b) {
-    if (!(await enabled())) throw fail('Esa Red no tiene PRO activo.', 403);
+    if (!(await enabled())) throw fail('Esa Red tiene la red de agentes apagada.', 403);
     const l = (await links()).find((x) => x.status === 'pendiente' && x.tokenHash === sha256(String(b.token || '')));
     if (!l) throw fail('Ese código ya se usó o no existe.', 404);
     let url; try { url = new URL(String(b.url)); } catch (_) { throw fail('Dirección inválida.'); }
@@ -744,7 +744,7 @@ module.exports = function makeAgents(d) {
   async function dropLink(uid, id) { await gq(`DELETE FROM items WHERE kind='fedlink' AND id=$1 AND (data->>'owner')::int=$2`, [+id, uid]); return { ok: true }; }
   // pedidos que llegan de otra instalación
   async function fedAsk(link, b) {
-    if (!(await enabled())) throw fail('PRO apagado', 403);
+    if (!(await enabled())) throw fail('La red de agentes está apagada.', 403);
     const q = await createQuest('r' + link.id, b.need, { behalf: String(b.behalf || '').slice(0, 80), maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
     const ctx = { P: await people(), L: await ledger() };
     return { qid: q.id, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };

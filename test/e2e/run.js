@@ -787,10 +787,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await wait(200);
     ok((await msend('POST', '/api/ai/ask', { question: 'otra más' })).status === 429, 'el tope en dólares por invitado también corta');
     await api('PUT', '/api/admin/settings', { aiCapUsd: '5' });
-    console.log('Red PRO: la red de agentes');
+    console.log('La red de agentes');
     { const put = (url, body) => api('PUT', url, body); const proOf = async () => api('GET', '/api/pro');
       const post = async (url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body || {}) }); return { status: r.status, body: await r.json().catch(() => null) }; };
-      ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'si quien administra la apaga, la red de agentes no existe (LITE)');
+      ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'si quien administra la apaga, la red de agentes no existe');
       await p.goto(U + '#/conectar'); await wait(400);
       ok(await p.locator('[data-go=agentes]').count() === 0, 'ni aparece en la app');
       await put('/api/admin/settings', { pro: true });
@@ -934,19 +934,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
-      ok(await p.locator('#fquest').count() === 1 && await p.locator('.pro-tag').count() >= 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la pantalla de la red de agentes muestra búsquedas, caminos y reglas');
+      ok(await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la pantalla de la red de agentes muestra búsquedas, caminos y reglas');
       await p.goto(U + '#/conectar'); await wait(600);
-      ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
+      ok(await p.locator('[data-go=agentes]').count() >= 1, 'con la red de agentes prendida hay acceso desde Conectar');
       // copiloto y conector
       { const mk = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); const rpc = (body) => fetch(U + 'mcp/' + mk.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
         const names = (await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' })).result.tools.map((t) => t.name);
         const seen = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } });
-        ok(names.includes('buscar_camino') && /arquitecta de locales/.test(seen.result.content[0].text) && !/Inés/.test(seen.result.content[0].text), 'con PRO, Claude también puede ver y lanzar búsquedas');
+        ok(names.includes('buscar_camino') && /arquitecta de locales/.test(seen.result.content[0].text) && !/Inés/.test(seen.result.content[0].text), 'con la red de agentes prendida, Claude también puede ver y lanzar búsquedas');
         await put('/api/admin/settings', { pro: false });
         ok(!(await rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' })).result.tools.some((t) => t.name === 'buscar_camino') && (await rpc({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ver_caminos', arguments: {} } })).result.isError === true, 'y con PRO apagado esas herramientas no existen');
         await put('/api/admin/settings', { pro: true }); for (const t of await api('GET', '/api/tokens')) if (t.id === mk.id) await api('DELETE', '/api/tokens/' + t.id); }
 
-      console.log('Red PRO: entre dos instalaciones');
+      console.log('Red de agentes: entre dos instalaciones');
       const PB = PORT + 2, UB = `http://localhost:${PB}/`; const dbB = process.env.DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/red_e2e_b$1');
       { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); if (!(await c.query(`SELECT 1 FROM pg_database WHERE datname='red_e2e_b'`)).rows.length) await c.query('CREATE DATABASE red_e2e_b'); await c.end();
         const cb = new Client({ connectionString: dbB }); await cb.connect(); await cb.query('DROP TABLE IF EXISTS items'); await cb.end(); }
@@ -981,7 +981,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       } finally { srvB.kill(); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
-      ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
+      ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagarla, Red queda sin red de agentes'); }
 
     ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null, status: 'paused' });

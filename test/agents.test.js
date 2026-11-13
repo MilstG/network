@@ -1,4 +1,4 @@
-// Red PRO: las reglas de la red de agentes que no necesitan base (confianza, cupos, ruido, a quién se ofrece).
+// Las reglas de la red de agentes que no necesitan base (confianza, cupos, ruido, a quién se ofrece).
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const A = require('../agents.js');
