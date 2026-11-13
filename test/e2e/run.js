@@ -958,7 +958,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
         const code = (await post('/api/pro/links', {})).body.code;
-        ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
+        await apiB('PUT', '/api/admin/settings', { pro: false }); // viene prendida: la apagamos para ver que así no se conecta
+        ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red con la red de agentes apagada no se puede conectar');
         await apiB('PUT', '/api/admin/settings', { pro: true }); await apiB('PUT', '/api/pro/settings', { mode: 'auto' });
         ok((await post('/api/pro/links/join', { code })).status === 400, 'un código propio no sirve para conectarse con uno mismo');
         const join = await apiB('POST', '/api/pro/links/join', { code }); mine = await proOf();
