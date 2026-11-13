@@ -112,3 +112,27 @@ test('viajes: coinciden si es el mismo lugar y las fechas se pisan', () => {
   assert.equal(A.overlap({ city: 'Lima', from: '2026-12-01' }, { city: 'Lima', from: '2026-12-01' }), true, 'un solo día');
   assert.equal(A.overlap(mad, null), false);
 });
+
+// ---------- tu agente esta semana ----------
+test('tu agente esta semana: cuenta lo tuyo de los últimos 7 días, y nada de lo que calló', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const Q = [
+    { from: 'u2', at: ago(1), offers: [
+      { holder: 'u1', state: 'disponible', answeredAt: ago(1) }, // dije que hay camino
+      { holder: 'u1', state: 'oculta', answeredAt: ago(1) }, // dije que no: no cuenta
+      { holder: 'u3', via: ['u1'], state: 'fruto', doneAt: ago(2), outcomeAt: ago(1) }] }, // respondí por alguien y dio fruto
+    { from: 'u2', at: ago(20), offers: [{ holder: 'u1', state: 'hecha', answeredAt: ago(19), doneAt: ago(9) }] }, // viejo
+    { from: 'u1', at: ago(3), standing: { until: ago(-60), checkedAt: ago(0) }, offers: [{ holder: 'u2', state: 'disponible', at: ago(1) }, { holder: 'u4', state: 'vencida', answeredAt: ago(1) }] },
+    { from: 'u1', at: ago(30), closed: true, standing: { until: ago(-60) }, offers: [] },
+  ];
+  const SG = [{ from: 'u1', at: ago(2), to: [{ node: 'u2', state: 'respondida', at: ago(1) }] }, { from: 'u2', at: ago(2), to: [{ node: 'u1', state: 'respondida', at: ago(1) }, { node: 'u3', state: 'pendiente' }] }, { from: 'u2', at: ago(2), to: [{ node: 'u1', state: 'no', at: ago(1) }] }];
+  const logs = [{ to: 'u1', answer: true, at: ago(1) }, { to: 'u1', answer: false, at: ago(2) }, { to: 'u1', answer: true, at: ago(8) }, { to: 'u9', answer: true, at: ago(1) }];
+  const L = new Map([['u1>u2', { a: 'u1', b: 'u2', wAt: ago(1) }], ['u1>u3', { a: 'u1', b: 'u3', wAt: ago(40) }], ['u2>u1', { a: 'u2', b: 'u1', wAt: ago(1) }]]);
+  const w = A.weekDigest({ me: 'u1', Q, SG, logs, L }, now);
+  assert.deepEqual({ asked: w.asked, had: w.had, said: w.said, intros: w.intros, fruit: w.fruit }, { asked: 2, had: 1, said: 1, intros: 1, fruit: 1 });
+  assert.deepEqual({ searches: w.searches, found: w.found, standing: w.standing, answered: w.answered, sent: w.sent }, { searches: 1, found: 1, standing: 1, answered: 1, sent: 1 });
+  assert.deepEqual(w.trust, ['u2'], 'solo lo que su agente piensa de otros, y solo lo que cambió esta semana');
+  assert.equal(w.any, true);
+  const quiet = A.weekDigest({ me: 'u7', Q, SG, logs, L }, now);
+  assert.equal(quiet.any, false); assert.equal(quiet.asked + quiet.said + quiet.intros + quiet.searches + quiet.sent, 0);
+});

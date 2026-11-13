@@ -2810,9 +2810,11 @@ async function buildDigest(auto = false) {
   ];
   core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? __('Hoy cumple {0}', x.c.name) : __('{0} cumple en {1} día{2}', x.c.name, x.inDays, x.inDays > 1 ? 's' : '') }));
   if (inbox) items.push({ kind: 'inbox', text: __('{0} encuentro{1} o chat{2} para registrar', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '') });
+  // con PRO: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
+  if (await agents.enabled()) { try { const w = await agents.weekFor(uidNow()); if (w.any) items.push({ kind: 'agent', text: __('Tu agente esta semana · consultas que recibió: {0} · caminos que ofreció: {1} · presentaciones hechas: {2}', w.asked, w.said, w.intros) }); } catch (e) { console.error('resumen: agente', e.message); } }
   let text = __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
   const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
-  const shareable = items.filter((i) => !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
+  const shareable = items.filter((i) => i.kind !== 'agent' && !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
     && !(i.kind === 'request' && priv.has(d.request.find((r) => r.id === i.id)?.fromId))
     && !(i.kind === 'outcome' && (() => { const x = d.intro.find((r) => r.id === i.id); return x && (priv.has(x.a) || priv.has(x.b)); })()));
   if (ANTHROPIC_API_KEY && shareable.length) {

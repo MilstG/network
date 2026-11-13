@@ -247,6 +247,23 @@
     return b + '</div></div>';
   }
 
+  // ---------- tu agente esta semana: lo que hizo, para vos ----------
+  // Son cuentas de lo tuyo de los últimos 7 días. Se arman y se ven acá; no le llegan a nadie más.
+  function weekBlock(P) {
+    const w = P.week; if (!w || (!w.any && !P.peersTotal)) return ''; const n = (k, one, many) => (k === 1 ? one : many); const rows = [];
+    if (w.asked) rows.push(n(w.asked, __('Le preguntaron 1 vez'), __('Le preguntaron {0} veces', w.asked)) + (w.had ? ' · ' + n(w.had, __('en 1 tenía a alguien'), __('en {0} tenía a alguien', w.had)) : ' · ' + __('no tenía a nadie que encajara')));
+    if (w.said) rows.push(n(w.said, __('Dijo 1 vez que hay un camino'), __('Dijo {0} veces que hay un camino', w.said)));
+    if (w.intros) rows.push(n(w.intros, __('Se hizo 1 presentación por vos'), __('Se hicieron {0} presentaciones por vos', w.intros)) + (w.fruit ? ' · ' + n(w.fruit, __('1 dio fruto'), __('{0} dieron fruto', w.fruit)) : ''));
+    if (w.searches || w.found) rows.push(n(w.searches, __('Buscó 1 vez para vos'), __('Buscó {0} veces para vos', w.searches)) + ' · ' + n(w.found, __('apareció 1 camino'), __('aparecieron {0} caminos', w.found)));
+    if (w.standing) rows.push(n(w.standing, __('1 búsqueda sigue en pie: vuelve a preguntar todos los días'), __('{0} búsquedas siguen en pie: vuelve a preguntar todos los días', w.standing)));
+    if (w.answered) rows.push(n(w.answered, __('Contestaste 1 pregunta, oportunidad o referencia'), __('Contestaste {0} preguntas, oportunidades o referencias', w.answered)));
+    if (w.sent) rows.push(n(w.sent, __('Mandaste 1 pregunta, oportunidad o pedido de referencia'), __('Mandaste {0} preguntas, oportunidades o pedidos de referencia', w.sent)));
+    let b = `<div class="section">${__('Tu agente esta semana')}</div><div class="card col" style="gap:6px">`;
+    b += rows.length ? rows.map((r) => `<div class="row small" style="gap:8px;line-height:1.45;align-items:flex-start"><span aria-hidden="true" style="width:6px;height:6px;border-radius:3px;background:var(--teal);flex:none;margin-top:7px"></span><span>${r}</span></div>`).join('') : `<div class="small muted">${__('Semana tranquila: nadie le preguntó nada y no buscaste nada.')}</div>`;
+    if (w.trust.length) b += `<div class="tiny muted" style="margin-top:4px">${__('Cambió lo que sabe de:')}</div>` + w.trust.map((t) => `<div class="tiny" style="line-height:1.45">${esc(t.reason)}</div>`).join('');
+    return b + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Últimos 7 días. Solo lo ves vos.')}</div></div>`;
+  }
+
   function vAgentes() {
     let b = header(__('Red de agentes'), TAG);
     if (!on()) return shell(b + `<div class="empty">${__('La red de agentes es parte de Red PRO, que está apagada en esta instalación.')}</div>`, 'agentes');
@@ -258,7 +275,7 @@
     <button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
     b += `<div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">${['ask', 'pass', 'vouch'].map((v) => `<button class="chip" data-act="pro-verb" data-v="${v}">${VERB[v].name}</button>`).join('')}</div>`;
-    b += pulseBlock(P) + readyBlock();
+    b += pulseBlock(P) + readyBlock() + weekBlock(P);
     const sigs = P.sigs || [];
     if (P.inbox.length + sigs.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length + sigs.length)}</div>` + P.inbox.map(inboxCard).join('') + sigs.map(sigCard).join('');
     if (P.quests.length) b += `<div class="section">${__('Tus búsquedas')}</div>` + P.quests.map(questBlock).join('');

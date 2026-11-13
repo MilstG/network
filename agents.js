@@ -308,6 +308,31 @@ function pulse(quests, now = Date.now(), weeks = 8) {
     saidYes, joined, joinRate: saidYes ? Math.round((100 * joined) / saidYes) : null };
 }
 
+// ---------- tu agente esta semana ----------
+// Lo que hizo el agente de cada uno en los últimos 7 días, para su dueño: cuántas veces le preguntaron y en cuántas
+// tenía a alguien, cuántos caminos ofreció, qué presentaciones se hicieron, qué buscó y qué contestó. Son cuentas de
+// lo suyo; se arman y se muestran dentro de su Red y no viajan a ningún lado.
+function weekDigest({ me, Q = [], SG = [], logs = [], L = new Map() }, now = Date.now()) {
+  const since = now - 7 * DAY; const within = (x) => { const t = x ? Date.parse(x) : NaN; return t >= since && t <= now; };
+  const w = { asked: 0, had: 0, said: 0, intros: 0, fruit: 0, searches: 0, found: 0, standing: 0, answered: 0, sent: 0 };
+  logs.forEach((l) => { if (l.to === me && within(l.at)) { w.asked++; if (l.answer) w.had++; } });
+  Q.forEach((q) => {
+    if (q.from === me) { if (within(q.at)) w.searches++; if (standingOn(q, now)) w.standing++; }
+    (q.offers || []).forEach((o) => {
+      const shown = VISIBLE.has(o.state) && within(o.answeredAt || o.at || q.at); // 'oculta' (dijo que no, o calló) no cuenta
+      if (q.from === me && shown && o.state !== 'vencida') w.found++;
+      if (o.remote || !(o.holder === me || (o.via || []).includes(me))) return;
+      if (o.holder === me && shown) w.said++;
+      if (within(o.doneAt)) w.intros++;
+      if (o.state === 'fruto' && within(o.outcomeAt)) w.fruit++;
+    });
+  });
+  SG.forEach((s) => { if (s.from === me && within(s.at)) w.sent++; (s.to || []).forEach((e) => { if (e.node === me && ['respondida', 'pasada', 'interesa', 'si'].includes(e.state) && within(e.at)) w.answered++; }); });
+  // con quién cambió la confianza de su agente esta semana (los motivos los arma quien lo muestra)
+  const trust = [...L.values()].filter((r) => r.a === me && within(r.wAt)).sort((a, b) => Date.parse(b.wAt) - Date.parse(a.wAt)).slice(0, 3).map((r) => r.b);
+  return { ...w, trust, any: Object.values(w).some((n) => n > 0) || trust.length > 0 };
+}
+
 // ---------- motor ----------
 module.exports = function makeAgents(d) {
   const { gq, runAs, pool, insert, getSetting, adminSetting, allUsers, hostName, pushAll, localDate, sha256 } = d;
@@ -695,10 +720,18 @@ module.exports = function makeAgents(d) {
       inbox: await inboxOf(uid, Q, ctx),
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, waiting: (q.offers || []).filter((o) => o.state === 'preguntando').length > 0, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       sigs: await sigInbox(uid, SG, ctx.P), signals: signalsOf(me, SG, ctx.P), verbMonth: Object.fromEntries(VERBS.map((v) => [v, { used: SG.filter((s) => s.from === me && s.verb === v && String(s.date || '').slice(0, 7) === localDate().slice(0, 7)).length, max: VERB_MONTH[v] }])), around: await around(uid, ctx.P),
+      week: await weekFor(uid, { ...ctx, Q, SG }),
       receipts: await receiptsOf(me), creds: (await credsOf(me)).map(({ id, text, role, topic, month }) => ({ id, text, role, topic, month })), creds_on: pf.creds,
       doors: (await links()).filter((l) => +l.owner === uid && l.guest).map((l) => ({ id: l.id, name: l.name || '', lastUsed: String(l.lastUsed || '').slice(0, 10) })), doorMax: DOOR_MAX,
       links: (await links()).filter((l) => +l.owner === uid && !l.guest).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
     };
+  }
+  // Tu agente esta semana (ver weekDigest). ctx: lo que stateFor ya leyó, para no leerlo dos veces.
+  async function weekFor(uid, ctx = {}) {
+    const me = U(uid); const P = ctx.P || (await people()); const L = ctx.L || (await ledger());
+    const logs = (await gq(`SELECT data FROM items WHERE kind='questlog' AND data->>'to'=$1 AND created_at > now() - interval '8 days'`, [me])).rows.map((r) => r.data);
+    const w = weekDigest({ me, Q: ctx.Q || (await quests()), SG: ctx.SG || (await signals()), logs, L });
+    return { ...w, trust: w.trust.filter((n) => P.has(n)).map((n) => ({ name: P.get(n).name, reason: reasonOf(L.get(me + '>' + n), P.get(n).name) })) };
   }
   const badge = async (uid) => { if (!(await enabled())) return 0; const P = await people(); const me = U(uid); return (await inboxOf(uid, await quests(), { P, L: await ledger() })).length + (await signals()).filter((s) => signalOpen(s) && P.has(s.from) && (s.to || []).some((x) => x.node === me && x.state === 'pendiente')).length; };
 
@@ -1119,7 +1152,7 @@ module.exports = function makeAgents(d) {
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, text);
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? r.text : ''; };
-  return { sendSignal, answerSignal, closeSignal, tripSync, newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
+  return { weekFor, sendSignal, answerSignal, closeSignal, tripSync, newDoor, doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need, brief) => createQuest(U(uid), need, { brief }), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setStanding: (uid, q, on) => setStanding(U(uid), q, on), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
