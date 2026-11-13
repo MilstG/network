@@ -177,3 +177,10 @@ test('reclamá tu ficha: "no me propongan" se prende y se apaga solo si lo pidi�
   assert.equal(owner.noOffer, true, 'lo que marcó quien lo agendó no se toca');
   assert.equal(lib.forgetSelf(on).noOffer, true, 'borrar el perfil no es pedir que lo ofrezcan');
 });
+
+test('mergeContactData suma el rol solo (cargo importado sin empresa) del que se va', () => {
+  const m = lib.mergeContactData({ id: 1, name: 'Lía', rubros: [{ name: 'Finanzas', role: '' }] }, { id: 2, name: 'Lía', rubros: [{ name: '', role: 'CFO' }] });
+  assert.deepEqual(m.rubros, [{ name: 'Finanzas', role: '' }, { name: '', role: 'CFO' }]);
+  const same = lib.mergeContactData({ id: 1, name: 'Lía', rubros: [{ name: '', role: 'CFO' }] }, { id: 2, name: 'Lía', rubros: [{ name: '', role: 'cfo' }, { name: '', role: '' }] });
+  assert.deepEqual(same.rubros, [{ name: '', role: 'CFO' }]);
+});

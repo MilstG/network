@@ -17,6 +17,9 @@ const { tx } = require('./public/i18n.js');
 const core = require('./public/core.js');
 
 const HOLD_MS = 48 * 3600e3; // plazo para contestar un pedido elegido
+// Nada queda abierto para siempre: si el dueño no da su OK, se cierra callado (igual que un "no", así no dice nada);
+// un camino que nadie eligió deja de estar disponible; una intro que el tercero nunca contestó se da por vencida.
+const ASK_MS = 72 * 3600e3, AVAIL_MS = 14 * 864e5, ACCEPT_MS = 21 * 864e5;
 const QUEST_BASE = 3, QUEST_MAX = 10; // búsquedas por mes: base, y tope con lo ganado ayudando
 const PAIR_CAP = 20; // consultas por mes de una persona al agente de otra
 const DUP = 0.6; // parecido (Jaccard) a partir del cual dos pedidos cuentan como el mismo
@@ -159,6 +162,7 @@ const VISIBLE = new Set(['disponible', 'elegida', 'aceptada', 'hecha', 'fruto', 
 // ---------- motor ----------
 module.exports = function makeAgents(d) {
   const { gq, runAs, pool, insert, getSetting, adminSetting, allUsers, hostName, pushAll, localDate, sha256 } = d;
+  const contactKeys = d.contactKeys || (() => []);
   const NOISE = process.env.PRO_NOISE != null ? +process.env.PRO_NOISE : 0.08;
   const SYNC_MS = process.env.PRO_SYNC_MS != null ? +process.env.PRO_SYNC_MS : 60e3; // cada cuánto se le pregunta a otra instalación por una búsqueda
   const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -229,12 +233,13 @@ module.exports = function makeAgents(d) {
   // Quiénes de la red de `uid` encajan con el pedido. probe: el pedido nombra a alguien (no se contesta).
   // Con quien el dueño no tiene historia registrada (u: true) también entra, después de los demás: el agente no lo ofrece
   // solo, se lo pregunta. Así una red recién importada ya puede ayudar, y nadie sale sin que su dueño diga que lo conoce.
-  async function candidates(uid, need, skip = []) {
+  // seekerKeys: huellas (teléfono o mail) de la gente que quien busca ya tiene: a esa no se la ofrece (no se le dice a nadie)
+  async function candidates(uid, need, skip = [], seekerKeys = null) {
     return runAs(uid, async () => {
       const cs = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
       if (namesSomeone(need, cs) || pinpoints(need, cs)) return { probe: true, list: [], blank: 0 };
       const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn();
-      const ok = cs.filter((c) => offerable(c) && !skip.includes(c.id));
+      const ok = cs.filter((c) => offerable(c) && !skip.includes(c.id) && !(seekerKeys && seekerKeys.size && contactKeys(c).some((k) => seekerKeys.has(k))));
       let hace = []; try { hace = core.whoDoes(need, ok, { places: [...new Set(ok.flatMap((c) => [c.city, c.country]).filter(Boolean))] }).hace; } catch (_) { /* pedido raro: no hay nadie */ }
       const by = new Map(ok.map((c) => [c.id, c]));
       // primero a quien el dueño tiene más cerca y con el vínculo más al día
@@ -248,7 +253,7 @@ module.exports = function makeAgents(d) {
     const rows = (await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt')`, [ids.map(Number)])).rows.filter((r) => !r.data.private && !r.data.noOffer);
     const m = await metIn(); const vig = await vigIn(m); const intros = await introsIn(); const at = (id) => ids.map(Number).indexOf(id);
     return rows.sort((a, b) => at(a.id) - at(b.id)).map((r) => { const c = { id: r.id, ...r.data }; const unknown = !known(c, m.n.get(r.id) || 0, intros.get(r.id) || 0);
-      return { id: r.id, name: r.data.name, what: [(r.data.rubros || []).filter((x) => x && x.name).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: unknown ? '' : staleNote(vig(c)), ...(unknown ? { unknown: true } : {}) }; });
+      return { id: r.id, name: r.data.name, what: [core.jobsOf(r.data).map((x) => [x.role, x.name].filter(Boolean).join(' · '))[0], core.placeOf(r.data)].filter(Boolean).join(' · '), cl: r.data.closeness || 2, note: unknown ? '' : staleNote(vig(c)), ...(unknown ? { unknown: true } : {}) }; });
   });
 
   // --- preguntarle al agente de alguien de esta instalación ---
@@ -260,7 +265,7 @@ module.exports = function makeAgents(d) {
     const dup = logs.find((l) => sameAsk(l.tokens, tks) >= DUP);
     if (dup && !dup.answer) return null; // ya se le dijo que no a algo casi igual: insistir con variaciones no cambia la respuesta
     const skip = []; for (const n of [asker, ...via]) { const c = await contactFor(uidOf(holder), n, ctx.P); if (c) skip.push(c); }
-    const net = await candidates(uidOf(holder), need, skip);
+    const net = await candidates(uidOf(holder), need, skip, ctx.known);
     let answer = !net.probe && net.list.length > 0;
     if (answer && !dup && noisy(await noiseSecret(), [holder, asker, core.canon(tks).sort().join(' ')], NOISE)) answer = false;
     ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
@@ -271,7 +276,7 @@ module.exports = function makeAgents(d) {
     if (!answer && !net.probe && !net.list.length && !dup && !via.length && !ctx.behalf && net.blank >= BLIND_BLANKS) {
       const week = Date.now() - 7 * 864e5;
       const recent = (ctx.Q || []).filter((q) => Date.parse(q.at) > week).reduce((n, q) => n + (q.offers || []).filter((o) => o.blind && o.holder === holder).length, 0);
-      if (recent < BLIND_WEEK && (ctx.blinds || 0) < BLIND_PER_QUEST && trustOf(ctx.L.get(holder + '>' + asker), { prior: await priorOf(holder, asker, ctx.P) }) >= FORWARD_MIN) { ctx.blinds = (ctx.blinds || 0) + 1; return { holder, via, strength: 'conocido', cands: [], topic: '', state: 'preguntando', blind: true }; }
+      if (recent < BLIND_WEEK && (ctx.blinds || 0) < BLIND_PER_QUEST && trustOf(ctx.L.get(holder + '>' + asker), { prior: await priorOf(holder, asker, ctx.P) }) >= FORWARD_MIN) { ctx.blinds = (ctx.blinds || 0) + 1; return { holder, via, strength: 'conocido', cands: [], topic: '', state: 'preguntando', blind: true, deadline: new Date(Date.now() + ASK_MS).toISOString() }; }
     }
     if (!answer) return null;
     // en quién confía el dueño: en quien pregunta o, a dos saltos, en quien se lo pasa (y ese en quien pregunta)
@@ -280,8 +285,13 @@ module.exports = function makeAgents(d) {
     if (via.length) t *= 0.8 * trustOf(ctx.L.get(near + '>' + asker), { prior: await priorOf(near, asker, ctx.P) });
     // la fuerza y el "responde solo" salen solo de gente con historia: si son todos sin confirmar, pregunta y es "conocido"
     const sure = net.list.filter((x) => !x.u);
-    return { holder, via, strength: strengthOf(sure, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: pf.mode === 'auto' && t >= AUTO_MIN && autoOk(sure) ? 'disponible' : 'preguntando' };
+    const auto = pf.mode === 'auto' && t >= AUTO_MIN && autoOk(sure); const now = Date.now();
+    return { holder, via, strength: strengthOf(sure, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: auto ? 'disponible' : 'preguntando', ...(auto ? { availUntil: new Date(now + AVAIL_MS).toISOString() } : { deadline: new Date(now + ASK_MS).toISOString() }) };
   }
+  // Las huellas (teléfono o mail) de los contactos de alguien de esta instalación: para no ofrecerle a quien ya tiene
+  const knownKeys = (uid) => runAs(uid, async () => new Set((await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows.flatMap((r) => contactKeys(r.data))));
+  // ¿Al dueño de la oferta le queda alguien para presentar? (pudo volverse privado, "no ofrecer" o borrarse)
+  const hasCands = async (o) => isRemote(o.holder) || (await candidateCards(uidOf(o.holder), o.cands || [])).length > 0;
   // ¿Todavía no hizo nada con nadie? Arranca a un solo salto.
   async function newcomer(node, ctx) {
     for (const r of ctx.L.values()) if ((r.a === node && r.kept + r.fruit > 0) || (r.b === node && r.kept + r.fruit > 0)) return false;
@@ -290,9 +300,10 @@ module.exports = function makeAgents(d) {
     return true;
   }
   async function quotaOf(node, Q) {
-    const month = new Date().toISOString().slice(0, 7);
+    const month = localDate().slice(0, 7); // el mes de acá (en UTC empezaba a las 21 h del último día en Buenos Aires)
     const helped = Q.reduce((n, q) => n + (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).length, 0);
-    return { used: Q.filter((q) => q.from === node && String(q.at).slice(0, 7) === month).length, max: quotaMax(helped) };
+    const monthOf = (q) => { const t = new Date(q.at); return (isNaN(t) ? String(q.date || '') : localDate(t)).slice(0, 7); };
+    return { used: Q.filter((q) => q.from === node && monthOf(q) === month).length, max: quotaMax(helped) };
   }
 
   // --- una búsqueda nueva ---
@@ -302,6 +313,13 @@ module.exports = function makeAgents(d) {
     const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
     if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
     const Q = await quests(); const ctx = { P: await people(), L: await ledger(), logs: await rowsOf('questlog'), Q, behalf: !!opts.behalf };
+    // la misma búsqueda (o casi, con sinónimos) que sigue abierta con algún camino vivo: se devuelve esa, sin volver a
+    // preguntarle a nadie ni gastar otra del cupo. Si todos sus caminos ya terminaron, se puede buscar de nuevo.
+    const LIVE = ['preguntando', 'disponible', 'elegida', 'aceptada'];
+    const same = Q.filter((x) => x.from === asker && !x.closed && (x.behalf || '') === (opts.behalf || '') && Date.now() - Date.parse(x.at) < 30 * 864e5 && sameAsk(toks(x.need), tks) >= DUP)
+      .find((x) => (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos, decide cada agente (y su memoria de pedidos)
+    if (same) return { ...same, existing: true };
+    if (!isRemote(asker)) ctx.known = await knownKeys(uidOf(asker));
     if (!isRemote(asker)) { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
     const maxHop = Math.min(2, opts.maxHop || 2); const fresh = await newcomer(asker, ctx);
     const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
@@ -405,20 +423,23 @@ module.exports = function makeAgents(d) {
     const first = firstOf(o);
     if (o.holder === me && o.state === 'preguntando') { // ¿le decimos que hay un camino?
       if (ok && o.blind) await blindPick(uid, q, o, body, ctx); // "¿conocés a alguien?": el dueño elige de toda su red
-      o.state = ok ? 'disponible' : 'oculta'; // si no, quien busca no se entera de nada
-      if (ok) notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
+      const yes = ok && (await hasCands(o)); // si ya no le queda nadie para presentar, es como un "no"
+      Object.assign(o, yes ? { state: 'disponible', availUntil: new Date(Date.now() + AVAIL_MS).toISOString() } : { state: 'oculta' }); delete o.deadline; // si no, quien busca no se entera de nada
+      if (yes) notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) });
     } else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) { // responder por quien busca
-      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; notifyDecision(o.holder, 'hold', q, o, askerName, ctx.P.get(me)?.name || ''); }
+      // quien presenta tiene sus 48 horas desde que le llega, no desde que se eligió el camino
+      if (ok) { o.vouch = { ...(o.vouch || {}), [me]: true }; o.deadline = new Date(Date.now() + HOLD_MS).toISOString(); notifyDecision(o.holder, 'hold', q, o, askerName, ctx.P.get(me)?.name || ''); }
       else { o.state = 'rechazada'; o.why = 'Quien te conectaba prefirió no pasar el pedido.'; }
     } else if (o.state === 'elegida' && o.holder === me) { // presentar (o no)
       if (ok) {
         const cand = +body.candidate; if (!(o.cands || []).includes(cand) || !(await candidateCards(uid, [cand])).length) throw fail('Elegí a quién presentar.');
-        o.intro = await makeIntro(uid, q, o, cand, ctx); o.cand = cand; o.state = 'aceptada';
+        o.intro = await makeIntro(uid, q, o, cand, ctx); o.cand = cand; o.state = 'aceptada'; o.acceptedAt = new Date().toISOString();
         notify(q.from, { title: tx('{0} aceptó', ctx.P.get(first)?.name || 'Tu contacto'), body: tx('Le está preguntando a la persona. Te aviso cuando conteste.') });
-      } else {
+      } else if (!body.spam && !(await hasCands(o))) { o.state = 'vencida'; o.why = 'Ya no había a quién presentar.'; } // nadie quedó mal
+      else {
         o.state = 'rechazada'; const near = hop2 ? o.via[o.via.length - 1] : q.from;
         if (body.spam) { o.why = 'Del otro lado no les pareció un pedido para pasar.'; await bump(ctx.L, me, q.from, 'spam', o.topic); if (hop2 || q.behalf) await bump(ctx.L, me, near, 'vouchBad', o.topic); }
-        else { o.why = 'Del otro lado no encajó.'; await bump(ctx.L, q.from, first, 'broken', o.topic); } // dijo que había camino y no lo hubo
+        else { o.why = 'Del otro lado no encajó.'; await bump(ctx.L, q.from, o.holder, 'broken', o.topic); } // su agente dijo que había camino y no lo hubo: le cuesta a quien presenta, no a quien respondió por vos
       }
     } else throw fail('Eso ya fue contestado.', 409);
     await save('quest', q.id, q); return { ok: true, state: o.state, intro: o.intro || null };
@@ -458,18 +479,27 @@ module.exports = function makeAgents(d) {
     let dirty = false; const set = (o, patch) => { Object.assign(o, patch); dirty = true; };
     for (const o of q.offers || []) {
       if (o.remote) continue;
-      if (o.state === 'elegida' && o.deadline && Date.parse(o.deadline) < Date.now()) { set(o, { state: 'vencida', why: 'No contestaron a tiempo.' }); await bump(ctx.L, q.from, firstOf(o), 'broken', o.topic); continue; }
-      if (!['aceptada', 'hecha', 'fruto', 'sin_fruto'].includes(o.state) || !o.intro) continue;
+      const now = Date.now(); const at = (t, base) => Date.parse(t || base || q.at);
+      // no contestar en el plazo le cuesta a quien no contestó: quien respondía por vos, o quien presenta
+      if (o.state === 'elegida' && o.deadline && Date.parse(o.deadline) < now) { const late = (o.via || []).length && !(o.vouch || {})[o.via[0]] ? o.via[0] : o.holder; set(o, { state: 'vencida', why: 'No contestaron a tiempo.' }); await bump(ctx.L, q.from, late, 'broken', o.topic); continue; }
+      if (o.state === 'preguntando' && now > (o.deadline ? Date.parse(o.deadline) : at(null, q.at) + ASK_MS)) { set(o, { state: 'oculta' }); delete o.deadline; continue; } // callado, como un "no"
+      if (o.state === 'disponible' && now > (o.availUntil ? Date.parse(o.availUntil) : at(null, q.at) + AVAIL_MS)) { set(o, { state: 'vencida', why: 'Ese camino ya no está disponible.' }); continue; }
+      if (['preguntando', 'disponible', 'elegida'].includes(o.state) && !(await hasCands(o))) { set(o, { state: o.state === 'preguntando' ? 'oculta' : 'vencida', why: o.state === 'preguntando' ? '' : 'Ya no hay a quién presentar.' }); continue; }
+      // una vencida que ya tenía intro se sigue mirando: si el tercero contesta tarde y la intro se hace, cuenta igual
+      const lateYes = o.state === 'vencida' && !!o.intro;
+      if ((!['aceptada', 'hecha', 'fruto', 'sin_fruto'].includes(o.state) && !lateYes) || !o.intro) continue;
       const holder = uidOf(o.holder); const near = (o.via || []).length ? o.via[o.via.length - 1] : q.from;
       const it = await runAs(holder, async () => (await pool.query(`SELECT i.data, c.data->>'name' AS target FROM items i LEFT JOIN items c ON c.id = (i.data->>'b')::int AND c.kind='contact' WHERE i.id=$1 AND i.kind='intro'`, [o.intro])).rows[0]);
       if (!it) { if (o.state === 'aceptada') set(o, { state: 'rechazada', why: 'La presentación se canceló.' }); continue; }
       const i = it.data;
+      if (lateYes) { if (i.status === 'hecha' || i.status === 'dio_fruto') set(o, { state: 'aceptada' }); else continue; }
       if (o.state === 'aceptada') {
         if (i.status === 'hecha' || i.status === 'dio_fruto') {
           set(o, { state: 'hecha', revealed: { holder: ctx.P.get(o.holder)?.name || '', target: it.target || '' } });
           await bump(ctx.L, q.from, firstOf(o), 'kept', o.topic); await bump(ctx.L, o.holder, near, 'asked', o.topic);
           notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', o.revealed.holder, o.revealed.target) });
         } else if (i.bOk === false || ['descartada', 'archivada'].includes(i.status)) set(o, { state: 'rechazada', why: 'La otra persona prefirió que no. Nadie quedó mal.' });
+        else if (Date.now() > at(o.acceptedAt, o.pickedAt) + ACCEPT_MS) set(o, { state: 'vencida', why: 'La otra persona no contestó. Nadie quedó mal.' }); // su silencio es un "no"
       }
       // la persona presentada también cuenta cómo le fue (desde su link)
       const said = i.optin && i.optin.b && i.optin.b.outcome;
@@ -586,4 +616,4 @@ module.exports = function makeAgents(d) {
   return { enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { BLIND_PER_QUEST, decisionPayload, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { BLIND_PER_QUEST, decisionPayload, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, offerable, known, blankProfile, BLIND_BLANKS, BLIND_WEEK, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP, ASK_MS, AVAIL_MS, ACCEPT_MS });

@@ -42,6 +42,10 @@ test('ver_contacto: la ficha, sin teléfonos', async () => {
   assert.match(t, /Ana Abre/); assert.match(t, /Te presentó a: Beto Local/); assert.match(t, /Medios de contacto cargados: WhatsApp/); assert.match(t, /Café/);
   assert.doesNotMatch(t, /5555/);
   assert.match((await runTool('ver_contacto', { id: 99 }, envOf())).error, /No hay ningún contacto/);
+  { const env = envOf(); env.d.intro.push({ id: 61, a: 2, b: 3, status: 'descartada', why: 'sin-sentido', note: 'compiten por los mismos clientes', date: '2026-10-01' }, { id: 62, a: 1, b: 3, status: 'descartada', why: 'miedo', date: '2026-10-02' });
+    const t2 = (await runTool('ver_contacto', { id: 3 }, env)).text;
+    assert.match(t2, /descartaste, con tu motivo:\n  - con Beto Local: compiten por los mismos clientes/, 'la ficha muestra el motivo escrito');
+    assert.doesNotMatch(t2, /con Ana Abre:/, 'las descartadas sin motivo escrito no aparecen'); }
 });
 
 test('agenda y listados', async () => {
@@ -71,6 +75,22 @@ test('camino: aunque escribirle directo salga mejor, dice quién te lo puede pre
   const env = envOf(); env.d.contact.push({ id: 4, name: 'Dani Lejos', closeness: 3 }); env.d.relation.push({ id: 11, a: 3, b: 4 });
   const t = (await runTool('camino_hasta', { id: 4 }, env)).text;
   assert.match(t, /llegás directo/); assert.match(t, /Si preferís que te lo presenten: vos → Caro Chef/);
+});
+
+test('intro: no vuelve a proponer lo que descartaste, pospusiste o no funcionó, salvo que lo pidas', async () => {
+  const env = envOf({ dry: true, pending: new Map() });
+  env.d.intro.push({ id: 60, a: 2, b: 3, status: 'descartada', why: 'sin-sentido', date: '2026-10-01' });
+  assert.match((await runTool('registrar_intro', { a: 3, b: 2, motivo: 'local y cocina' }, env)).error, /descartó.*no tenía sentido/);
+  assert.ok(!(await runTool('registrar_intro', { a: 3, b: 2, motivo: 'local y cocina', reintentar: true }, env)).error, 'si el usuario lo pide, se puede');
+  env.d.intro[0] = { id: 60, a: 2, b: 3, status: 'descartada', why: 'conocidos', note: 'se pelearon', date: '2026-10-01' };
+  assert.match((await runTool('registrar_intro', { a: 3, b: 2, motivo: 'x' }, env)).error, /descartó.*su motivo: "se pelearon"/, 'el motivo escrito llega al copiloto');
+  env.d.intro[0] = { id: 60, a: 1, b: 3, status: 'pospuesta', until: '2026-12-01', date: '2026-11-01' };
+  assert.match((await runTool('registrar_intro', { a: 1, b: 3, motivo: 'x' }, env)).error, /pospuso.*2026-12-01/);
+  env.d.intro[0].until = '2026-11-01'; assert.ok(!(await runTool('registrar_intro', { a: 1, b: 3, motivo: 'x' }, env)).error, 'pasada la fecha, vuelve');
+  env.d.intro[0] = { id: 60, a: 1, b: 2, status: 'no_funciono', date: '2026-01-01' };
+  assert.match((await runTool('registrar_intro', { a: 1, b: 2, motivo: 'x' }, env)).error, /no funcionó/);
+  env.d.intro[0] = { id: 60, a: 1, b: 2, status: 'consultando', date: '2026-11-01' };
+  assert.match((await runTool('registrar_intro', { a: 1, b: 2, motivo: 'x', reintentar: true }, env)).error, /Ya hay una intro/, 'una en curso no se duplica ni pidiéndolo');
 });
 
 test('camino y fichas con vigencia: por quién viste hace poco, y avisa si lo que busca está viejo', async () => {

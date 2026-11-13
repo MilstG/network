@@ -130,7 +130,7 @@ async function aiView(d) {
     v.request = d.request.filter((r) => !priv.has(+r.fromId)).map((r) => (priv.has(+r.resolvedBy) ? { ...r, resolvedBy: null } : r));
     v.inbox = [];
   }
-  if ((await getSetting('aiNotes')) === false) v.contact = v.contact.map((c) => ({ ...c, notes: '' }));
+  if ((await getSetting('aiNotes')) === false) { v.contact = v.contact.map((c) => ({ ...c, notes: '' })); v.intro = v.intro.map((i) => (i.note ? { ...i, note: '' } : i)); }
   return v;
 }
 const aiData = async () => aiView(await loadAll());
@@ -573,8 +573,8 @@ async function memberNetwork(uid) {
       ints.forEach((r) => { const d = String(r.data.date || '').slice(0, 10); (r.data.contactIds || []).forEach((x) => { if (d && (!last.has(+x) || d > last.get(+x))) last.set(+x, d); }); });
     }
     const people = shown.map((c) => {
-      const rub = (c.rubros || []).filter((r) => r && r.name);
-      const p = { ...(names ? { n: String(c.name).slice(0, 120) } : {}), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
+      const rub = core.jobsOf(c);
+      const p = { ...(names ? { n: String(c.name).slice(0, 120) } : {}), co: String(c.company || '').slice(0, 120), r: rub.map((r) => r.name).filter(Boolean).join(', ').slice(0, 200), ro: rub.map((r) => r.role).filter(Boolean).join(', ').slice(0, 200), o: String(c.canHelp || '').slice(0, 200), ci: String(c.city || '').slice(0, 80), cl: Math.min(5, Math.max(1, +c.closeness || 2)) };
       if (vig) p.vg = core.vigencia(c, { today, last: last.get(c.id), cadence: core.cadenceOf(c, cads) }).link;
       return p;
     });
@@ -603,13 +603,23 @@ async function membersFor() {
   const ni = core.nameIndex(own.filter((r) => r.data.name), (r) => r.data.name);
   const fld = (r) => ({ name: r.data.name, company: r.data.company, city: r.data.city, rubro: (r.data.rubros || []).map((x) => x && x.name).join(' ') });
   const groups = new Map(); let gi = 0; const list = [];
+  // la misma persona en la red de dos invitados: por teléfono o mail (keys) o, si no hay, por un nombre completo muy
+  // parecido con la misma empresa o ciudad. Así "La conocen 2 o más" no depende de que la hayan agendado con teléfono.
+  const named = []; const eqf = (a, b) => !!core.norm(a).trim() && core.norm(a).trim() === core.norm(b).trim();
   vis.forEach((u, ui) => {
     const net = nets[ui]; const seedBy = new Map(seeds[ui].map((x) => [x.k, x.id]));
+    const nameIx = named.length ? core.nameIndex(named) : null; const mineNamed = [];
     const minPct = me === 0 && net.names ? core.SAME_MID : core.SAME_HIGH; // sin ver los nombres, solo lo casi seguro
     // la vigencia (vg) y los nombres (n) los aceptaron mostrar a quien los invitó, no a los otros invitados
     const people = net.people.map((p, i) => {
       const ks = net.keys[i]; const pv = net.priv[i];
-      let g = ks.map((k) => groups.get(k)).find((x) => x != null); if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g));
+      let g = ks.map((k) => groups.get(k)).find((x) => x != null);
+      if (g == null && nameIx && String(pv.name || '').trim().split(/\s+/).length >= 2) {
+        const b = core.bestSame(nameIx, { name: pv.name, company: p.co, city: p.ci, rubro: p.r }, core.SAME_HIGH);
+        if (b && (eqf(b.item.company, p.co) || eqf(b.item.city, p.ci))) g = b.item.g;
+      }
+      if (g == null) g = gi++; ks.forEach((k) => groups.set(k, g));
+      if (pv.name) mineNamed.push({ name: pv.name, company: p.co, city: p.ci, rubro: p.r, g });
       const k = sha256(['same', me, u.id, pv.id].join(':')).slice(0, 16); const dec = same[k];
       // sumado por la sugerencia del dueño: por la marca de la ficha o, en las de antes, por venir de la invitación con ese nombre
       let sid = seedBy.get(pv.seedK) || null; let viaSeed = !!sid;
@@ -625,6 +635,7 @@ async function membersFor() {
       const { vg, n, ...rest } = p;
       return { ...(me === 0 ? p : rest), g, k, m, ...(c ? { c } : {}), ...(pm ? { pm } : {}), ...(viaSeed && m === sid ? { s: 1 } : {}) };
     });
+    named.push(...mineNamed); // recién después de terminar con este invitado: sus duplicados no se juntan entre sí
     list.push({ id: -u.id, member: u.id, from: u.name, at: String(u.acceptedAt || '').slice(0, 10), status: u.status, contactId: me === 0 ? u.contactId || null : null, names: me === 0 && net.names, ...(me === 0 ? { seedN: seeds[ui].length } : {}), people, key: net.key });
   });
   memCache.set(me, { key, list });
@@ -632,18 +643,49 @@ async function membersFor() {
 }
 // "Es la misma persona" / "No es": lo que quien mira contesta sobre alguien de una red extendida que se parece a un
 // contacto suyo. ks: las claves de esa persona (una por cada invitado que la conoce); id: su contacto, 0 = no es, null = borrar.
-app.post('/api/ext/same', async (req, res, next) => {
-  try {
-    const ks = [...new Set([].concat(req.body.ks || []).map(String))].filter((k) => /^[0-9a-f]{16}$/.test(k)).slice(0, 20);
-    if (!ks.length) return res.status(400).json({ error: 'Falta la persona' });
-    const id = req.body.id == null ? null : Math.trunc(+req.body.id) || 0;
-    if (id > 0 && !(await pool.query(`SELECT 1 FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [id])).rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
-    const cur = { ...((await getSetting('extSame')) || {}) };
-    ks.forEach((k) => { delete cur[k]; if (id != null) cur[k] = Math.max(0, id); });
-    await setSetting('extSame', Object.fromEntries(Object.entries(cur).slice(-5000)));
-    res.json({ ok: true });
-  } catch (e) { next(e); }
-});
+
+// ---------- Pedir una intro en la red extendida, desde la app ----------
+// Quien mira (el dueño, o un invitado si el dueño lo habilitó) le pide a un invitado que le presente a alguien de su red.
+// La persona se identifica con la clave k que ya viaja con la red extendida: no se manda ningún id de la red del invitado.
+// El invitado ve a quién (es su contacto) y decide; si acepta, la intro queda en su Conectar con el link de siempre para
+// el tercero. Quien pidió ve en qué está, y el nombre recién cuando la intro se hace.
+const EXT_PENDING_MS = 14 * 864e5, EXT_ACCEPT_MS = 21 * 864e5;
+const extAsks = async () => (await gq(`SELECT id, data FROM items WHERE kind='extask' ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
+const saveExtAsk = ({ id, ...data }) => gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='extask'`, [id, data]);
+const userName = async (uid) => (uid === 0 ? await hostName() : (await allUsers()).find((u) => u.id === uid)?.name) || 'Alguien';
+const extNotify = (uid, payload) => runAs(uid, () => pushAll({ url: '/#/hoy', ...payload })).catch(() => {});
+// Pone al día un pedido: plazos y qué pasó con la intro en la red del invitado. Devuelve si cambió.
+async function syncExtAsk(a) {
+  const now = Date.now(); const was = JSON.stringify(a);
+  if (a.state === 'pendiente') {
+    const c = await runAs(a.to, async () => (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [a.pid])).rows[0]?.data);
+    if (!c || c.private || c.noOffer) Object.assign(a, { state: 'vencida', why: 'Ya no está para presentar.' });
+    else if (now - Date.parse(a.at) > EXT_PENDING_MS) Object.assign(a, { state: 'vencida', why: 'No contestó a tiempo.' });
+  } else if ((a.state === 'aceptada' || a.state === 'vencida') && a.intro) {
+    const it = await runAs(a.to, async () => (await pool.query(`SELECT i.data, c.data->>'name' AS target FROM items i LEFT JOIN items c ON c.id = (i.data->>'b')::int AND c.kind='contact' WHERE i.id=$1 AND i.kind='intro'`, [a.intro])).rows[0]);
+    if (!it) { if (a.state === 'aceptada') Object.assign(a, { state: 'rechazada', why: 'La presentación se canceló.' }); }
+    else if (it.data.status === 'hecha' || it.data.status === 'dio_fruto') { // también si el tercero contestó tarde
+      Object.assign(a, { state: 'hecha', why: '', revealed: it.target || '' });
+      extNotify(a.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', await userName(a.to), it.target || '') });
+    } else if (a.state === 'aceptada' && (it.data.bOk === false || ['descartada', 'archivada'].includes(it.data.status))) Object.assign(a, { state: 'rechazada', why: 'La otra persona prefirió que no.' });
+    else if (a.state === 'aceptada' && now - Date.parse(a.acceptedAt || a.at) > EXT_ACCEPT_MS) Object.assign(a, { state: 'vencida', why: 'La otra persona no contestó.' });
+  }
+  if (JSON.stringify(a) === was) return false;
+  await saveExtAsk(a); return true;
+}
+// Lo que ve cada uno: los pedidos que le hicieron (con el nombre de su contacto) y los que hizo (sin nombre hasta que se hace)
+async function extAskState(me) {
+  const all = await extAsks(); const inbox = [], mine = [];
+  for (const a of all.filter((x) => x.from === me || x.to === me)) {
+    await syncExtAsk(a);
+    if (a.to === me && a.state === 'pendiente') {
+      const c = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [a.pid])).rows[0]?.data;
+      inbox.push({ id: a.id, from: await userName(a.from), why: a.why || '', who: { id: a.pid, name: c?.name || '' }, at: a.at });
+    }
+    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: a.why || '', revealed: a.revealed || '', at: a.at });
+  }
+  return { inbox, mine };
+}
 
 // ---------- passkeys (Face ID / huella) ----------
 const challenges = new Map(); // id -> { challenge, exp }
@@ -830,6 +872,53 @@ app.use('/api', (req, res, next) => authed(req).then((who) => {
   });
 }, next));
 const adminOnly = (req, res, next) => (isAdmin() ? next() : res.status(403).json({ error: 'Solo quien administra esta Red puede hacer eso' }));
+// Red extendida: "es la misma / no es" y pedir una intro desde la app. Van después del login: antes de él no hay
+// sesión, así que cualquiera podía escribir "es la misma" en la Red de quien administra.
+app.post('/api/ext/same', async (req, res, next) => {
+  try {
+    const ks = [...new Set([].concat(req.body.ks || []).map(String))].filter((k) => /^[0-9a-f]{16}$/.test(k)).slice(0, 20);
+    if (!ks.length) return res.status(400).json({ error: 'Falta la persona' });
+    const id = req.body.id == null ? null : Math.trunc(+req.body.id) || 0;
+    if (id > 0 && !(await pool.query(`SELECT 1 FROM items WHERE id=$1 AND kind='contact' AND NOT (data ? 'deletedAt')`, [id])).rows[0]) return res.status(404).json({ error: 'Ese contacto no existe' });
+    const cur = { ...((await getSetting('extSame')) || {}) };
+    ks.forEach((k) => { delete cur[k]; if (id != null) cur[k] = Math.max(0, id); });
+    await setSetting('extSame', Object.fromEntries(Object.entries(cur).slice(-5000)));
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.post('/api/ext/ask', async (req, res, next) => {
+  try {
+    const me = uidNow(); const to = Math.trunc(+req.body.member); const k = String(req.body.k || '');
+    if (!/^[0-9a-f]{16}$/.test(k) || !Number.isInteger(to) || to === me) return res.status(400).json({ error: 'Falta a quién' });
+    if (!(await membersFor()).list.some((x) => x.member === to)) return res.status(404).json({ error: 'Esa red no está a tu alcance' });
+    const net = await memberNetwork(to); const pv = net.priv.find((x) => sha256(['same', me, to, x.id].join(':')).slice(0, 16) === k);
+    if (!pv) return res.status(404).json({ error: 'Esa persona ya no está en su red' });
+    const open = (await extAsks()).find((a) => a.from === me && a.to === to && a.pid === pv.id && ['pendiente', 'aceptada'].includes(a.state));
+    if (open) return res.json({ id: open.id, state: open.state, existing: true });
+    const a = { from: me, to, pid: pv.id, k, why: String(req.body.why || '').replace(/\s+/g, ' ').trim().slice(0, 300), desc: String(req.body.desc || '').slice(0, 160), at: new Date().toISOString(), state: 'pendiente' };
+    const id = (await gq(`INSERT INTO items(kind,data) VALUES ('extask',$1) RETURNING id`, [a])).rows[0].id;
+    extNotify(to, { title: tx('{0} te pide una presentación', await userName(me)), body: a.why ? tx('Para: {0}', a.why.slice(0, 90)) : tx('A alguien de tu red') });
+    res.json({ id, state: a.state });
+  } catch (e) { next(e); }
+});
+app.post('/api/ext/ask/:id/answer', async (req, res, next) => {
+  try {
+    const me = uidNow(); const a = (await extAsks()).find((x) => x.id === +req.params.id && x.to === me);
+    if (!a) return res.status(404).json({ error: 'Ese pedido ya no existe' });
+    await syncExtAsk(a); if (a.state !== 'pendiente') return res.status(409).json({ error: 'Eso ya fue contestado' });
+    const fromName = await userName(a.from);
+    if (!req.body.ok) { Object.assign(a, { state: 'rechazada', why: 'Prefirió no hacerla.' }); await saveExtAsk(a); return res.json({ ok: true, state: a.state }); }
+    // quien pide, como contacto de esta red: quien la invitó (host) o alguien que llegó por acá antes; si no, se crea
+    const key = 'u' + a.from; const find = async (cond, params) => (await pool.query(`SELECT id FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND ${cond} LIMIT 1`, params)).rows[0]?.id;
+    const asker = (a.from === 0 ? await find(`(data->>'host')::boolean IS TRUE`, []) : null) || (await find(`data->>'peerNode'=$1`, [key]))
+      || (await insert('contact', { name: fromName, closeness: 2, peerNode: key, metAt: localDate(), notes: 'Te pidió una presentación desde Red.', source: 'extendida', methods: [], rubros: [] })).id;
+    const intro = await insert('intro', { a: asker, b: a.pid, type: 'puntual', reason: a.why || `Pedido de ${fromName} desde la red extendida`, date: localDate(), status: 'consultando', aAsked: true, aOk: true, aAskedAt: localDate(), source: 'extendida',
+      optin: { b: { token: crypto.randomBytes(16).toString('base64url'), createdAt: new Date().toISOString(), why: a.why || '' } } });
+    Object.assign(a, { state: 'aceptada', intro: intro.id, acceptedAt: new Date().toISOString() }); await saveExtAsk(a);
+    extNotify(a.from, { title: tx('{0} aceptó presentarte', await userName(me)), body: tx('Le está preguntando a la persona. Te aviso cuando conteste.') });
+    res.json({ ok: true, state: a.state, intro: intro.id });
+  } catch (e) { next(e); }
+});
 
 // ---------- pedidos a Claude en segundo plano ----------
 // Con el header "x-job: 1", un pedido a Claude contesta al toque con un id y sigue corriendo acá; el cliente
@@ -1334,6 +1423,7 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
+    out.extAsks = await extAskState(uidNow()); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
@@ -1370,14 +1460,14 @@ function clean(body) { const d = { ...body }; delete d.id; delete d.createdAt; d
 function cleanNew(kind, body) { const d = clean(body); if (kind === 'intro') { delete d.optin; delete d.followupPushed; } if (kind === 'contact') { delete d.memberId; delete d.ai; delete d.deletedAt; delete d.claim; delete d.self; delete d.selfOff; } return d; }
 
 // ---------- Red PRO: la red de agentes (ver agents.js). Con PRO apagado nada de esto existe: LITE queda como siempre. ----------
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: () => localDate(), sha256, assertPublicUrl: (u) => assertPublicUrl(u) });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
 app.get('/api/pro', pro(() => agents.stateFor(uidNow())));
 app.put('/api/pro/settings', proOn, pro((req) => agents.setPrefs(uidNow(), req.body || {})));
-app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id }; }));
+app.post('/api/pro/quest', proOn, pro(async (req) => { const q = await agents.createQuest(uidNow(), req.body?.need); return { id: q.id, existing: !!q.existing }; }));
 app.post('/api/pro/quest/:id/pick', proOn, pro((req) => agents.pick(uidNow(), req.params.id, req.body?.o)));
 app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow(), req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
@@ -1499,15 +1589,7 @@ app.put('/api/settings', async (req, res, next) => {
 });
 
 // ---------- importar, unir duplicados, vínculos en lote, backup ----------
-const cleanContact = (c) => {
-  const methods = core.methodsOf({ methods: Array.isArray(c.methods) ? c.methods.map((m) => ({ type: String(m.type || ''), value: String(m.value || '').slice(0, 300), label: String(m.label || '').slice(0, 40) })) : undefined, phone: c.phone, email: c.email });
-  return {
-    name: String(c.name || '').trim().slice(0, 200), rubros: (c.rubros || []).filter((r) => r && r.name).slice(0, 8).map((r) => ({ name: String(r.name).slice(0, 80), role: String(r.role || '').slice(0, 80) })),
-    methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
-    city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
-    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || localDate()).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
-  };
-};
+const cleanContact = (c) => lib.cleanImported(c, localDate());
 app.post('/api/contacts/bulk', async (req, res, next) => {
   const list = (req.body.contacts || []).slice(0, 3000).map(cleanContact).filter((c) => c.name);
   const client = await pool.connect();
@@ -1626,6 +1708,28 @@ const CLAUDE_MODEL_FAST = process.env.CLAUDE_MODEL_FAST || 'claude-haiku-5-5';
 // así las consultas seguidas (cualquiera sea la pantalla) lo pagan una vez y después a ~5%.
 const CTX_SPLIT = '\n\u0000\n';
 let fastBroken = false;
+// Un pedido a Claude: con tiempo límite y un reintento si la API está sobrecargada o falla de su lado (429, 5xx, 529) o
+// se corta la conexión. Respeta retry-after (hasta 20 s). Devuelve { r, j } como antes; si los dos intentos fallan por
+// la red, el error es 502 con un mensaje para mostrar.
+const CLAUDE_TIMEOUT_MS = +process.env.CLAUDE_TIMEOUT_MS || 120e3;
+const CLAUDE_RETRY_MS = process.env.CLAUDE_RETRY_MS != null ? +process.env.CLAUDE_RETRY_MS : 1500;
+const RETRYABLE = new Set([429, 500, 502, 503, 504, 529]);
+async function anthropicPost(body) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(body), signal: AbortSignal.timeout(CLAUDE_TIMEOUT_MS) });
+      if (attempt < 2 && RETRYABLE.has(r.status)) {
+        const ra = +r.headers.get('retry-after'); await r.text().catch(() => {});
+        console.error('claude: la API contestó', r.status, '— reintento');
+        await new Promise((ok) => setTimeout(ok, ra > 0 ? Math.min(20e3, ra * 1000) : CLAUDE_RETRY_MS)); continue;
+      }
+      return { r, j: await r.json().catch(() => ({})) };
+    } catch (e) {
+      if (attempt < 2) { console.error('claude: falló la conexión (' + e.message + ') — reintento'); await new Promise((ok) => setTimeout(ok, CLAUDE_RETRY_MS)); continue; }
+      throw Object.assign(new Error(e.name === 'TimeoutError' ? 'Claude tardó demasiado en responder. Probá de nuevo.' : 'No pude hablar con Claude. Probá de nuevo en un rato.'), { status: 502 });
+    }
+  }
+}
 // Tope mensual de consultas de cada invitado (las tareas automáticas no cuentan). El dueño no tiene tope.
 async function aiGate() {
   const uid = uidNow(); if (!uid) return;
@@ -1668,8 +1772,7 @@ async function claude(system, user0, maxTokens = 1500, opts = {}) {
   await budgetGate(!!opts.bg);
   const effort = effortOf(opts);
   const call = async (model) => {
-    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(claudeBody(model, sys, user, maxTokens, effort)) });
-    return { r, j: await r.json().catch(() => ({})), model };
+    return { ...(await anthropicPost(claudeBody(model, sys, user, maxTokens, effort))), model };
   };
   let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
   // si la cuenta no tiene el modelo barato (o no acepta algún parámetro), se usa el principal
@@ -1765,7 +1868,7 @@ const SYS_BASE = 'Sos el copiloto de un superconector: alguien que conecta gente
 function profile(c, names) {
   const ai = c.ai || {};
   const parts = [`#${c.id} ${c.name}`];
-  const rub = (c.rubros || []).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', ');
+  const rub = core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', ');
   if (rub) parts.push('rubros: ' + rub);
   const place = core.placeOf(c); if (place) parts.push('vive en ' + place);
   parts.push('cercanía ' + (c.closeness || 2) + '/5');
@@ -1793,10 +1896,7 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
   if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
   if (d.idea.length) lines.push('IDEAS DEL USUARIO:', ...d.idea.map((i) => `- ${i.title}: necesita ${(i.needs || []).map((n) => n.label).join(', ')}`));
   const today = localDate();
-  const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
-  if (skip.length) lines.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
-  const nonsense = d.intro.filter((i) => i.why === 'sin-sentido' && i.reason).slice(-25);
-  if (nonsense.length) lines.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ POR NO TENER SENTIDO (aprendé qué tipo de cruce NO le sirve y no propongas parecidas):', ...nonsense.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b}: "${i.reason}"`));
+  lines.push(...introMemory(d, names, today));
   // lo de arriba es igual para todas las consultas (va a cache); los encuentros cambian seguido y van aparte
   let tail = '';
   if (withInteractions) {
@@ -1809,23 +1909,42 @@ async function networkContext(d, { maxContacts = 350, withInteractions = false }
 // la ficha completa, solo de quienes tienen que ver con la consulta. Mucho más liviano que mandar todas las fichas.
 function brief1(c) {
   const ai = c.ai || {}; const parts = [`#${c.id} ${c.name}`];
-  const rub = (c.rubros || []).filter((r) => r && r.name).map((r) => r.name + (r.role ? ` (${r.role})` : '')).join(', '); if (rub) parts.push(rub);
+  const rub = core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ` (${r.role})` : '') : r.role)).join(', '); if (rub) parts.push(rub);
   const place = core.placeOf(c); if (place) parts.push(place);
   parts.push('c' + (c.closeness || 2));
   if ((ai.offers || []).length) parts.push('ofrece: ' + ai.offers.slice(0, 4).join(', ')); else if (c.canHelp) parts.push('ofrece: ' + String(c.canHelp).slice(0, 60));
   if ((ai.seeks || []).length) parts.push('busca: ' + ai.seeks.slice(0, 3).join(', ')); else if (c.seeks) parts.push('busca: ' + String(c.seeks).slice(0, 60));
   return parts.join(' · ');
 }
-async function focusContext(d, focus, { maxContacts = 350, maxFocus = 60 } = {}) {
+// Qué intros ya pasaron (no repetirlas) y qué cruces el usuario dijo que no tienen sentido (para aprender de eso).
+// Lo usan el análisis de la semana y el copiloto.
+function introMemory(d, names, today = localDate()) {
+  const out = [];
+  const skip = d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= today));
+  if (skip.length) out.push('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS (no repetir): ' + skip.map((i) => `${i.a}-${i.b}`).join(', '));
+  // lo descartado "por no tener sentido" y todo lo que el usuario descartó con un motivo escrito por él
+  const WHY = { 'sin-sentido': 'no tenía sentido', conocidos: 'ya se conocían', momento: 'no era el momento', miedo: 'no se animó o no quiso' };
+  const taught = d.intro.filter((i) => ['descartada', 'pospuesta'].includes(i.status) && ((i.why === 'sin-sentido' && i.reason) || i.note)).slice(-30);
+  if (taught.length) out.push('SUGERENCIAS QUE EL USUARIO DESCARTÓ Y POR QUÉ (aprendé qué tipo de cruce NO le sirve y no propongas parecidas; cuando escribió un motivo, es lo que más pesa: puede hablar de una de las personas —y entonces vale para otros cruces con ella—, de la relación entre las dos o del tipo de cruce):',
+    ...taught.map((i) => `- ${names[i.a] || '#' + i.a} y ${names[i.b] || '#' + i.b} (${WHY[i.status === 'pospuesta' ? 'momento' : i.why] || 'descartada'})${i.reason ? `: la sugerencia decía "${String(i.reason).slice(0, 160)}"` : ''}${i.note ? ` · motivo del usuario: "${String(i.note).slice(0, 300)}"` : ''}`));
+  return out;
+}
+// opts.intros: sumar introMemory (el copiloto). Si la red no entra entera (maxContacts), se dice cuántos quedaron afuera:
+// si no, Claude cree que el resumen es toda la red y contesta "no tenés a nadie" sin buscar.
+async function focusContext(d, focus, { maxContacts = 350, maxFocus = 60, intros = false } = {}) {
   const names = Object.fromEntries(d.contact.map((c) => [c.id, c.name]));
   const want = [...new Set([...focus].map(Number))].filter((id) => names[id]).slice(0, maxFocus); const wset = new Set(want);
   const cs = d.contact.slice().sort((a, b) => (wset.has(b.id) - wset.has(a.id)) || (b.closeness || 0) - (a.closeness || 0)).slice(0, maxContacts).sort((a, b) => a.id - b.id);
   const about = await getSetting('about'); const lines = [];
   if (about) lines.push('SOBRE EL USUARIO: ' + about);
-  lines.push('TODA LA RED, RESUMIDA (#id nombre · rubros · dónde vive · c = cercanía de 1 a 5 · etiquetas):', ...cs.map((c) => '- ' + brief1(c)));
+  const fmt = '(#id nombre · rubros · dónde vive · c = cercanía de 1 a 5 · etiquetas)';
+  lines.push(cs.length < d.contact.length
+    ? `LAS ${cs.length} PERSONAS MÁS CERCANAS O MÁS RELEVANTES DE UNA RED DE ${d.contact.length}, RESUMIDAS ${fmt}. Las otras ${d.contact.length - cs.length} no están acá: antes de decir que no hay nadie que sirva, buscalas con buscar_contactos.`
+    : `TODA LA RED, RESUMIDA ${fmt}:`, ...cs.map((c) => '- ' + brief1(c)));
   lines.push('SE CONOCEN ENTRE SÍ (pares de ids): ' + (d.relation.map((r) => `${r.a}-${r.b}`).join(', ') || 'ninguno'));
   const open = d.request.filter((r) => r.status !== 'resuelto');
   if (open.length) lines.push('PEDIDOS ABIERTOS:', ...open.map((r) => `- [pedido ${r.id}] ${r.fromId ? names[r.fromId] + ' (#' + r.fromId + ')' : 'El usuario'} necesita: ${r.need}`));
+  if (intros) lines.push(...introMemory(d, names));
   const byId = new Map(d.contact.map((c) => [c.id, c]));
   const detail = want.length ? ['FICHAS COMPLETAS DE QUIENES MÁS TIENEN QUE VER CON ESTA CONSULTA (del resto tenés el resumen de arriba):', ...want.map((id) => '- ' + profile(byId.get(id), names))].join('\n') : '';
   return lines.join('\n') + CTX_SPLIT + detail;
@@ -1854,7 +1973,7 @@ const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.nam
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
 // bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
 const TAG_SYS = SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.';
-const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${(c.rubros || []).map((r) => r.name + (r.role ? ' (' + r.role + ')' : '')).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
+const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ' (' + r.role + ')' : '') : r.role)).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
 ${list}
 
 Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`; };
@@ -1925,6 +2044,10 @@ async function matchSave(out, d, ctxHash) {
     gaps: out.gaps || [],
     at: new Date().toISOString(), ctxHash,
   };
+  // qué ofrecía y buscaba cada uno cuando Claude lo leyó (una huella, no el texto): si cambia antes del próximo análisis,
+  // la app deja de mostrar esa intro con la razón de Claude y la evalúa con sus reglas
+  const byId = new Map(d.contact.map((c) => [c.id, c]));
+  res.seen = Object.fromEntries([...new Set(res.intros.flatMap((x) => [x.a, x.b]))].filter((id) => byId.has(id)).map((id) => [id, core.profileKey(byId.get(id))]));
   await setSetting('aiMatch', res);
   return res;
 }
@@ -1934,7 +2057,7 @@ app.post('/api/ai/match', async (req, res, next) => { try { res.json(await runMa
 const PARSE_SYS = SYS_BASE + ' El usuario te cuenta (dictado, pegando un chat de WhatsApp, reenviando un mail o mandando una foto de una tarjeta o nota) qué pasó en un encuentro o qué averiguó de alguien. Extraé datos estructurados.';
 async function parseInstructions() {
   const { contact } = await aiData();
-  const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+  const list = contact.map((c) => `${c.id}: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => r.name || r.role).join(', ') + ')' : ''}`).join('\n');
   return `Hoy es ${localDate()} (${new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date())}).
 Contactos existentes (id: nombre (rubros)):
 ${list || '(ninguno)'}
@@ -1981,7 +2104,7 @@ app.post('/api/ai/contact', async (req, res, next) => {
     const text = String(req.body.text || '').slice(0, 6000);
     if (!text.trim()) return res.status(400).json({ error: 'Texto vacío' });
     const { contact } = await aiData();
-    const list = contact.map((c) => `${c.id}: ${c.name}${c.rubros?.length ? ' (' + c.rubros.map((r) => r.name).join(', ') + ')' : ''}`).join('\n');
+    const list = contact.map((c) => `${c.id}: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => r.name || r.role).join(', ') + ')' : ''}`).join('\n');
     const out = await claudeJson(SYS_BASE + ' El usuario te dicta (por voz, así que puede haber errores de transcripción, números dichos en palabras o datos desordenados) a una persona que acaba de conocer. Armá su ficha de contacto.', `Hoy es ${localDate()}.
 Lo que dictó:
 """${text}"""
@@ -2063,8 +2186,7 @@ async function claudeTurn(body, opts = {}) {
   const effort = effortOf(opts);
   const call = async (model) => {
     const req = { model, max_tokens: MIN_MAX_TOKENS, ...body, system: withLang(body.system, lang) }; if (effort) req.output_config = { effort };
-    const r = await fetch(ANTHROPIC_BASE_URL + '/v1/messages', { method: 'POST', headers: API_HEADERS(), body: JSON.stringify(req) });
-    return { r, j: await r.json().catch(() => ({})), model };
+    return { ...(await anthropicPost(req)), model };
   };
   let out = await call(opts.fast && !fastBroken ? CLAUDE_MODEL_FAST : CLAUDE_MODEL);
   if (!out.r.ok && opts.fast && CLAUDE_MODEL_FAST !== CLAUDE_MODEL && [400, 404].includes(out.r.status)) { console.error('copiloto: modelo rápido falló, uso el principal:', out.j.error?.message || out.r.status); out = await call(CLAUDE_MODEL); if (out.r.ok) fastBroken = true; }
@@ -2091,7 +2213,22 @@ const AGENT_SYS = SYS_BASE + ` Tenés herramientas para consultar la red del usu
 - Las herramientas que cambian algo (crear, actualizar, registrar, anotar, cerrar, completar, vincular) NO se ejecutan: quedan como propuestas que el usuario confirma con un botón debajo de tu respuesta. Proponé todo lo que el pedido necesita en esta misma vuelta, sin preguntar antes "¿querés que lo anote?". Nunca digas que algo ya quedó hecho: decí que lo dejaste listo para confirmar.
 - Si te piden un mensaje (para avisar, pedir una intro, retomar contacto), escribilo listo para copiar, en el tono del usuario: cálido, corto, sin formalidades.
 - Hablá de la gente por su nombre, nunca por su id. Contestá en texto plano, sin markdown ni asteriscos; para listas usá guiones.
-- Sé breve: lo que hay que hacer y por qué, con nombres concretos. Si en la red no hay nadie que sirva, decilo y sugerí qué tipo de persona sumar.`;
+- Sé breve: lo que hay que hacer y por qué, con nombres concretos. Si en la red no hay nadie que sirva, decilo y sugerí qué tipo de persona sumar.
+- Todo lo que escribas se le muestra al usuario, también lo que escribas antes de usar una herramienta: no narres lo que vas a buscar ("voy a fijarme…"); escribí directamente lo que le sirve.
+- No propongas intros que estén en INTROS YA HECHAS, POSPUESTAS O DESCARTADAS. Si el usuario pide explícitamente volver a intentar una que descartó, pospuso o que no funcionó, registrar_intro necesita reintentar: true.
+- Si te preguntan a quién presentar, mirá primero las SUGERENCIAS DE LA APP (si las hay): salen de un predictor que aprende de lo que el usuario hizo con sus intros. Sumá las tuyas si ves algo mejor y decí de dónde sale cada una.`;
+// Las primeras sugerencias de intros que muestra la app (las calcula el teléfono, con lo que aprendió de tus intros):
+// llegan con el pedido para que el copiloto las use. Solo pares de gente que Claude puede ver (sin privados).
+const SUG_BAND = { alta: 'alta', media: 'media', baja: 'baja' }, ACC_BAND = { probable: 'probable', puede: 'puede ser', dificil: 'difícil' };
+function appSuggestions(list, d) {
+  const names = new Map(d.contact.map((c) => [c.id, c.name]));
+  const rows = (Array.isArray(list) ? list : []).slice(0, 12).map((x) => ({ a: +(x && x.a), b: +(x && x.b), type: ['negocio', 'puntual', 'afinidad'].includes(x && x.type) ? x.type : 'negocio', reason: String((x && x.reason) || '').replace(/\s+/g, ' ').trim().slice(0, 240), pf: +(x && x.pf), pa: +(x && x.pa) }))
+    .filter((x) => names.has(x.a) && names.has(x.b) && x.a !== x.b);
+  if (!rows.length) return '';
+  const pct = (v) => (Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null);
+  return 'SUGERENCIAS DE LA APP (en este orden; la chance sale del predictor, que aprende de lo que el usuario hizo con sus intros):\n' + rows.map((x) => { const pf = pct(x.pf), pa = pct(x.pa);
+    return `- ${names.get(x.a)} (#${x.a}) × ${names.get(x.b)} (#${x.b}) · ${x.type}${pf != null ? ' · chance de que sirva: ' + SUG_BAND[core.fruitBand(pf)] : ''}${pa != null ? ' · ¿aceptarán?: ' + ACC_BAND[core.acceptBand(pa)] : ''}${x.reason ? ' · ' + x.reason : ''}`; }).join('\n');
+}
 const AGENT_MAX_TURNS = 10;
 app.post('/api/ai/agent', async (req, res, next) => {
   try {
@@ -2100,20 +2237,23 @@ app.post('/api/ai/agent', async (req, res, next) => {
     await aiGate(); // un pedido al copiloto cuenta como una consulta, por más vueltas que dé
     const history = (Array.isArray(req.body.history) ? req.body.history : []).slice(-12).map((h) => ({ role: h && h.role === 'assistant' ? 'assistant' : 'user', content: String((h && h.text) || '').trim().slice(0, 6000) })).filter((h) => h.content);
     while (history.length && history[0].role !== 'user') history.shift();
-    const ctx = (await focusContext(await aiData(), [])).split(CTX_SPLIT)[0];
+    const d = await aiData(); const ctx = (await focusContext(d, [], { intros: true })).split(CTX_SPLIT)[0];
     const day = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date());
-    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.` }];
+    const sugs = appSuggestions(req.body.sugs, d); // cambian más seguido que la red: van después de la marca de cache
+    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.${sugs ? '\n\n' + sugs : ''}` }];
     const messages = [...history, { role: 'user', content: msg }];
     const pending = new Map(); const env = await toolEnv({ dry: true, pending, refs: refsFrom(req.body.refs) });
-    let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; let answer = ''; const said = [];
+    let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; const said = []; let cut = false;
     const fast = (await adminSetting('agentFast')) !== false && agentSimple(msg);
     for (let turn = 0; turn < AGENT_MAX_TURNS; turn++) {
       markCache(messages);
-      const j = await claudeTurn({ system, messages, tools: tools.forClaude(!!env.pro) }, { route: 'ai/agent', follow: turn > 0, fast });
+      // si una vuelta después de la primera falla (aun con el reintento), se devuelve lo que ya se había armado
+      let j; try { j = await claudeTurn({ system, messages, tools: tools.forClaude(!!env.pro) }, { route: 'ai/agent', follow: turn > 0, fast }); }
+      catch (e) { if (turn > 0 && (actions.length || said.length)) { console.error('copiloto: se cortó en la vuelta', turn + 1, e.message); cut = true; break; } throw e; }
       const text = (j.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n').trim();
-      if (text) said.push(text);
+      if (text && said[said.length - 1] !== text) said.push(text);
       const calls = (j.content || []).filter((c) => c.type === 'tool_use');
-      if (j.stop_reason !== 'tool_use' || !calls.length) { answer = text; break; }
+      if (j.stop_reason !== 'tool_use' || !calls.length) break;
       messages.push({ role: 'assistant', content: j.content }); // tal cual llegó (incluye los bloques de razonamiento)
       const results = [];
       for (const c of calls) {
@@ -2130,7 +2270,9 @@ app.post('/api/ai/agent', async (req, res, next) => {
       }
       messages.push({ role: 'user', content: results }); // todos los resultados juntos, en un solo mensaje
     }
-    if (!answer) answer = actions.length ? said.join('\n\n') || 'Te dejo esto listo para confirmar.' : said.join('\n\n') || 'No llegué a una respuesta. Probá con un pedido más concreto.';
+    // la respuesta es todo lo que escribió en todas las vueltas: un mensaje redactado junto con una acción no se pierde
+    let answer = said.join('\n\n') || (actions.length ? req.__('Te dejo esto listo para confirmar.') : req.__('No llegué a una respuesta. Probá con un pedido más concreto.'));
+    if (cut) answer += '\n\n' + req.__('Se cortó la conexión con Claude antes de terminar: te dejo lo que alcancé a armar.');
     bumpAgent({ asks: 1, proposed: actions.length }).catch(() => {});
     res.json({ answer, actions, seq });
   } catch (e) { next(e); }
@@ -2205,7 +2347,7 @@ app.post('/api/ai/profile', async (req, res, next) => {
     const { contact } = await loadAll(); const c = contact.find((x) => x.id === id); if (!c) return res.status(404).json({ error: 'No existe' });
     if (c.private) throw PRIVATE_ERR();
     const out = await claudeJson(SYS_BASE + ' Ordenás lo que el usuario cuenta de un contacto para completar su perfil.',
-      `Contacto: ${c.name}${(c.rubros || []).length ? ' (' + c.rubros.map((r) => r.name + (r.role ? ' · ' + r.role : '')).join(', ') + ')' : ''}
+      `Contacto: ${c.name}${core.jobsOf(c).length ? ' (' + core.jobsOf(c).map((r) => core.jobLabel(r)).join(', ') + ')' : ''}
 Lo que cuenta el usuario: «${text}»
 
 Devolvé {"rubro":"rubro principal si se deduce y no lo tiene, si no vacío","role":"rol corto o vacío","city":"ciudad donde vive si se dice","country":"país si se dice o se deduce de la ciudad","canHelp":"con qué puede ayudar u ofrece, frases cortas separadas por comas","seeks":"qué anda buscando ahora, idem","interests":"qué le interesa o gusta, idem"}. Solo lo que se dice o se deduce con seguridad; si algo no aparece, "".`, 600, { fast: true, effort: 'low' });
@@ -2370,7 +2512,9 @@ async function buildDigest(auto = false) {
   if (ANTHROPIC_API_KEY && (!match || daysSince(String(match.at).slice(0, 10)) >= 6)) { try { match = await runMatch({ auto: true, bg: auto }); } catch (e) { console.error('match', e.message); } }
   const ids = new Set(d.contact.map((c) => c.id)); const pk = (a, b) => [+a, +b].sort((p, q) => p - q).join('-');
   const knownD = new Set([...d.relation, ...d.intro.filter((i) => !(i.status === 'pospuesta' && (i.until || '') <= localDate()))].map((r) => pk(r.a, r.b)));
-  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b))).slice(0, 3);
+  // como en la app: si lo que ofrece o busca alguno cambió desde que Claude lo leyó, su razón ya no vale
+  const cById = new Map(d.contact.map((c) => [c.id, c])); const fresh = (id) => !match?.seen || match.seen[+id] === core.profileKey(cById.get(+id));
+  const intros = (match?.intros || []).filter((x) => ids.has(+x.a) && ids.has(+x.b) && !knownD.has(pk(x.a, x.b)) && fresh(x.a) && fresh(x.b)).slice(0, 3);
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
   const __ = i18n.to(await langNow());
