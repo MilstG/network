@@ -2544,33 +2544,38 @@ function obState() {
     encuentro: S.data.interactions.some((i) => (i.contactIds || []).some((x) => ids.has(x))),
     avisos: pushGranted() || !!(st.icsUrl || st.icsEnv) || !!LS.get('red.ob.avisos', false),
   };
-  const pct = Math.round((100 * (+steps.agenda + (steps.cercanos ? 1 : Math.min(done.length, OB_GOAL) / OB_GOAL) + +steps.encuentro + +steps.avisos)) / 4);
-  return { cs, done, steps, pct, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.ob.off', false) || (steps.agenda && steps.cercanos && steps.encuentro) };
+  // con PRO, un paso más (opcional, como los avisos): pedirle algo a tu agente
+  if (S.me && S.me.pro) steps.agente = !!(S.pro && ((S.pro.quests || []).length || (S.pro.signals || []).length)) || !!LS.get('red.ob.agente', false);
+  const total = Object.keys(steps).length;
+  const pct = Math.round((100 * (+steps.agenda + (steps.cercanos ? 1 : Math.min(done.length, OB_GOAL) / OB_GOAL) + +steps.encuentro + +steps.avisos + +!!steps.agente)) / total);
+  return { cs, done, steps, pct, total, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.ob.off', false) || (steps.agenda && steps.cercanos && steps.encuentro) };
 }
 // De la comunidad: tres pasos hasta el primer pedido. Traer la agenda, contar qué hacen tus más cercanos (eso es lo que tu
 // agente puede ofrecer) y pedir algo. Cada paso se tilda solo, con lo que ya hiciste.
 function focusState() {
   const R = K.agentReadiness(S.data.contacts, S.data.interactions); const cs = realContacts().filter((c) => !c.host);
-  const steps = { agenda: cs.length > 0, gente: R.ready >= 3, pedido: !!(S.pro && (S.pro.quests || []).length) || !!LS.get('red.focus.asked', false) };
+  const steps = { agenda: cs.length > 0, gente: R.ready >= 3, pedido: !!(S.pro && (S.pro.quests || []).length) || !!LS.get('red.focus.asked', false),
+    vos: !!(S.pro && S.pro.self && S.pro.self.on) || !!LS.get('red.focus.self', false) }; // qué puede hacer él: así le llegan preguntas y oportunidades
   return { R, cs, steps, n: Object.values(steps).filter(Boolean).length, hidden: !!LS.get('red.focus.off', false) || Object.values(steps).every(Boolean) };
 }
 function agentStartCard() {
   const f = focusState(); if (f.hidden) return '';
   const name = typeof S.me.community === 'string' && S.me.community ? S.me.community : __('tu comunidad');
-  const cur = ['agenda', 'gente', 'pedido'].find((k) => !f.steps[k]); const tick = `<span class="ob-n ok">${I.check}</span>`;
-  const row = (k, n, title, sub, doneTxt, go) => f.steps[k] ? `<div class="ob-step done">${tick}<span class="grow small muted">${doneTxt}</span></div>`
-    : k === cur ? `<div class="ob-step cur"><span class="ob-n on">${n}</span><div class="grow"><div class="b">${title}</div><div class="small muted" style="line-height:1.4;margin:2px 0 10px">${sub}</div><button class="btn primary sm" data-go="${go}">${__('Empezar')}</button></div></div>`
-    : `<button class="ob-step clickable" data-go="${go}"><span class="ob-n">${n}</span><span class="grow"><span class="small b">${title}</span><br><span class="tiny muted">${sub}</span></span></button>`;
-  return `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Tu agente en un minuto')}</h2><span class="tiny muted">${__('{0} de 3', f.n)}</span></div>
+  const cur = ['agenda', 'gente', 'pedido', 'vos'].find((k) => !f.steps[k]); const tick = `<span class="ob-n ok">${I.check}</span>`;
+  const row = (k, n, title, sub, doneTxt, go) => { const act = go.includes('=') ? go : `data-go="${go}"`; return f.steps[k] ? `<div class="ob-step done">${tick}<span class="grow small muted">${doneTxt}</span></div>`
+    : k === cur ? `<div class="ob-step cur"><span class="ob-n on">${n}</span><div class="grow"><div class="b">${title}</div><div class="small muted" style="line-height:1.4;margin:2px 0 10px">${sub}</div><button class="btn primary sm" ${act}>${__('Empezar')}</button></div></div>`
+    : `<button class="ob-step clickable" ${act}><span class="ob-n">${n}</span><span class="grow"><span class="small b">${title}</span><br><span class="tiny muted">${sub}</span></span></button>`; };
+  return `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Tu agente en un minuto')}</h2><span class="tiny muted">${__('{0} de 4', f.n)}</span></div>
     <div class="small muted" style="line-height:1.45;margin:4px 0 8px">${S.me.community ? __('En {0}, tu agente les pregunta a los de los demás si llegan a alguien. Los demás miembros no ven tu red.', esc(name)) : __('Tu agente les pregunta a los agentes de tu gente de confianza si llegan a alguien. Nadie ve la red de nadie.')}</div>
     ${row('agenda', 1, __('Traé tu agenda'), __('Desde Google, iCloud, LinkedIn o el teléfono. Se queda en tu red: no se comparte.'), __('Tu agenda · {0} contacto{1}', f.cs.length, f.cs.length === 1 ? '' : 's'), 'importar')}
     ${row('gente', 2, __('Contá qué hacen tus más cercanos'), __('Con 3 alcanza. Es lo que tu agente puede ofrecer cuando alguien busca.'), __('Tu agente puede ofrecer a {0}', f.R.ready), 'cercanos')}
-    ${row('pedido', 3, __('Pedí tu primera presentación'), __('Escribí a quién necesitás llegar. Tu agente pregunta por vos.'), __('Primer pedido hecho'), 'agentes')}
+    ${row('pedido', 3, __('Pedí tu primera presentación'), __('Escribí a quién necesitás llegar. Si hoy no hay camino, tu agente sigue preguntando todos los días.'), __('Primer pedido hecho'), 'agentes')}
+    ${row('vos', 4, __('Contá en qué podés ayudar vos'), __('Una línea. Así te llegan las preguntas y oportunidades que son para vos; tu agente te pregunta antes de decir nada.'), __('Tu agente sabe en qué podés ayudar'), 'data-act="pro-goself"')}
     <div class="row" style="justify-content:flex-end"><button class="btn sm" data-act="focusoff">${__('Ocultar')}</button></div></div>`;
 }
 function obCard() {
   const o = obState(); if (o.hidden) return '';
-  const cur = ['agenda', 'cercanos', 'encuentro', 'avisos'].find((k) => !o.steps[k]);
+  const cur = ['agenda', 'cercanos', 'encuentro', 'avisos', 'agente'].find((k) => k in o.steps && !o.steps[k]);
   const pushOk = 'serviceWorker' in navigator && 'PushManager' in window;
   const tick = `<span class="ob-n ok">${I.check}</span>`;
   const row = (k, n, title, sub, doneTxt, body, act) => {
@@ -2580,7 +2585,7 @@ function obCard() {
   };
   const left = OB_GOAL - o.done.length;
   const slots = o.done.slice(0, OB_GOAL).map((c) => av(c, 'sm')).join('') + '<span class="ob-slot"></span>'.repeat(Math.max(0, left));
-  const b = `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Armá tu red')}</h2><span class="tiny muted">${__('{0} de 4 · unos 10 min', o.n)}</span></div>
+  const b = `<div class="card ob"><div class="row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${__('Armá tu red')}</h2><span class="tiny muted">${o.total === 5 ? __('{0} de 5 · unos 10 min', o.n) : __('{0} de 4 · unos 10 min', o.n)}</span></div>
     <div class="ob-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${o.pct}" aria-label="${__('Avance de los primeros pasos')}"><span style="width:${Math.max(4, o.pct)}%"></span></div>
     ${row('agenda', 1, __('Traé tu agenda'), __('Desde Google, iCloud, LinkedIn o el teléfono. No hace falta cargar a nadie a mano.'), __('Tu agenda · {0} contacto{1}', o.cs.length, o.cs.length === 1 ? '' : 's'),
       `<div class="row" style="flex-wrap:wrap"><button class="btn primary grow" data-go="importar">${__('Importar contactos')}</button><button class="btn" data-act="s-newcontact">${__('Cargar a mano')}</button></div>`, 'data-go="importar"')}
@@ -2590,6 +2595,8 @@ function obCard() {
       `<button class="btn primary full" data-act="s-encuentro">${__('Contar un encuentro')}</button>`, 'data-act="s-encuentro"')}
     ${row('avisos', 4, __('Activá avisos y calendario'), __('Opcional. Lo del día a la mañana, y después de cada reunión te pregunto cómo fue.'), __('Avisos y calendario'),
       `<div class="row" style="flex-wrap:wrap">${pushOk ? `<button class="btn primary" data-act="pushon">${__('Activar avisos')}</button>` : ''}<button class="btn" data-go="ajustes/calendario">${__('Conectar calendario')}</button>${installEvt ? `<button class="btn" data-act="install">${__('Instalar app')}</button>` : ''}<button class="btn" data-act="obskip">${__('Ahora no')}</button></div>${!installEvt && !standalone() && /iphone|ipad|ipod/i.test(navigator.userAgent) ? `<div class="tiny muted" style="margin-top:8px;line-height:1.4">${__('En iPhone, primero tocá Compartir → Agregar a pantalla de inicio: así llegan los avisos.')}</div>` : ''}`, 'data-go="ajustes/avisos"')}
+    ${'agente' in o.steps ? row('agente', 5, __('Pedile algo a tu agente'), __('Opcional. Buscá un camino por tu gente de confianza, haceles una pregunta o pasales una oportunidad. Nadie ve la red de nadie.'), __('Ya usaste la red de agentes'),
+      `<div class="row" style="flex-wrap:wrap"><button class="btn primary" data-go="agentes">${__('Ir a la red de agentes')}</button><button class="btn" data-act="obskipagent">${__('Ahora no')}</button></div>`, 'data-go="agentes"') : ''}
     ${o.steps.agenda ? `<button class="btn sm full" style="margin-top:4px;border:none;color:var(--mut)" data-act="obhide">${__('Ocultar esta guía')}</button>` : ''}</div>`;
   return b;
 }
@@ -3495,6 +3502,7 @@ document.addEventListener('click', async (e) => {
     case 'closelater': LS.set('red.close.later', addDays(today(), 7)); closeSheet(); return render();
     case 'focusoff': LS.set('red.focus.off', true); return render();
     case 'obskip': LS.set('red.ob.avisos', true); return render();
+    case 'obskipagent': LS.set('red.ob.agente', true); return render();
     case 'obhide': LS.set('red.ob.off', true); render(); return toast(__('Guía oculta'), { label: __('Deshacer'), fn: () => { LS.set('red.ob.off', false); render(); } });
     case 'cercpick': S.cercOpen = +d.id || null; render(); if (S.cercOpen && matchMedia('(pointer:fine)').matches) document.getElementById('cq-help')?.focus(); return;
     case 'epdue': { const f = document.getElementById('e-pdue'); if (!f) return; const off = el.classList.contains('on'); f.value = off ? '' : d.v; // tocar la elegida la saca

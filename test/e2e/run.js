@@ -1223,7 +1223,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       };
       const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
       ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /ve tu red, sin nombres/.test(cami.notice) && /lo apagás cuando quieras/.test(cami.notice) && /Los demás miembros no ven tu red/.test(cami.notice), 'la página de la comunidad explica qué ve quien organiza (sin nombres, y se puede apagar) y que los demás no ven nada');
-      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 2').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
+      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 3').count() === 1 && await cami.pg.locator('#w-stand:checked').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
       const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
       ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
       ok((await api('GET', '/api/all')).contacts.filter((c) => c.memberId && (c.tags || []).includes('comunidad')).every((c) => c.closeness === 2), 'en la red de quien organiza quedan como Conocido, en la lista "comunidad"');
@@ -1240,11 +1240,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
       // Cami busca desde la bienvenida; el agente de Dino le pregunta antes, con un link para decidir de un toque
       await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await cami.pg.waitForTimeout(1500);
-      ok(await cami.pg.locator('text=Paso 2 de 2').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1, 'pide algo en la bienvenida y enseguida le propone traer su agenda para ayudar a los demás');
+      ok(await cami.pg.locator('text=Paso 2 de 3').count() === 1 && await cami.pg.locator('#w-self').count() === 1 && /Pedir una referencia/.test(await cami.pg.innerText('.wrap')) && !!(await cami.get('/api/pro')).body.quests[0].standing, 'pide algo en la bienvenida: sin camino a la vista queda en pie, y ve qué más hace su agente');
+      await cami.pg.click('[data-act=pro-welcome-next]'); await cami.pg.waitForTimeout(600);
+      ok(await cami.pg.locator('text=Paso 3 de 3').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1 && (await cami.get('/api/pro')).body.self.on === false, 'después le propone traer su agenda para ayudar a los demás (y si no contó en qué ayuda, no queda prendido nada)');
       await cami.pg.click('[data-act=pro-welcome-done]'); await cami.pg.waitForTimeout(600);
       ok(await cami.pg.evaluate(() => location.hash) === '#/hoy' && (await cami.get('/api/me')).body.welcome === false, '"Más tarde" lo deja en Hoy, y la bienvenida no vuelve');
       await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
-      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: tres pasos hasta su primer pedido');
+      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('.ob:has-text("de 4")').count() === 1 && await cami.pg.locator('.ob [data-act=pro-goself]').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: cuatro pasos, hasta su primer pedido y en qué puede ayudar');
       await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
       ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
@@ -1538,6 +1540,14 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
         const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1800);
         ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('.section:has-text("Agentes de afuera")').count() === 1 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('.section:has-text("Tus credenciales")').count() === 1, 'la red de agentes muestra la semana, los verbos, la puerta, los viajes y las credenciales');
+        // la primera vez: qué más hace tu agente (se va con "Entendido"), y el recorrido pasa por la red de agentes
+        ok(await sp.locator('#pro-news:has-text("Tu agente hace más que buscar")').count() === 1, 'la primera vez en la red de agentes explica qué más hace tu agente');
+        await sp.click('[data-act=pro-news-ok]'); await sp.waitForTimeout(300); await sp.reload(); await sp.waitForTimeout(1500);
+        ok(await sp.locator('#pro-news').count() === 0, 'y no vuelve después de "Entendido"');
+        await sp.evaluate(() => window.RedTour.start()); await sp.waitForTimeout(900); const tseen = [];
+        for (let k = 0; k < 14 && await sp.locator('.tour [data-tour=next]').count(); k++) { await sp.click('.tour [data-tour=next]'); await sp.waitForTimeout(900); tseen.push(await sp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
+        ok(/agentes agentes agentes/.test(tseen.join(' ')) && !/dinamicas|ideas/.test(tseen.join(' ')) && /Tu agente en un minuto/.test(await sp.innerText('.tour-card')), 'con PRO el recorrido muestra la red de agentes, y en la app enfocada no pasa por lo que no tiene (' + tseen.join(' ') + ')');
+        await sp.click('.tour [data-tour=start]'); await sp.waitForTimeout(600); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
         await sp.click('[data-act=pro-verb][data-v=ask]'); await sp.waitForTimeout(300);
         ok(await sp.locator('#fsig[data-verb=ask] #sg-text').count() === 1, 'preguntarle a tu gente se abre desde ahí');
         await sc.close();

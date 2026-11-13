@@ -258,10 +258,25 @@
     if (w.standing) rows.push(n(w.standing, __('1 búsqueda sigue en pie: vuelve a preguntar todos los días'), __('{0} búsquedas siguen en pie: vuelve a preguntar todos los días', w.standing)));
     if (w.answered) rows.push(n(w.answered, __('Contestaste 1 pregunta, oportunidad o referencia'), __('Contestaste {0} preguntas, oportunidades o referencias', w.answered)));
     if (w.sent) rows.push(n(w.sent, __('Mandaste 1 pregunta, oportunidad o pedido de referencia'), __('Mandaste {0} preguntas, oportunidades o pedidos de referencia', w.sent)));
-    let b = `<div class="section">${__('Tu agente esta semana')}</div><div class="card col" style="gap:6px">`;
+    let b = `<div class="section">${__('Tu agente esta semana')}</div><div class="card col" id="pro-week" style="gap:6px">`;
     b += rows.length ? rows.map((r) => `<div class="row small" style="gap:8px;line-height:1.45;align-items:flex-start"><span aria-hidden="true" style="width:6px;height:6px;border-radius:3px;background:var(--teal);flex:none;margin-top:7px"></span><span>${r}</span></div>`).join('') : `<div class="small muted">${__('Semana tranquila: nadie le preguntó nada y no buscaste nada.')}</div>`;
     if (w.trust.length) b += `<div class="tiny muted" style="margin-top:4px">${__('Cambió lo que sabe de:')}</div>` + w.trust.map((t) => `<div class="tiny" style="line-height:1.45">${esc(t.reason)}</div>`).join('');
     return b + `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Últimos 7 días. Solo lo ves vos.')}</div></div>`;
+  }
+
+  // ---------- la primera vez en la red de agentes: qué más hace tu agente ----------
+  // Se ve hasta que tocás "Entendido" (o hasta que usás algo de esto). No vuelve.
+  const newsSeen = () => { try { return localStorage.getItem('red.pro.news') === '1'; } catch (_) { return true; } };
+  function newsCard(P) {
+    if (newsSeen() || (P.signals || []).length || P.quests.some((q) => q.standing)) return '';
+    const li = (t, s) => `<div class="row" style="gap:10px;align-items:flex-start"><span aria-hidden="true" style="width:6px;height:6px;border-radius:3px;background:var(--teal);flex:none;margin-top:8px"></span><span class="small" style="line-height:1.45"><b>${t}</b> <span class="muted">${s}</span></span></div>`;
+    return `<div class="card col" id="pro-news" style="gap:8px;margin-top:12px;border-color:var(--teal)"><b>${__('Tu agente hace más que buscar')}</b>
+      ${li(__('Deja una búsqueda en pie.'), __('Si hoy no hay camino, vuelve a preguntar todos los días.'))}
+      ${li(__('Pregunta, pasa oportunidades y pide referencias.'), __('Con los botones de acá abajo. Les llega solo a quienes corresponde.'))}
+      ${li(__('Avisa por dónde anda tu gente.'), __('Cada uno elige qué viaje contar.'))}
+      ${li(__('Le abre la puerta al asistente de alguien.'), __('Para quien no usa Red: está al final, en Agentes de afuera.'))}
+      <div class="tiny muted" style="line-height:1.45">${__('Lo de siempre no cambia: nadie ve la red de nadie, y cada presentación la decidís vos.')}</div>
+      <button class="btn sm" data-act="pro-news-ok">${__('Entendido')}</button></div>`;
   }
 
   function vAgentes() {
@@ -274,7 +289,8 @@
     <details class="tiny"><summary style="cursor:pointer;color:var(--tx2);padding:4px 0">${__('Para qué es y si apura (opcional)')}</summary><div class="row" style="margin-top:6px;align-items:flex-end"><span class="grow"><label for="q-intent">${__('Para qué')}</label><select id="q-intent"><option value="">${__('No lo digo')}</option>${Object.entries(INTENT).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></span><span class="grow"><label for="q-urg">${__('¿Apura?')}</label><select id="q-urg"><option value="normal">${__('Lo normal')}</option><option value="ya">${URG.ya}</option><option value="sin_apuro">${URG.sin_apuro}</option></select></span></div><div class="muted" style="margin-top:6px;line-height:1.45">${__('Los agentes lo usan para no avisarle a quien no acepta ese tipo de pedido.')}</div></details>
     <button type="submit" class="btn primary" ${P.quota.used >= P.quota.max ? 'disabled' : ''}>${__('Buscar un camino')}</button></form>
     <div class="tiny muted" style="margin-top:6px">${__('{0} Sumás más ayudando a otros.{1}', P.quota.used >= P.quota.max ? __('Usaste tus {0} búsquedas del mes.', P.quota.max) : __('Te quedan {0} de {1} búsquedas este mes.', P.quota.max - P.quota.used, P.quota.max), P.newcomer ? (' ' + __('Como recién empezás, tus búsquedas llegan a un salto; después de tu primera intro llegan a dos.')) : '')}</div>`;
-    b += `<div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap">${['ask', 'pass', 'vouch'].map((v) => `<button class="chip" data-act="pro-verb" data-v="${v}">${VERB[v].name}</button>`).join('')}</div>`;
+    b += newsCard(P);
+    b += `<div class="row" id="pro-verbs" style="margin-top:10px;gap:6px;flex-wrap:wrap">${['ask', 'pass', 'vouch'].map((v) => `<button class="chip" data-act="pro-verb" data-v="${v}">${VERB[v].name}</button>`).join('')}</div>`;
     b += pulseBlock(P) + readyBlock() + weekBlock(P);
     const sigs = P.sigs || [];
     if (P.inbox.length + sigs.length) b += `<div class="section">${__('Para vos · {0}', P.inbox.length + sigs.length)}</div>` + P.inbox.map(inboxCard).join('') + sigs.map(sigCard).join('');
@@ -295,27 +311,38 @@
   }
   window.vAgentes = vAgentes;
 
-  // ---------- la primera vez: pedir algo en menos de un minuto ----------
+  // ---------- la primera vez: tres pasos, un par de minutos ----------
   // Quien se suma a una instalación con PRO arranca acá: 1) a quién necesita llegar (el pedido sale ya, a los agentes de
-  // su gente), 2) traer su agenda, para que su agente también pueda ayudar a los demás. Se ve una vez.
+  // su gente; si hoy no hay camino queda en pie), 2) en qué puede ayudar él y qué más hace su agente (preguntar, pasar una
+  // oportunidad, pedir una referencia, el resumen de la semana), 3) traer su agenda, para que su agente también pueda
+  // ayudar a los demás. Se ve una vez.
   const EXAMPLES = [__('Alguien que haya levantado una ronda seed'), __('Un abogado que sepa de startups'), __('Alguien que trabaje en logística en México')];
+  const ALSO = [[__('Hacerle una pregunta a tu gente'), __('Le llega solo a quienes más pueden saber. Contesta quien quiere.')], [__('Pasar una oportunidad'), __('Un puesto, un cliente, una convocatoria: le llega a quien le sirve a él o a alguien de su red.')], [__('Pedir una referencia'), __('Alguien de tu gente responde por vos ante quien vos digas. Nadie puede preguntar por otro.')], [__('Contarte qué hizo'), __('Cada semana: cuántas veces le preguntaron y qué presentaciones salieron. Solo lo ves vos.')]];
   function vBienvenida() {
     const W = S.welcomeStep || { step: 1 }; const P = S.pro; const first = firstName(S.me.name || '');
     if (!P) loadPro();
-    const reach = P ? P.peersTotal || (P.peers || []).length : 0;
+    const reach = P ? P.peersTotal || (P.peers || []).length : 0; const eyebrow = (n) => `<div class="eyebrow" style="margin-top:12px">${__('Paso {0} de 3', n)}</div>`;
     let b = '';
     if (W.step === 1) {
-      b += `<div class="eyebrow" style="margin-top:12px">${__('Paso 1 de 2')}</div><h1 style="font-size:26px;margin:6px 0 8px">${first ? __('Hola, {0}. ¿A quién necesitás llegar?', esc(first)) : __('¿A quién necesitás llegar?')}</h1>
+      b += `${eyebrow(1)}<h1 style="font-size:26px;margin:6px 0 8px">${first ? __('Hola, {0}. ¿A quién necesitás llegar?', esc(first)) : __('¿A quién necesitás llegar?')}</h1>
       <p class="sub">${reach ? __('Tu pedido les llega a los agentes de {0} de {1}. Nadie ve la red de nadie: si alguien tiene un camino, te avisa.', plural(reach, __('persona'), __('personas')), P.community ? __('tu comunidad') : __('tu gente')) : __('Tu pedido les llega a los agentes de tu gente de confianza. Nadie ve la red de nadie: si alguien tiene un camino, te avisa.')}</p>
       <form id="fwelcome" class="col"><textarea id="w-need" style="min-height:84px" maxlength="300" placeholder="${__('Ej: alguien que haya abierto operación en México, idealmente fintech')}" aria-label="${__('A quién necesitás llegar')}"></textarea>
       <div class="row" style="flex-wrap:wrap;gap:6px">${EXAMPLES.map((x) => `<button type="button" class="chip" data-act="pro-welcome-ex" data-v="${esc(x)}">${esc(x)}</button>`).join('')}</div>
+      <label class="check" style="margin:0;padding:0"><input type="checkbox" id="w-stand" checked><span class="small">${__('Si hoy no hay camino, que quede en pie')}<br><span class="tiny muted">${__('Tu agente vuelve a preguntar una vez por día, hasta 90 días, y te avisa.')}</span></span></label>
       <button type="submit" class="btn primary">${__('Buscar un camino')}</button></form>
       <button class="btn full" style="margin-top:8px" data-act="pro-welcome-skip">${__('Ahora no')}</button>`;
-    } else {
+    } else if (W.step === 2) {
       const q = W.quest; const n = q ? q.offers.filter((o) => o.state === 'disponible').length : 0;
-      b += `<div class="eyebrow" style="margin-top:12px">${__('Paso 2 de 2')}</div><h1 style="font-size:26px;margin:6px 0 8px">${q ? (n ? __('Ya apareció {0}', plural(n, __('un camino'), __('caminos'))) : __('Listo: tu pedido está en camino')) : __('Cuando necesites llegar a alguien, pedilo en la red de agentes')}</h1>
-      <p class="sub">${q ? (n ? __('Lo ves en la red de agentes: elegís un camino y quien te conecta tiene 48 horas para contestar.') : __('Les preguntamos a los agentes de tu gente. Si alguien tiene un camino, te llega un aviso.')) : __('Está en Conectar y en el menú, cuando quieras.')}</p>
-      <div class="card col" style="margin-top:14px"><b>${__('Ayudá a los demás: traé tu agenda')}</b><div class="small" style="line-height:1.5">${__('Tu agente solo puede responder por la gente que cargues. Cuando alguien busque algo que tu red tiene, te pregunta a vos antes de decir nada, y nunca muestra a quién tenés.')}</div>
+      b += `${eyebrow(2)}<h1 style="font-size:26px;margin:6px 0 8px">${q ? (n ? __('Ya apareció {0}', plural(n, __('un camino'), __('caminos'))) : q.standing ? __('Listo: tu pedido quedó en pie') : __('Listo: tu pedido está en camino')) : __('Tu agente también trabaja cuando no buscás')}</h1>
+      <p class="sub">${q ? (n ? __('Lo ves en la red de agentes: elegís un camino y quien te conecta tiene 48 horas para contestar.') : q.standing ? __('Les preguntamos a los agentes de tu gente, y tu agente vuelve a preguntar todos los días. Si aparece un camino, te llega un aviso.') : __('Les preguntamos a los agentes de tu gente. Si alguien tiene un camino, te llega un aviso.')) : __('Cuando necesites llegar a alguien, pedilo en la red de agentes. Mientras tanto:')}</p>
+      <div class="card col" style="margin-top:14px"><b>${__('Que te encuentren a vos')}</b><div class="small" style="line-height:1.5">${__('Contá en una línea en qué podés ayudar. Cuando alguien busque eso, o haya una pregunta u oportunidad para vos, tu agente te avisa. Te pregunta antes de decir nada.')}</div>
+      <label for="w-self" class="tiny">${__('En qué podés ayudar vos (opcional)')}</label><input id="w-self" maxlength="200" value="${esc((P && P.self && P.self.text) || '')}" placeholder="${__('Ej: diseño de producto para fintech, armar equipos de ventas B2B')}"></div>
+      <div class="section">${__('Tu agente también puede')}</div><div class="card col" style="gap:10px">${ALSO.map(([t, s]) => `<div class="row" style="gap:10px;align-items:flex-start"><span aria-hidden="true" style="width:6px;height:6px;border-radius:3px;background:var(--teal);flex:none;margin-top:8px"></span><span class="small" style="line-height:1.45"><b>${t}</b><br><span class="muted">${s}</span></span></div>`).join('')}</div>
+      <button class="btn primary full" style="margin-top:12px" data-act="pro-welcome-next">${__('Seguir')}</button>`;
+    } else {
+      b += `${eyebrow(3)}<h1 style="font-size:26px;margin:6px 0 8px">${__('Ayudá a los demás: traé tu agenda')}</h1>
+      <p class="sub">${__('Tu agente solo puede responder por la gente que cargues. Cuando alguien busque algo que tu red tiene, te pregunta a vos antes de decir nada, y nunca muestra a quién tenés.')}</p>
+      <div class="card col" style="margin-top:14px"><div class="small" style="line-height:1.5">${__('Desde Google, iCloud, LinkedIn o el teléfono. Se queda en tu red: no se comparte.')}</div>
       <button class="btn primary" data-act="pro-welcome-import">${__('Traer mi agenda')}</button></div>
       <button class="btn full" style="margin-top:8px" data-act="pro-welcome-done">${__('Más tarde')}</button>`;
     }
@@ -344,7 +371,13 @@
     if (e.target.id === 'fwelcome') {
       e.preventDefault(); const need = document.getElementById('w-need').value.trim(); if (!need) return toast(__('Contá a quién necesitás llegar'));
       const btn = e.target.querySelector('button[type=submit]'); btn.disabled = true;
-      try { const r = await api('POST', '/api/pro/quest', { need }); await refresh(); S.welcomeStep = { step: 2, quest: (S.pro.quests || []).find((q) => q.id === r.id) || null }; render(); }
+      try {
+        const stand = document.getElementById('w-stand')?.checked; const r = await api('POST', '/api/pro/quest', { need }); await refresh();
+        let q = (S.pro.quests || []).find((x) => x.id === r.id) || null;
+        // sin un camino a la vista, queda en pie: el primer pedido no termina en un "no hay nadie"
+        if (stand && q && !q.standing && !q.offers.some((o) => o.state === 'disponible')) { await api('POST', `/api/pro/quest/${q.id}/standing`, { on: true }).catch(() => {}); await refresh(); q = (S.pro.quests || []).find((x) => x.id === r.id) || q; }
+        S.welcomeStep = { step: 2, quest: q }; render(); window.scrollTo(0, 0);
+      }
       catch (err) { toast(err.message); btn.disabled = false; }
       return;
     }
@@ -382,8 +415,15 @@
     try {
       switch (a) {
         case 'pro-reload': S.proErr = ''; return refresh();
+        case 'pro-goself': go('agentes'); await loadPro(); return setTimeout(() => { const t = document.getElementById('pro-self-text'); if (t) { t.scrollIntoView({ block: 'center' }); t.focus({ preventScroll: true }); } }, 400);
+        case 'pro-news-ok': try { localStorage.setItem('red.pro.news', '1'); } catch (_) {} return render();
         case 'pro-welcome-ex': { const t = document.getElementById('w-need'); if (t) { t.value = d.v; t.focus(); } return; }
-        case 'pro-welcome-skip': S.welcomeStep = { step: 2, quest: null }; return render();
+        case 'pro-welcome-skip': S.welcomeStep = { step: 2, quest: null }; render(); return window.scrollTo(0, 0);
+        case 'pro-welcome-next': { // lo que contó de sí queda prendido: así le llega lo que es para él
+          const text = String(document.getElementById('w-self')?.value || '').trim(); el.disabled = true;
+          if (text.length >= 3) await api('PUT', '/api/pro/settings', { self: { on: true, text } }).then(refresh).catch(() => {});
+          S.welcomeStep = { ...(S.welcomeStep || {}), step: 3 }; render(); return window.scrollTo(0, 0);
+        }
         case 'pro-welcome-import': return welcomeDone('importar');
         case 'pro-welcome-done': return welcomeDone('hoy');
         case 'pro-open': return sheetInbox(+d.i);
