@@ -99,3 +99,18 @@ test('red de agentes: el "Busca: …" guardado en la intro se lee en el idioma d
   assert.strictEqual(A.introWhy('Te va a servir conocerla', i18n.to('en')), 'Te va a servir conocerla');
   assert.strictEqual(A.introWhy(undefined, i18n.to('en')), '');
 });
+
+test('los porqués que se guardan (un camino o un pedido que no se hizo) tienen traducción y se leen en el idioma de quien mira', () => {
+  i18n.load('en', en);
+  const keys = [];
+  for (const f of ['server.js', 'agents.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+    for (const m of src.matchAll(/\bwhy(?::| =) (?:[^';\n]*\? '(?:[^'\\]|\\.)*' : )?'((?:[^'\\]|\\.)+)'/g)) keys.push([f, (0, eval)("'" + m[1] + "'")]);
+    for (const m of src.matchAll(/\bwhy: [^';\n]*\? '((?:[^'\\]|\\.)+)' :/g)) keys.push([f, (0, eval)("'" + m[1] + "'")]);
+  }
+  assert.ok(keys.length >= 16, 'encuentra los porqués del código: ' + keys.length);
+  assert.deepStrictEqual(keys.filter(([, k]) => !(k in en)).map(([f, k]) => f + ': ' + k), []);
+  for (const [, k] of keys) assert.notStrictEqual(i18n.resolveAll(i18n.tx(k), 'en'), k, k);
+  assert.strictEqual(i18n.resolveAll({ why: i18n.tx('No contestaron a tiempo.') }, 'en').why, "They didn't answer in time.");
+  assert.strictEqual(i18n.resolveAll({ why: i18n.tx('No contestaron a tiempo.') }, 'es').why, 'No contestaron a tiempo.');
+});

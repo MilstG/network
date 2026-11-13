@@ -884,6 +884,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,availUntil}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
+        ok((await (await fetch(U + 'api/pro', { headers: { cookie: cookie + '; red_lang=en' } })).json()).quests.find((q) => /vitrales/.test(q.need)).offers[0].why === 'That path is no longer available.', 'y el porqué se lee en inglés con la app en inglés');
         await drop('alguien que haga vitrales artesanales');
         const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });

@@ -799,7 +799,8 @@ async function syncExtAsk(a) {
   await saveExtAsk(a); return true;
 }
 // Lo que ve cada uno: los pedidos que le hicieron (con el nombre de su contacto) y los que hizo (sin nombre hasta que se hace)
-async function extAskState(me) {
+// El porqué de un pedido que no se hizo se guarda en español y se muestra en el idioma de quien mira
+async function extAskState(me, __ = i18n.to('es')) {
   const all = await extAsks(); const inbox = [], mine = [];
   for (const a of all.filter((x) => x.from === me || x.to === me)) {
     await syncExtAsk(a);
@@ -807,7 +808,7 @@ async function extAskState(me) {
       const c = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [a.pid])).rows[0]?.data;
       inbox.push({ id: a.id, from: await userName(a.from), why: a.why || '', who: { id: a.pid, name: c?.name || '' }, at: a.at });
     }
-    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: a.why || '', revealed: a.revealed || '', at: a.at });
+    if (a.from === me && Date.now() - Date.parse(a.at) < 60 * 864e5) mine.push({ id: a.id, member: a.to, k: a.k, to: await userName(a.to), desc: a.desc, state: a.state, why: ['rechazada', 'vencida'].includes(a.state) ? __(a.why || '') : a.why || '', revealed: a.revealed || '', at: a.at });
   }
   return { inbox, mine };
 }
@@ -1607,7 +1608,7 @@ app.get('/api/all', async (req, res, next) => {
     KINDS.forEach((k) => (out[k + 's'] = d[k]));
     out.trash = d.trash.map((c) => ({ id: c.id, name: c.name, rubros: c.rubros || [], deletedAt: c.deletedAt }));
     const mem = await membersFor(); out.membersKey = mem.key; if (req.query.mk !== mem.key) out.members = mem.list; // solo viajan si cambiaron
-    out.extAsks = await extAskState(uidNow()); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
+    out.extAsks = await extAskState(uidNow(), req.__); // pedidos de intro en la red extendida: los que te hicieron y los que hiciste
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');

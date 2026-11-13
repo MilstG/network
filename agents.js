@@ -482,7 +482,8 @@ module.exports = function makeAgents(d) {
     const first = firstOf(o); const name = ctx.P.get(first)?.name || 'alguien';
     const hops = (o.via ? o.via.length : 0) + 1 + (o.far ? 1 : 0);
     const out = { id: o.id, state: o.state, strength: o.strength, hops, deadline: o.deadline || null, revealed: o.revealed || null, why: o.why || '' };
-    if (forRemote) return out;
+    if (forRemote) return out; // entre redes viaja en español, que es la clave
+    if (o.why) out.why = tx(o.why); // se guarda en español; quien mira lo lee en su idioma
     if (o.self) out.self = true; // puede ayudar la persona misma, no alguien de su red
     const row = ctx.L.get(q.from + '>' + first); const topic = topicFor(q.need, Object.keys((row && row.topics) || {}));
     const trust = trustOf(row, { topic });
