@@ -253,7 +253,7 @@ module.exports = function makeAgents(d) {
     await save('trust', row.id, row);
   }
   // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
-  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
+  const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number), friends: (u.friends || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   // self: lo que cada uno cuenta de sí (en qué puede ayudar). Lo escribe la persona, está apagado hasta que lo prende y
   // nunca mira sus contactos: sirve para que le llegue lo que la busca a ella.
   const prefs = (node) => runAs(uidOf(node), async () => { const sf = (await getSetting('agentSelf')) || {}; return { mode: (await getSetting('agentMode')) || 'ask', hops: (await getSetting('agentHops')) !== false, sales: !!(await getSetting('agentSales')), self: { on: !!sf.on, text: String(sf.text || '') } }; });
@@ -268,6 +268,8 @@ module.exports = function makeAgents(d) {
     if (uid !== 0 && me.community && !me.hosted) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && v.community && !v.hosted) out.push(k); });
     const mine = new Set(me.comms || []);
     if (uid !== 0 && mine.size) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && !out.includes(k) && (v.comms || []).some((c) => mine.has(c))) out.push(k); });
+    // gente de confianza: a quien invitaste, o quien te invitó, uno por uno
+    (me.friends || []).forEach((f) => { const k = U(f); if (f && k !== node && P.get(k)?.active && !out.includes(k)) out.push(k); });
     P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid) out.push(k); });
     return out;
   }

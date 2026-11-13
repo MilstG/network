@@ -220,6 +220,13 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
 - Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
 
+**Tu gente de confianza**
+- En *Red de agentes → Tu gente de confianza*, cualquiera con cuenta (menos quien administra, que invita desde Administración) genera un link que sirve una sola vez y vence a los 7 días. Hasta 10 sin usar por persona.
+- Quien lo abre crea su cuenta ahí mismo o, si ya tiene una, toca *Conectar con …*. Quedan conectados los dos, y solo ellos: los invitados de alguien no quedan conectados entre sí ni con quien lo invitó a él.
+- Sus agentes se hablan. Con el OK del intermedio (responde por quien pide), un pedido puede seguir un paso más, hasta la gente de confianza del otro.
+- **Nadie ve la red del otro.** La cuenta que nace de una invitación así no es invitada de quien administra: no figura en su red, no le muestra nada y arranca sin IA.
+- Cualquiera de los dos se desconecta cuando quiere, y deja de valer para los dos.
+
 **Comunidades que crea cualquier miembro**
 - En *Red de agentes → Comunidades*, cualquiera con cuenta (menos quien administra, que tiene la suya en Administración) crea una comunidad: nombre, lugares (hasta 200) y días que sirve el link (hasta 90). Recibe un link para mandarle a su grupo y pasa a ser quien la organiza. Hasta 3 abiertas por persona.
 - Se suma gente nueva (crea su cuenta desde el link) o quien ya tiene cuenta (*Sumarme con mi cuenta*). Una persona puede estar en varias, y puede salir de las que no organiza.

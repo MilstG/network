@@ -54,7 +54,32 @@ button:disabled{opacity:.6}
     // miembros nadie ve la red de nadie: solo se hablan los agentes.
     var h1 = esc(String(d.host || '').split(/\s+/)[0]);
     // Comunidad creada por un miembro: nadie ve la red de nadie (quien organiza ve solo cuentas). Con cuenta, se suma de un toque.
-    if (com && d.hosted) {
+    // Invitación de alguien de confianza: quedan conectados solo ustedes dos; nadie ve la red del otro.
+    if (d.friend) {
+      var fnotice = `<div class="card"><h2>${__('Antes de empezar, leé esto')}</h2>`
+        + `<div class="pt a">${__('<b>Sus agentes se hablan</b>Cuando uno de los dos necesita llegar a alguien, su agente le pregunta al del otro. La respuesta es solo "hay un camino", y antes te pregunta.')}</div>`
+        + `<div class="pt b">${__('<b>Nadie ve la red del otro</b>Ni vos la suya ni al revés. Presentar a alguien siempre lo decidís vos, y la persona presentada también tiene que decir que sí.')}</div>`
+        + `<div class="pt c">${__('<b>Un paso más, con tu OK</b>Si respondés por quien te invitó, su pedido puede llegar a tu gente de confianza. Y te desconectás cuando quieras.')}</div>`
+        + `<div class="foot">${d.sealed ? __('Tus datos se guardan cifrados en el servidor de {0}. Quien administra ese servidor tiene la llave, así que tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', h1) : __('Tus datos se guardan en el servidor de {0}, sin cifrar. Quien administra ese servidor tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', h1)}</div></div>`;
+      var fhead = `<div class="eyebrow">${__('Invitación personal')}</div><h1>${__('{0} te invita a conectar sus agentes', from)}</h1><p>${__('Red es tu red de contactos con un agente que pregunta por vos. Con esta invitación, tu agente y el de {0} se ayudan a llegar a quien necesiten.', f1)}</p>`;
+      if (d.member) { m.innerHTML = fhead + `<div class="card"><p style="margin:0">${__('Ya están conectados.')}</p></div><form id="f"><button type="button" id="go">${__('Abrir Red')}</button></form>`; document.getElementById('go').addEventListener('click', function () { location.href = '/#/agentes'; }); return; }
+      if (d.canJoin) {
+        m.innerHTML = fhead + fnotice + `<form id="f" novalidate><button type="button" id="joinme">${__('Conectar con {0}', f1)}</button><div id="msg" role="alert"></div></form>`;
+        document.getElementById('joinme').addEventListener('click', function () {
+          var b = document.getElementById('joinme'), msg2 = document.getElementById('msg'); b.disabled = true; msg2.textContent = '';
+          fetch('/api/friends/accept', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ token: token }) })
+            .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); })
+            .then(function () { location.href = '/#/agentes'; }).catch(function (err) { msg2.textContent = err.message; b.disabled = false; });
+        });
+        return;
+      }
+      m.innerHTML = fhead + fnotice
+        + `<form id="f" novalidate><label class="chk"><input type="checkbox" id="ok"><span>${__('Leí y acepto cómo funciona')}</span></label>`
+        + `<label for="name">${__('Tu nombre')}</label><input type="text" id="name" autocomplete="name" value="">`
+        + `<label for="email">${__('Tu mail (con este entrás)')}</label><input type="email" id="email" autocomplete="username" inputmode="email">`
+        + `<label for="pw">${__('Elegí una contraseña (8 caracteres o más)')}</label><input type="password" id="pw" autocomplete="new-password">`
+        + `<button type="submit">${__('Crear mi cuenta y conectar')}</button><div id="msg" role="alert"></div></form>`;
+    } else if (com && d.hosted) {
       var notice = `<div class="card"><h2>${__('Antes de empezar, leé esto')}</h2>`
         + `<div class="pt a">${__('<b>Nadie ve tu red en la app</b>Ni quien organiza ni los demás miembros ven tus contactos. Cuando alguien busca a una persona, tu agente solo puede contestar "hay un camino", y antes te pregunta.')}</div>`
         + `<div class="pt b">${__('<b>Vos decidís</b>Presentar a alguien siempre lo decidís vos, con un toque, y la persona presentada también tiene que decir que sí. Recién ahí se comparten los nombres.')}</div>`

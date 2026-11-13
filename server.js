@@ -437,7 +437,7 @@ const sharesNames = (u) => !!u && u.names === true;
 // Quien entra con el link de la comunidad le muestra su red a quien organiza, como con una invitación personal (sin
 // nombres), pero la puede dejar de mostrar en Tu cuenta (netShare: false) y volver a prenderla. A los otros miembros no
 // se la muestra nunca. Con una invitación personal se comparte siempre, como dice ese aviso.
-const sharesNet = (u) => !!u && !(u.community && u.netShare === false);
+const sharesNet = (u) => !!u && !u.hosted && !(u.community && u.netShare === false); // hosted: no es invitado de quien administra, no le muestra nada
 const userRow = (r) => (r ? { id: r.id, ...r.data, createdAt: r.created_at } : null);
 async function allUsers() { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' ORDER BY id`); return rows.map(userRow); }
 async function userById(id) { const { rows } = await gq(`SELECT * FROM items WHERE kind='user' AND id=$1`, [+id || 0]); return userRow(rows[0]); }
@@ -516,6 +516,20 @@ async function createComm(uid, b) {
   await addComm(uid, id);
   return { id, name, path: '/sumate/' + token };
 }
+// ---------- invitar a alguien de confianza ----------
+// Cualquiera con cuenta manda un link que sirve una vez: quien lo acepta (con cuenta nueva o con la que ya tiene) queda
+// conectado con quien invitó, y solo con esa persona: sus agentes se hablan, y nadie ve la red de nadie. Queda anotado en
+// la cuenta de los dos (friends). Quien administra sigue invitando desde Administración, con sus reglas de siempre.
+const FRIEND_OPEN = 10, FRIEND_DAYS = 7;
+const setFriends = async (uid, fn) => { const u = await userById(uid); if (u) await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [uid, { friends: fn((u.friends || []).map(Number)) }]); };
+const connectFriends = async (a, b) => { await setFriends(a, (xs) => [...new Set([...xs, +b])]); await setFriends(b, (xs) => [...new Set([...xs, +a])]); };
+const friendInvitesOf = async (uid) => (await gq(`SELECT id, data FROM items WHERE kind='invite' AND (data->>'friend')::boolean IS TRUE AND (data->>'owner')::int = $1 AND NOT (data ? 'usedAt') ORDER BY id DESC`, [uid])).rows.filter((r) => Date.parse(r.data.expiresAt) > Date.now());
+async function friendsFor(uid) {
+  if (!uid) return null;
+  const u = await userById(uid); const users = await allUsers(); const ids = new Set((u && u.friends) || []);
+  return { friends: users.filter((x) => ids.has(x.id) && x.status === 'active').map((x) => ({ id: x.id, name: x.name })),
+    invites: (await friendInvitesOf(uid)).map((r) => ({ id: r.id, expiresAt: r.data.expiresAt, path: r.data.sealed ? '/sumate/' + sealer.open(r.data.sealed) : '' })), limits: { open: FRIEND_OPEN, days: FRIEND_DAYS } };
+}
 const ownedComm = async (uid, id) => { const r = (await gq(`SELECT id, data FROM items WHERE kind='invite' AND id=$1 AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $2`, [+id || 0, uid])).rows[0]; if (!r) throw Object.assign(new Error('Esa comunidad no es tuya'), { status: 404 }); return r; };
 // Quien se suma desde una presentación de la red de agentes (via = el token de su link /si/): queda anotado en la búsqueda
 // (para el pulso) y en la red de quien lo presentó; en su red nueva ya están quien lo presentó y quien lo buscaba.
@@ -580,7 +594,8 @@ app.get('/api/public/invite/:token', async (req, res, next) => {
     // creada por un miembro: la organiza esa persona, nadie ve la red de nadie, y los datos quedan en este servidor
     const owner = inv.owner != null ? await userById(+inv.owner) : null; const who = inv.owner != null ? await authed(req) : null;
     res.json({ from: owner ? owner.name : await hostName(), name: inv.community ? viaName : inv.name || '', community: inv.community ? inv.name || '' : '', sealed: sealer.on,
-      ...(inv.owner != null ? { hosted: true, host: await hostName(), canJoin: !!(who && who.uid), member: !!(who && who.uid && ((who.user && who.user.comms) || []).includes(inv.id)) } : {}) }); } catch (e) { next(e); }
+      ...(inv.owner != null ? { hosted: true, host: await hostName(), canJoin: !!(who && who.uid) && !(inv.friend && who.uid === +inv.owner), member: !!(who && who.uid && (inv.friend ? ((who.user && who.user.friends) || []).includes(+inv.owner) : ((who.user && who.user.comms) || []).includes(inv.id))) } : {}),
+      ...(inv.friend ? { friend: true } : {}) }); } catch (e) { next(e); }
 });
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
@@ -620,19 +635,21 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
       ? await gq(`UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(COALESCE((data->>'uses')::int, 0) + 1)), updated_at = now() WHERE id=$1 AND kind='invite' AND COALESCE((data->>'uses')::int, 0) < (data->>'max')::int RETURNING id`, [inv.id])
       : await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, now]);
     if (!claim.rows[0]) return res.status(409).json({ error: inv.community ? 'La comunidad ya está completa' : 'Esta invitación ya se usó' });
-    let uid = null; const hosted = !!inv.community && inv.owner != null; const owner = hosted ? await userById(+inv.owner) : null;
+    let uid = null; const hosted = (!!inv.community || !!inv.friend) && inv.owner != null; const owner = hosted ? await userById(+inv.owner) : null;
+    if (inv.friend && (!owner || owner.status !== 'active')) return res.status(404).json({ error: 'Esta invitación ya no sirve. Pedile otra a quien te invitó.' });
     try {
       const salt = crypto.randomBytes(16).toString('hex');
       // de una comunidad: su red no se comparte con nadie; solo su agente contesta "hay un camino"
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true, communityName: inv.name || '' } : {}), ...(hosted ? { hosted: true, comms: [inv.id], netShare: false, aiCap: 0 } : {}) }])).rows[0].id;
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true, communityName: inv.name || '' } : {}), ...(hosted ? { hosted: true, ...(inv.friend ? { friends: [+inv.owner] } : { comms: [inv.id] }), netShare: false, vig: false, aiCap: 0 } : {}) }])).rows[0].id;
       await ensureSchema(uid);
       const hostCard = hosted ? null : await hostContactData();
       // de una comunidad creada por un miembro: su primer contacto es quien la organiza, y no figura en la red de quien administra
-      if (hosted) await runAs(uid, async () => { if (owner) await insert('contact', { name: owner.name, closeness: 2, peerNode: 'u' + owner.id, metAt: localDate(), notes: `Organiza ${inv.name || 'la comunidad'}.`, source: 'comunidad', methods: [], rubros: [] }); await setSetting('myName', name); await setSetting('agentMode', 'ask'); });
+      if (hosted) await runAs(uid, async () => { if (owner) await insert('contact', { name: owner.name, closeness: inv.friend ? 3 : 2, peerNode: 'u' + owner.id, metAt: localDate(), notes: inv.friend ? 'Te invitó a Red.' : `Organiza ${inv.name || 'la comunidad'}.`, source: inv.friend ? 'invitacion' : 'comunidad', methods: [], rubros: [] }); await setSetting('myName', name); await setSetting('agentMode', 'ask'); });
       else await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: inv.community ? 2 : 4, metAt: localDate(), host: true, notes: inv.community ? `Organiza ${inv.name || 'la comunidad'}.` : 'Te invitó a Red.' }); await setSetting('myName', name); if (inv.community) await setSetting('agentMode', 'ask'); });
       if (!hosted) { const contactId = await runAs(0, () => linkMember(uid, inv.contactId, name, email, !!inv.community));
         await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [uid, { contactId }]); }
       if (!inv.community) await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1`, [inv.id, { usedBy: uid }]);
+      if (inv.friend) await setFriends(+inv.owner, (xs) => [...new Set([...xs, uid])]);
     } catch (e) {
       if (uid) { await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]).catch(() => {}); await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]).catch(() => {}); await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`).catch(() => {}); }
       await gq(inv.community ? `UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(GREATEST(0, COALESCE((data->>'uses')::int, 1) - 1))) WHERE id=$1 AND kind='invite'` : `UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
@@ -640,7 +657,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     }
     if (inv.community && b.via) await joinedFromIntro(uid, String(b.via), name).catch((e) => console.error('sumarse desde una intro', e.message));
     await startSession(req, res, uid);
-    if (hosted) { if (owner) runAs(owner.id, () => pushAll({ title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/agentes' })).catch(() => {}); return res.json({ ok: true }); }
+    if (hosted) { if (owner) runAs(owner.id, () => pushAll(inv.friend ? { title: tx('{0} aceptó tu invitación', name), body: tx('Sus agentes ya se hablan. Nadie ve la red del otro.'), url: '/#/agentes' } : { title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/agentes' })).catch(() => {}); return res.json({ ok: true }); }
     runAs(0, async () => { scheduleTagging(); await pushAll(inv.community ? { title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/admin' } : { title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -1263,6 +1280,8 @@ async function deleteUser(uid) {
   await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]);
   await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`);
   await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]);
+  for (const x of await allUsers()) if ((x.friends || []).map(Number).includes(uid)) await setFriends(x.id, (xs) => xs.filter((y) => y !== uid));
+  await gq(`DELETE FROM items WHERE kind='invite' AND (data->>'friend')::boolean IS TRUE AND (data->>'owner')::int = $1 AND NOT (data ? 'usedAt')`, [uid]);
   // las comunidades que organizaba: su link deja de servir (quienes se sumaron siguen conectados entre sí)
   await gq(`UPDATE items SET data = data || '{"revoked": true}'::jsonb WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid]);
   netCache.delete(uid); tstates.delete(uid); seenAt.delete(uid);
@@ -1642,7 +1661,7 @@ agents = makeAgents({ gq, runAs, pool, insert, getSetting, setSetting, adminSett
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
 const pro = (fn) => async (req, res, next) => { try { res.json(await fn(req)); } catch (e) { next(e); } };
-app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS } } : st; }));
+app.get('/api/pro', pro(async (req) => { rememberOrigin(req); const st = await agents.stateFor(uidNow()); return st.enabled && uidNow() ? { ...st, comms: await commsFor(uidNow()), commLimits: { perOwner: COMM_PER_OWNER, max: COMM_MAX, days: COMM_DAYS }, trusted: await friendsFor(uidNow()) } : st; }));
 // Comunidades que crea cualquier miembro (quien administra tiene la suya en Administración)
 const memberOnly = (req, res, next) => (uidNow() ? next() : res.status(400).json({ error: 'Quien administra crea su comunidad desde Administración' }));
 app.post('/api/comms', proOn, memberOnly, pro((req) => createComm(uidNow(), req.body || {})));
@@ -1664,6 +1683,29 @@ app.post('/api/comms/:id/link', proOn, memberOnly, pro(async (req) => {
   await gq(`UPDATE items SET data = (data - 'revoked') || $2::jsonb, updated_at = now() WHERE id=$1`, [r.id, { hash: sha256(token), sealed: sealer.seal(token), expiresAt: new Date(Date.now() + days * 864e5).toISOString() }]);
   return { ok: true, path: '/sumate/' + token };
 }));
+// Invitar a alguien de confianza: un link de un solo uso
+app.post('/api/friends/invite', proOn, memberOnly, pro(async () => {
+  if ((await friendInvitesOf(uidNow())).length >= FRIEND_OPEN) throw Object.assign(new Error(`Tenés ${FRIEND_OPEN} invitaciones sin usar. Anulá alguna para mandar otra.`), { status: 409 });
+  const token = crypto.randomBytes(24).toString('base64url'); const now = Date.now();
+  const id = (await gq(`INSERT INTO items(kind,data) VALUES ('invite',$1) RETURNING id`, [{ hash: sha256(token), sealed: sealer.seal(token), friend: true, owner: uidNow(), createdAt: new Date(now).toISOString(), expiresAt: new Date(now + FRIEND_DAYS * 864e5).toISOString() }])).rows[0].id;
+  return { id, path: '/sumate/' + token };
+}));
+app.delete('/api/friends/invite/:id', proOn, memberOnly, pro(async (req) => { await gq(`DELETE FROM items WHERE id=$1 AND kind='invite' AND (data->>'friend')::boolean IS TRUE AND (data->>'owner')::int = $2 AND NOT (data ? 'usedAt')`, [+req.params.id || 0, uidNow()]); return { ok: true }; }));
+// aceptar con la cuenta que ya tenés
+app.post('/api/friends/accept', proOn, memberOnly, pro(async (req) => {
+  const inv = await inviteByToken(String((req.body || {}).token || '')); if (!inv || !inv.friend || inv.owner == null) throw Object.assign(new Error('Este link ya no sirve.'), { status: 404 });
+  const me = await userById(uidNow()); const owner = await userById(+inv.owner);
+  if (!owner || owner.status !== 'active') throw Object.assign(new Error('Este link ya no sirve.'), { status: 404 });
+  if (owner.id === me.id) throw Object.assign(new Error('Esta invitación es tuya: mandásela a otra persona.'), { status: 400 });
+  if ((me.friends || []).map(Number).includes(owner.id)) return { ok: true, name: owner.name, already: true };
+  const claim = await gq(`UPDATE items SET data = data || $2::jsonb, updated_at = now() WHERE id=$1 AND kind='invite' AND NOT (data ? 'usedAt') RETURNING id`, [inv.id, { usedAt: new Date().toISOString(), usedBy: me.id }]);
+  if (!claim.rows[0]) throw Object.assign(new Error('Esta invitación ya se usó'), { status: 409 });
+  await connectFriends(owner.id, me.id);
+  runAs(owner.id, () => pushAll({ title: tx('{0} aceptó tu invitación', me.name), body: tx('Sus agentes ya se hablan. Nadie ve la red del otro.'), url: '/#/agentes' })).catch(() => {});
+  return { ok: true, name: owner.name };
+}));
+// desconectarse: cualquiera de los dos, cuando quiera
+app.delete('/api/friends/:uid', proOn, memberOnly, pro(async (req) => { const other = +req.params.uid || 0; await setFriends(uidNow(), (xs) => xs.filter((x) => x !== other)); await setFriends(other, (xs) => xs.filter((x) => x !== uidNow())); return { ok: true }; }));
 // salir de una comunidad (quien la organiza no puede: es suya)
 app.post('/api/comms/:id/leave', proOn, memberOnly, pro(async (req) => {
   const id = +req.params.id || 0; const r = (await gq(`SELECT data FROM items WHERE kind='invite' AND id=$1`, [id])).rows[0];
