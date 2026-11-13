@@ -38,7 +38,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   // fuera de la app: la API, los links públicos (pedidos y confirmar intros) y lo compartido sin conexión
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname.startsWith('/ficha/') || u.pathname.startsWith('/sumate/') || u.pathname.startsWith('/conocidos/') || u.pathname.startsWith('/puerta/') || u.pathname.startsWith('/.well-known/') || u.pathname === '/no-ofrecer' || u.pathname === '/recibo' || u.pathname === '/crear' || u.pathname === '/__share') return;
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname.startsWith('/ficha/') || u.pathname.startsWith('/sumate/') || u.pathname.startsWith('/clave/') || u.pathname.startsWith('/conocidos/') || u.pathname.startsWith('/puerta/') || u.pathname.startsWith('/.well-known/') || u.pathname === '/no-ofrecer' || u.pathname === '/recibo' || u.pathname === '/crear' || u.pathname === '/__share') return;
   // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
   e.respondWith(fetch(req).then((r) => {
     if (r.ok && r.type === 'basic') { const cp = r.clone(); if (req.mode !== 'navigate') caches.open(VERSION).then((c) => c.put(req, cp)); else if (u.pathname === '/' || u.pathname === '/index.html') caches.open(VERSION).then((c) => c.put('/', cp)); } // como "la app" se guarda solo la app: otra página no la pisa

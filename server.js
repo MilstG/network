@@ -632,6 +632,77 @@ app.get('/api/public/invite/:token', async (req, res, next) => {
       ...(inv.owner != null ? { hosted: true, host: await hostName(), canJoin: !!(who && who.uid) && !(inv.friend && who.uid === +inv.owner), member: !!(who && who.uid && (inv.friend ? ((who.user && who.user.friends) || []).includes(+inv.owner) : ((who.user && who.user.comms) || []).includes(inv.id))) } : {}),
       ...(inv.friend ? { friend: true } : {}) }); } catch (e) { next(e); }
 });
+// ---------- olvidé mi contraseña ----------
+// Un link de un solo uso para elegir una contraseña nueva (kind='pwreset'; en la base queda solo su SHA-256). Sale por
+// mail si el servidor manda mails (SMTP_URL) y conoce su dirección; si no, le llega un aviso a quien administra, que
+// genera el link desde la cuenta de esa persona y se lo manda. Hay un solo link vivo por cuenta.
+const RESET_MAIL_MIN = 60, RESET_ADMIN_HOURS = 24;
+const appOrigin = async () => process.env.APP_ORIGIN || (await adminSetting('origin')) || ''; // nunca del pedido: el link no puede apuntar a donde diga un encabezado
+const resetMailOn = async () => !!process.env.SMTP_URL && !!(await appOrigin());
+async function issueReset(uid, by) {
+  const now = Date.now();
+  await gq(`DELETE FROM items WHERE kind='pwreset' AND ((data->>'uid')::int = $1 OR data->>'expiresAt' < $2)`, [uid, new Date(now).toISOString()]);
+  const token = crypto.randomBytes(24).toString('base64url');
+  const expiresAt = new Date(now + (by === 'admin' ? RESET_ADMIN_HOURS * 3600e3 : RESET_MAIL_MIN * 60e3)).toISOString();
+  await gq(`INSERT INTO items(kind,data) VALUES ('pwreset',$1)`, [{ hash: sha256(token), uid, by, createdAt: new Date(now).toISOString(), expiresAt }]);
+  return { path: '/clave/' + token, expiresAt };
+}
+async function resetByToken(token) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
+  const { rows } = await gq(`SELECT id, data FROM items WHERE kind='pwreset' AND data->>'hash'=$1 LIMIT 1`, [sha256(token)]);
+  const d = rows[0]?.data; if (!d || d.usedAt || !(Date.parse(d.expiresAt) > Date.now())) return null;
+  const user = await userById(+d.uid); if (!user) return null;
+  return { id: rows[0].id, user };
+}
+const RESET_GONE = 'Este link ya no sirve. Pedí uno nuevo desde la pantalla de entrada.';
+// Contesta siempre lo mismo, exista o no la cuenta, y antes de buscarla: desde afuera no se puede saber quién usa Red
+app.post('/api/public/forgot', async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase().slice(0, 200);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Ese mail no parece válido' });
+    if (limited(req, 'forgot', 5, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const mail = await resetMailOn();
+    res.json({ ok: true, mail });
+    if (limited({ ip: email }, 'forgot-cuenta', 3, 3600e3)) return; // por cuenta: tres por hora, vengan de donde vengan
+    (async () => {
+      const u = await userByEmail(email); if (!u) return;
+      // sin mail (o si el mail falla), quien administra se entera y le genera el link
+      const tellAdmin = () => runAs(0, () => pushAll({ title: tx('{0} olvidó su contraseña', u.name), body: tx('Generale un link para elegir una nueva desde su cuenta, en Administración.'), url: '/#/admin' }));
+      if (!mail) return tellAdmin();
+      try {
+        const r = await issueReset(u.id, 'mail'); const lang = (await runAs(u.id, () => getSetting('lang'))) || 'es'; const t = i18n.to(lang);
+        await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || u.email, to: u.email, subject: 'Red · ' + t('Elegí una contraseña nueva'),
+          text: t('Hola {0}:\n\nPediste cambiar tu contraseña de Red. Con este link elegís una nueva:\n\n{1}\n\nSirve una sola vez y vence en {2} minutos. Si no fuiste vos, no hagas nada: tu contraseña sigue siendo la misma.', String(u.name).split(/\s+/)[0], (await appOrigin()) + r.path, RESET_MAIL_MIN) });
+      } catch (e) { console.error('mail para cambiar la contraseña', e.message); await tellAdmin(); }
+    })().catch((e) => console.error('olvidé mi contraseña', e.message));
+  } catch (e) { next(e); }
+});
+app.get('/clave/:token', async (req, res, next) => { try { if (!(await resetByToken(req.params.token))) return res.status(404).send(req.__(RESET_GONE)); res.sendFile(path.join(__dirname, 'public', 'clave.html')); } catch (e) { next(e); } });
+app.get('/api/public/reset/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'reset-ver', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const r = await resetByToken(req.params.token); if (!r) return res.status(404).json({ error: RESET_GONE });
+    res.json({ name: String(r.user.name || '').split(/\s+/)[0], email: r.user.email });
+  } catch (e) { next(e); }
+});
+app.post('/api/public/reset/:token', async (req, res, next) => {
+  try {
+    if (limited(req, 'reset', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const r = await resetByToken(req.params.token); if (!r) return res.status(404).json({ error: RESET_GONE });
+    const pw = String(req.body?.password || '');
+    if (pw.length < 8) return res.status(400).json({ error: 'La contraseña tiene que tener al menos 8 caracteres' });
+    // sirve una sola vez: se toma antes de cambiar nada
+    const claim = await gq(`UPDATE items SET data = data || jsonb_build_object('usedAt', $2::text), updated_at = now() WHERE id=$1 AND kind='pwreset' AND NOT (data ? 'usedAt') RETURNING id`, [r.id, new Date().toISOString()]);
+    if (!claim.rows[0]) return res.status(404).json({ error: RESET_GONE });
+    const u = r.user; const salt = crypto.randomBytes(16).toString('hex');
+    await gq(`UPDATE items SET data = data || $2::jsonb WHERE id=$1 AND kind='user'`, [u.id, { salt, hash: await scrypt(pw, salt) }]);
+    // todas las sesiones de esa cuenta dejan de valer: quien la tenía abierta en otro lado tiene que entrar de nuevo
+    await gq(`DELETE FROM items WHERE kind='session' AND (data->>'uid')::int = $1`, [u.id]);
+    loginFails.delete('cuenta:' + u.email);
+    const active = u.status === 'active'; if (active) await startSession(req, res, u.id);
+    res.json({ ok: true, paused: !active });
+  } catch (e) { next(e); }
+});
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
 async function syncMemberContacts() {
@@ -1311,6 +1382,10 @@ app.put('/api/admin/users/:id', adminOnly, async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
+// Olvidó su contraseña: un link de un solo uso (24 horas) para que elija una nueva. Quien administra nunca la ve.
+app.post('/api/admin/users/:id/reset', adminOnly, async (req, res, next) => {
+  try { const u = await userById(+req.params.id); if (!u) return res.status(404).json({ error: 'No existe' }); res.json(await issueReset(u.id, 'admin')); } catch (e) { next(e); }
+});
 // Atar a alguien que usa Red (o una invitación sin usar) a una ficha que ya tenías. Si la ficha ya es de otra persona
 // que usa Red, no se puede: serían dos cuentas en una misma ficha.
 async function ownContact(id, uid = null) {
@@ -1350,7 +1425,7 @@ app.put('/api/admin/invites/:id', adminOnly, async (req, res, next) => {
 });
 // Borra la cuenta de un invitado y toda su red. En la red del dueño sigue como contacto, ya sin cuenta.
 async function deleteUser(uid) {
-  await gq(`DELETE FROM items WHERE kind='session' AND (data->>'uid')::int = $1`, [uid]);
+  await gq(`DELETE FROM items WHERE kind IN ('session','pwreset') AND (data->>'uid')::int = $1`, [uid]);
   await gq(`DELETE FROM items WHERE id=$1 AND kind='user'`, [uid]);
   await gq(`DROP SCHEMA IF EXISTS ${schemaOf(uid)} CASCADE`);
   await gq(`UPDATE items SET data = data - 'memberId', updated_at = now() WHERE kind='contact' AND (data->>'memberId')::int = $1`, [uid]);

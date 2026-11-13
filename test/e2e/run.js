@@ -1617,6 +1617,31 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('PUT', '/api/admin/settings', { openComms: false }); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));
+  console.log('Olvidé mi contraseña');
+  { // una cuenta aparte, para no cerrarle la sesión a nadie de lo anterior
+    const post = (u, b, ck) => fetch(U + u, { method: 'POST', headers: { 'content-type': 'application/json', ...(ck ? { cookie: ck } : {}) }, body: JSON.stringify(b || {}) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null), sid: (r.headers.get('set-cookie') || '').split(';')[0] }));
+    const inv = await api('POST', '/api/admin/invites', { name: 'Olga Olvida' });
+    const up = await post('api/public/invite/' + inv.token, { accept: true, name: 'Olga Olvida', email: 'olga@olvida-e2e.com', password: 'primera-clave' });
+    const ou = (await api('GET', '/api/admin')).users.find((x) => x.email === 'olga@olvida-e2e.com');
+    const f1 = await post('api/public/forgot', { email: 'olga@olvida-e2e.com' }), f2 = await post('api/public/forgot', { email: 'nadie@olvida-e2e.com' });
+    ok(f1.status === 200 && f1.body.mail === false && JSON.stringify(f1.body) === JSON.stringify(f2.body), 'pedir el link contesta lo mismo exista o no la cuenta (sin mails: se le avisa a quien administra)');
+    ok((await post(`api/admin/users/${ou.id}/reset`, {}, up.sid)).status === 403, 'el link para elegir otra contraseña lo crea solo quien administra');
+    const old = await api('POST', `/api/admin/users/${ou.id}/reset`), rs = await api('POST', `/api/admin/users/${ou.id}/reset`);
+    ok(/^\/clave\/[\w-]{20,}$/.test(rs.path) && (await fetch(U + old.path.slice(1))).status === 404, 'quien administra crea el link, y el anterior deja de servir');
+    const rp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); rp.on('pageerror', (e) => errs.push('clave: ' + e.message)); await rp.goto(U + rs.path.slice(1)); await rp.waitForSelector('#pw');
+    await rp.fill('#pw', 'segunda-clave'); await rp.fill('#pw2', 'no-es-igual'); await rp.click('button[type=submit]'); await wait(200);
+    ok(/no son iguales/.test(await rp.textContent('#msg')) && /olga@olvida-e2e\.com/.test(await rp.textContent('main')), 'la página dice de qué cuenta es y pide la contraseña dos veces');
+    await rp.fill('#pw2', 'segunda-clave'); await rp.click('button[type=submit]'); await rp.waitForURL(U); await wait(800);
+    ok((await rp.evaluate(() => fetch('/api/me').then((r) => r.json()))).name === 'Olga Olvida', 'al guardarla entra a su Red');
+    ok((await fetch(U + 'api/me', { headers: { cookie: up.sid } }).then((r) => r.json())).authed === false, 'las sesiones que tenía abiertas dejan de valer');
+    ok((await post('api/login', { email: 'olga@olvida-e2e.com', password: 'primera-clave' })).status === 401 && (await post('api/login', { email: 'olga@olvida-e2e.com', password: 'segunda-clave' })).status === 200, 'entra con la contraseña nueva y ya no con la vieja');
+    ok((await post('api/public/reset/' + rs.path.split('/')[2], { password: 'tercera-clave' })).status === 404, 'el link sirve una sola vez');
+    await rp.context().close(); await api('DELETE', '/api/admin/users/' + ou.id);
+    const lp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lp.goto(U); await lp.waitForSelector('#flogin'); await lp.fill('#em', 'olga@olvida-e2e.com'); await lp.click('[data-act=forgot]'); await lp.waitForSelector('#fforgot');
+    const pre = await lp.inputValue('#fem'); await lp.click('#fforgot button'); await lp.waitForSelector('#fforgot', { state: 'detached' });
+    ok(pre === 'olga@olvida-e2e.com' && /quien administra/.test(await lp.textContent('.login')), 'desde la pantalla de entrada: "Olvidé mi contraseña" con el mail ya escrito');
+    await lp.context().close();
+  }
   await browser.close(); srv.kill(); mock.close();
   console.log(`\n${checks - fails.length}/${checks} ok`);
   if (fails.length) { console.log('Fallaron:\n- ' + fails.join('\n- ')); console.log(log.split('\n').slice(-20).join('\n')); process.exit(1); }

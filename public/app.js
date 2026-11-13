@@ -2221,9 +2221,17 @@ function vAjustes(g) {
   return shell(b, 'form');
 }
 
+// Olvidé mi contraseña: pide el mail y el servidor manda el link (o le avisa a quien administra, si no manda mails).
+// La respuesta es la misma exista o no la cuenta.
+function renderForgot(email = '', sent = null) {
+  const body = sent
+    ? `<p class="sub">${sent.mail ? __('Si hay una cuenta con ese mail, en unos minutos te llega un link para elegir una contraseña nueva. Vence en una hora; fijate también en spam.') : __('Si hay una cuenta con ese mail, le avisamos a quien administra esta Red para que te mande un link y elijas una contraseña nueva.')}</p>`
+    : `<p class="sub">${__('Poné el mail con el que entrás y te mandamos un link para elegir una nueva.')}</p><form id="fforgot"><input id="fem" type="email" placeholder="${__('Tu mail')}" aria-label="${__('Tu mail')}" autocomplete="username" value="${esc(email)}" autofocus><button class="btn primary full" style="margin-top:12px">${__('Mandarme el link')}</button></form>`;
+  $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>${__('Olvidé mi contraseña')}</h1>${body}<button type="button" class="btn full" style="margin-top:10px;border:none;color:var(--mut)" data-act="forgotback">${__('Volver a entrar')}</button><p class="tiny muted" style="margin-top:14px;line-height:1.45">${__('Si administrás esta Red, tu contraseña es la variable APP_PASSWORD del servidor.')}</p></div>`;
+}
 function renderLogin() {
   S.authed = false;
-  $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>${__('Entrar')}</h1><p class="sub">${__('Tu red de contactos para conectar gente: quién hace qué, quién se enfría y a quién conviene presentar.')}</p><form id="flogin"><input id="em" type="email" placeholder="${__('Tu mail (solo si te invitaron)')}" autocomplete="username" aria-label="${__('Tu mail, solo si te invitaron')}" style="margin-bottom:8px"><input id="pw" type="password" placeholder="${__('Contraseña')}" aria-label="${__('Contraseña')}" autocomplete="current-password webauthn" autofocus><button class="btn primary full" style="margin-top:12px">${__('Entrar')}</button></form><div id="pkbox"></div></div>`;
+  $app.innerHTML = `<div class="login"><div class="eyebrow">Red</div><h1>${__('Entrar')}</h1><p class="sub">${__('Tu red de contactos para conectar gente: quién hace qué, quién se enfría y a quién conviene presentar.')}</p><form id="flogin"><input id="em" type="email" placeholder="${__('Tu mail (solo si te invitaron)')}" autocomplete="username" aria-label="${__('Tu mail, solo si te invitaron')}" style="margin-bottom:8px"><input id="pw" type="password" placeholder="${__('Contraseña')}" aria-label="${__('Contraseña')}" autocomplete="current-password webauthn" autofocus><button class="btn primary full" style="margin-top:12px">${__('Entrar')}</button></form><div id="pkbox"></div><button type="button" class="btn full" style="margin-top:10px;border:none;color:var(--mut)" data-act="forgot">${__('Olvidé mi contraseña')}</button></div>`;
   if (passkeysOk()) fetch('/api/passkey/available').then((r) => r.json()).then((j) => { const box = document.getElementById('pkbox'); if (box && j.count) box.innerHTML = `<button class="btn full" style="margin-top:10px" data-act="pklogin">${__('Entrar con Face ID')}</button>`; }).catch(() => {});
 }
 
@@ -3913,6 +3921,8 @@ document.addEventListener('click', async (e) => {
       case 'pkadd': await registerPasskey(); await loadAdmin(); toast(__('Face ID activado en este dispositivo')); render(); break;
       case 'pkdel': if (!confirm(__('¿Quitar este acceso?'))) return; await api('DELETE', '/api/passkeys/' + d.id); await loadAdmin(); render(); break;
       case 'pklogin': await loginPasskey(); await boot(); break;
+      case 'forgot': renderForgot((document.getElementById('em')?.value || '').trim()); break;
+      case 'forgotback': renderLogin(); break;
       case 'backupnow': { const r = await api('POST', '/api/backups'); await loadAdmin(); toast(r.mailed ? __('Backup guardado y enviado por mail') : __('Backup guardado')); render(); break; }
       case 'restore': await doRestore({ backupId: +d.id }, 'del ' + (el.closest('.row')?.querySelector('.grow')?.textContent.split('·')[0].trim() || '')); break;
     }
@@ -3950,6 +3960,7 @@ document.addEventListener('submit', async (e) => {
   e.preventDefault(); const f = e.target; const btn = e.submitter || f.querySelector('button[type=submit]') || f.querySelector('button:not([type=button])');
   await busy(btn, async () => {
     if (f.id === 'fwho') { const q = document.getElementById('w-q').value.trim(); if (!q) { document.getElementById('w-q').focus(); return; } whoStart(q); return; }
+    if (f.id === 'fforgot') { const em = document.getElementById('fem').value.trim(); if (!em) { document.getElementById('fem').focus(); return; } const r = await api('POST', '/api/public/forgot', { email: em }); renderForgot(em, r); return; }
     if (f.id === 'flogin') { await api('POST', '/api/login', { email: (document.getElementById('em')?.value || '').trim(), password: document.getElementById('pw').value }); await boot(); return; }
     if (f.id === 'finline') {
       const c = C(+f.dataset.id); const k = f.dataset.f; if (!c || !INLINE_FIELDS.includes(k)) return;

@@ -444,6 +444,10 @@ function sheetUser(u) {
   ${cur ? `<label class="check" style="margin:6px 0 0;padding:0"><input type="checkbox" id="xu-merge" checked><span class="small">${__('Unir con la ficha que tiene hoy ({0}): pasan sus encuentros, vínculos e intros', esc(cur.name))}</span></label>` : ''}
   <div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Sirve si al aceptar quedó con una ficha nueva y ya la tenías cargada. Sin unir, la ficha de hoy queda como un contacto más.')}</div>
   <button type="button" class="btn full" style="margin-top:8px" data-act="xulink" data-id="${u.id}">${__('Atar a esta ficha')}</button>
+  <div class="section" style="margin-top:14px">${__('Si olvidó su contraseña')}</div>
+  <button type="button" class="btn full" data-act="xureset" data-id="${u.id}">${__('Crear link para que elija una nueva')}</button>
+  <div id="xu-reset"></div>
+  <div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('El link sirve una sola vez y vence en 24 horas. Vos no ves su contraseña. Al usarlo se cierran sus sesiones abiertas.')}</div>
   <div class="col" style="margin-top:14px"><button type="button" class="btn full" data-act="xpause" data-id="${u.id}" data-v="${u.status === 'paused' ? 'active' : 'paused'}">${u.status === 'paused' ? __('Devolverle el acceso') : __('Pausar su acceso')}</button>
   <button type="button" class="btn full danger" data-act="xuserdel" data-id="${u.id}">${__('Borrar su cuenta y su red')}</button></div>
   <div class="tiny muted" style="margin-top:10px;line-height:1.45">${__('En pausa no puede entrar, pero su red sigue guardada y la seguís viendo. Borrar la cuenta elimina su red para siempre; en tu red sigue como contacto. Sus datos completos solo los puede bajar esa persona, desde sus Ajustes.')}</div>
@@ -508,6 +512,11 @@ document.addEventListener('click', async (e) => {
         await api('PUT', '/api/account/host', { contactId: cid, merge }); closeSheet(); toast(__('Listo: {0} es quien te invitó', C(cid).name)); return reload(true).then(render); }
       case 'xuser': { const u = S.adm?.users.find((x) => x.id === +d.id); if (u) sheetUser(u); return; }
       case 'xucap': { const v = document.getElementById('xu-cap').value.trim(); if (v !== '' && !/^\d+$/.test(v)) return toast(__('Poné un número, o dejalo vacío para usar el tope general')); await api('PUT', '/api/admin/users/' + d.id, { aiCap: v === '' ? null : +v }); closeSheet(); toast(__('Tope guardado')); return loadAdmin(); }
+      case 'xureset': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u) return; const r = await api('POST', `/api/admin/users/${u.id}/reset`); const url = location.origin + r.path;
+        const msg = __('Hola {0}! Con este link elegís una contraseña nueva para Red (sirve una vez, por 24 horas): {1}', firstName(u.name), url); const c = C(u.contactId); const wa = c ? K.digits(K.phonesOf(c)[0] || '') : '';
+        const out = document.getElementById('xu-reset'); if (out) out.innerHTML = `<div class="card row" style="margin-top:8px"><span class="grow small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(url)}</span><button type="button" class="btn sm" data-act="copy" data-v="${esc(url)}">${__('Copiar')}</button></div>
+    <a class="btn primary full" style="text-decoration:none;margin-top:8px" href="https://wa.me/${wa}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">${__('Mandar por WhatsApp')}</a>`;
+        return; }
       case 'xpause': await api('PUT', '/api/admin/users/' + d.id, { status: d.v }); closeSheet(); toast(d.v === 'paused' ? __('Acceso en pausa') : __('Acceso devuelto')); await loadAdmin(); return reload().then(render);
       case 'xuserdel': { const u = S.adm?.users.find((x) => x.id === +d.id); if (!u || !confirm(__('¿Borrar la cuenta de {0} y toda su red? No se puede deshacer. Si quiere una copia, que baje un backup desde sus Ajustes antes.', u.name))) return;
         await api('DELETE', '/api/admin/users/' + u.id); closeSheet(); toast(__('Cuenta borrada')); S.extSel = null; S.extMem = null; await loadAdmin(); return reload(true).then(render); }
