@@ -1,0 +1,154 @@
+// Red PRO como capa social entre agentes: búsquedas en pie, de qué se trata un pedido, la puerta para otros agentes,
+// credenciales sin nombres, otros verbos (preguntar, pasar una oportunidad, responder por alguien, viajes) y el
+// resumen de la semana. Acá van las reglas que no necesitan base.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const A = require('../agents.js');
+
+test('búsqueda en pie: dura 90 días, una vuelta por día, y cerrada deja de estarlo', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const iso = (ms) => new Date(ms).toISOString();
+  const q = { standing: { since: iso(now), until: iso(now + A.STAND_MS), checkedAt: iso(now) } };
+  assert.equal(A.STAND_MS, 90 * 864e5); assert.equal(A.STAND_MAX, 3);
+  assert.equal(A.standingOn(q, now), true);
+  assert.equal(A.standingOn(q, now + A.STAND_MS + 1), false, 'vence sola');
+  assert.equal(A.standingOn({ ...q, closed: true }, now), false, 'archivada no sigue en pie');
+  assert.equal(A.standingOn({}, now), false); assert.equal(A.standingOn(null, now), false);
+  assert.equal(A.standingDue(q, now + 3600e3), false, 'no vuelve a preguntar en el momento: recién al otro día');
+  assert.equal(A.standingDue(q, now + A.STAND_EVERY_MS), true);
+  assert.equal(A.standingDue({ ...q, closed: true }, now + A.STAND_EVERY_MS), false);
+});
+
+test('de qué se trata un pedido: para qué es y si apura', () => {
+  assert.deepEqual(A.briefOf('alguien que haya abierto operación en México'), { intent: '', urgency: 'normal' });
+  assert.deepEqual(A.briefOf('un abogado societario', { intent: 'servicio', urgency: 'ya' }), { intent: 'servicio', urgency: 'ya' });
+  assert.deepEqual(A.briefOf('un abogado societario', { intent: 'cualquiera', urgency: 'ayer' }), { intent: '', urgency: 'normal' }, 'lo que no se conoce se ignora');
+  assert.equal(A.briefOf('quiero venderle mi software a bancos', { intent: 'consejo' }).intent, 'venta', 'decir "consejo" no esconde una venta');
+  assert.equal(A.briefOf('inversores para levantar una ronda seed', { intent: 'consejo' }).intent, 'inversion');
+  assert.equal(A.briefOf('looking for angel investors').intent, 'inversion', 'también en inglés');
+  assert.equal(A.briefOf('quiero contratar un diseñador senior').intent, 'trabajo');
+  assert.equal(A.briefOf('alguien que haya vendido una empresa').intent, '', 'haber vendido no es vender');
+  assert.equal(A.briefOf('alguien que sepa de inversiones inmobiliarias').intent, '', 'saber de inversiones no es pedir inversión');
+  assert.equal(A.briefOf('x', null).urgency, 'normal');
+});
+
+test('cada agente descarta lo que su dueño no acepta', () => {
+  const def = { sales: false, jobs: true, funding: true };
+  assert.equal(A.accepts(def, { intent: 'venta' }), false, 'ventas: apagado por defecto');
+  assert.equal(A.accepts({ ...def, sales: true }, { intent: 'venta' }), true);
+  assert.equal(A.accepts(def, { intent: 'trabajo' }), true); assert.equal(A.accepts({ ...def, jobs: false }, { intent: 'trabajo' }), false);
+  assert.equal(A.accepts(def, { intent: 'inversion' }), true); assert.equal(A.accepts({ ...def, funding: false }, { intent: 'inversion' }), false);
+  assert.equal(A.accepts({ sales: false }, { intent: 'trabajo' }), true, 'reglas viejas (sin el dato): se acepta');
+  for (const intent of ['consejo', 'servicio', 'socio', '']) assert.equal(A.accepts({ sales: false, jobs: false, funding: false }, { intent }), true, intent);
+});
+
+// ---------- la puerta ----------
+const crypto = require('crypto');
+const pair = () => { const k = crypto.generateKeyPairSync('ed25519'); return { pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }) }; };
+const agentOf = (k) => ({ pub: A.rawPub(k.pub).toString('base64url'), priv: k.priv });
+
+test('la tarjeta de una puerta va firmada: cambiarle algo la invalida', () => {
+  const inst = pair(), other = pair();
+  const card = A.signCard(inst.priv, { type: 'wpp.agent-card', wpp: A.WPP_VERSION, agent: 'Ana', for: 'Marta', limits: { hops: 2, asksPerMonth: 3 }, tools: ['find_path'] });
+  assert.equal(A.verifyCard(inst.pub, card), true);
+  assert.equal(A.verifyCard(inst.pub, JSON.parse(JSON.stringify(card))), true, 'aguanta ir y volver por JSON');
+  assert.equal(A.verifyCard(inst.pub, { ...card, limits: { asksPerMonth: 3, hops: 2 } }), true, 'el orden de las claves no importa');
+  assert.equal(A.verifyCard(inst.pub, { ...card, for: 'Otra' }), false);
+  assert.equal(A.verifyCard(inst.pub, { ...card, limits: { hops: 9, asksPerMonth: 3 } }), false, 'también lo de adentro');
+  assert.equal(A.verifyCard(other.pub, card), false, 'la firma de otra instalación no sirve');
+  assert.equal(A.verifyCard(inst.pub, { ...card, sig: undefined }), false); assert.equal(A.verifyCard(inst.pub, null), false);
+});
+test('lo que puede hacer un agente de afuera: pedir, mirar, elegir y contar; nada que decida por el dueño', () => {
+  assert.deepEqual(A.DOOR_TOOLS.map((t) => t.name), ['find_path', 'list_paths', 'pick_path', 'report_outcome']);
+  assert.ok(!A.DOOR_TOOLS.some((t) => /answer|decide|accept|approve/.test(t.name)));
+  for (const t of A.DOOR_TOOLS) assert.equal(t.inputSchema.additionalProperties, false, t.name);
+});
+
+// ---------- credenciales ----------
+test('una credencial no dice con quién; mostrarla la ata a quien la tiene, al destinatario y a una hora', () => {
+  const inst = pair(), ana = agentOf(pair()), eva = agentOf(pair()); const now = Date.parse('2026-11-13T12:00:00Z');
+  const payload = { type: A.CRED_TYPE, v: 1, id: 'cr_x', issuer: 'https://red.ejemplo', role: 'connector', topic: 'finanzas', month: '2026-10', holder: A.keyId(ana.pub) };
+  const cred = A.signReceipt(inst.priv, payload);
+  assert.deepEqual(A.verifyReceipt(inst.pub, cred), payload, 'se comprueba como un recibo');
+  assert.deepEqual(Object.keys(payload).sort(), ['holder', 'id', 'issuer', 'month', 'role', 'topic', 'type', 'v'], 'ni nombres ni fechas exactas');
+  const shown = A.present(ana, cred, 'node:u3', now);
+  assert.deepEqual(A.checkPresentation(inst.pub, shown, 'node:u3', now + 60e3), payload);
+  assert.equal(A.checkPresentation(inst.pub, shown, 'node:u4', now), null, 'para otro destinatario no vale');
+  assert.equal(A.checkPresentation(inst.pub, shown, 'node:u3', now + 2 * 3600e3), null, 'vence en una hora');
+  assert.equal(A.checkPresentation(pair().pub, shown, 'node:u3', now), null, 'firmada por otra instalación no vale');
+  assert.equal(A.checkPresentation(inst.pub, A.present(eva, cred, 'node:u3', now), 'node:u3', now), null, 'otra persona no puede mostrarla como propia');
+  const old = A.signReceipt(inst.priv, { ...payload, month: '2024-01' });
+  assert.equal(A.checkPresentation(inst.pub, A.present(ana, old, 'node:u3', now), 'node:u3', now), null, 'después de dos años ya no cuenta');
+  assert.equal(A.checkPresentation(inst.pub, A.present(ana, A.signReceipt(inst.priv, { ...payload, type: A.RECEIPT_TYPE }), 'node:u3', now), 'node:u3', now), null, 'un recibo con nombres no es una credencial');
+  for (const bad of ['', 'a~b~c~d', cred, null]) assert.equal(A.checkPresentation(inst.pub, bad, 'node:u3', now), null);
+});
+test('lo que ve quien recibe el pedido: cuántas y de qué temas; suman poco y con tope', () => {
+  assert.deepEqual(A.shownOf([{ topic: 'finanzas' }, { topic: 'legal' }, { topic: 'finanzas' }, null]), { n: 3, topics: ['finanzas', 'legal'] });
+  assert.equal(A.shownOf(Array.from({ length: 9 }, () => ({ topic: 'x' }))).n, A.CRED_SHOW, 'como mucho cinco');
+  assert.deepEqual(A.shownOf([]), { n: 0, topics: [] });
+  assert.equal(A.credBonus(0), 0); assert.equal(A.credBonus(1), 0.05); assert.equal(A.credBonus(50), A.CRED_BONUS_MAX); assert.equal(A.credBonus(undefined), 0);
+  assert.ok(A.score({}, 0.6 + A.CRED_BONUS_MAX) < A.score({ kept: 2, fruit: 1 }, 0.6), 'lo que pasó entre ustedes pesa más que cualquier credencial');
+});
+test('la instalación solo firma tres cosas: recibo, credencial y referencia', () => {
+  const inst = pair();
+  for (const type of [A.RECEIPT_TYPE, A.CRED_TYPE, A.VOUCH_TYPE]) assert.ok(A.verifyReceipt(inst.pub, A.signReceipt(inst.priv, { type, v: 1 })), type);
+  assert.equal(A.verifyReceipt(inst.pub, A.signReceipt(inst.priv, { type: 'otra.cosa', v: 1 })), null);
+});
+
+// ---------- otros verbos ----------
+test('otros verbos: tres, con cupo por mes, y lo que nadie contestó vence a la semana', () => {
+  assert.deepEqual(A.VERBS, ['ask', 'pass', 'vouch']); assert.deepEqual(A.VERB_MONTH, { ask: 3, pass: 5, vouch: 5 });
+  const now = Date.parse('2026-11-13T12:00:00Z'); const at = new Date(now).toISOString();
+  assert.equal(A.signalOpen({ at }, now + 6 * 864e5), true);
+  assert.equal(A.signalOpen({ at }, now + A.SIGNAL_MS), false);
+  assert.equal(A.signalOpen({ at, closed: true }, now), false); assert.equal(A.signalOpen(null, now), false);
+});
+test('viajes: coinciden si es el mismo lugar y las fechas se pisan', () => {
+  const mad = { city: 'Madrid', country: 'España', from: '2026-11-10', to: '2026-11-15' };
+  assert.equal(A.overlap(mad, { city: 'madrid', from: '2026-11-15', to: '2026-11-20' }), true, 'el último día cuenta, sin importar mayúsculas');
+  assert.equal(A.overlap(mad, { city: 'Madrid', from: '2026-11-16', to: '2026-11-20' }), false);
+  assert.equal(A.overlap(mad, { city: 'Barcelona', country: 'España', from: '2026-11-10', to: '2026-11-15' }), false, 'mismo país, otra ciudad: no');
+  assert.equal(A.overlap(mad, { country: 'españa', from: '2026-11-12' }), true, 'si uno puso solo el país, alcanza el país');
+  assert.equal(A.overlap(mad, { from: '2026-11-12' }), false, 'sin lugar no hay coincidencia');
+  assert.equal(A.overlap({ city: 'Lima', from: '2026-12-01' }, { city: 'Lima', from: '2026-12-01' }), true, 'un solo día');
+  assert.equal(A.overlap(mad, null), false);
+});
+
+// ---------- tu agente esta semana ----------
+test('tu agente esta semana: cuenta lo tuyo de los últimos 7 días, y nada de lo que calló', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const Q = [
+    { from: 'u2', at: ago(1), offers: [
+      { holder: 'u1', state: 'disponible', answeredAt: ago(1) }, // dije que hay camino
+      { holder: 'u1', state: 'oculta', answeredAt: ago(1) }, // dije que no: no cuenta
+      { holder: 'u3', via: ['u1'], state: 'fruto', doneAt: ago(2), outcomeAt: ago(1) }] }, // respondí por alguien y dio fruto
+    { from: 'u2', at: ago(20), offers: [{ holder: 'u1', state: 'hecha', answeredAt: ago(19), doneAt: ago(9) }] }, // viejo
+    { from: 'u1', at: ago(3), standing: { until: ago(-60), checkedAt: ago(0) }, offers: [{ holder: 'u2', state: 'disponible', at: ago(1) }, { holder: 'u4', state: 'vencida', answeredAt: ago(1) }] },
+    { from: 'u1', at: ago(30), closed: true, standing: { until: ago(-60) }, offers: [] },
+  ];
+  const SG = [{ from: 'u1', at: ago(2), to: [{ node: 'u2', state: 'respondida', at: ago(1) }] }, { from: 'u2', at: ago(2), to: [{ node: 'u1', state: 'respondida', at: ago(1) }, { node: 'u3', state: 'pendiente' }] }, { from: 'u2', at: ago(2), to: [{ node: 'u1', state: 'no', at: ago(1) }] }];
+  const logs = [{ to: 'u1', answer: true, at: ago(1) }, { to: 'u1', answer: false, at: ago(2) }, { to: 'u1', answer: true, at: ago(8) }, { to: 'u9', answer: true, at: ago(1) }];
+  const L = new Map([['u1>u2', { a: 'u1', b: 'u2', wAt: ago(1) }], ['u1>u3', { a: 'u1', b: 'u3', wAt: ago(40) }], ['u2>u1', { a: 'u2', b: 'u1', wAt: ago(1) }]]);
+  const w = A.weekDigest({ me: 'u1', Q, SG, logs, L }, now);
+  assert.deepEqual({ asked: w.asked, had: w.had, said: w.said, intros: w.intros, fruit: w.fruit }, { asked: 2, had: 1, said: 1, intros: 1, fruit: 1 });
+  assert.deepEqual({ searches: w.searches, found: w.found, standing: w.standing, answered: w.answered, sent: w.sent }, { searches: 1, found: 1, standing: 1, answered: 1, sent: 1 });
+  assert.deepEqual(w.trust, ['u2'], 'solo lo que su agente piensa de otros, y solo lo que cambió esta semana');
+  assert.equal(w.any, true);
+  const quiet = A.weekDigest({ me: 'u7', Q, SG, logs, L }, now);
+  assert.equal(quiet.any, false); assert.equal(quiet.asked + quiet.said + quiet.intros + quiet.searches + quiet.sent, 0);
+});
+
+test('viajes compartidos: solo fechas con forma de fecha y lugares de largo razonable llegan a otros', () => {
+  const ok = { city: 'Madrid', country: 'España', from: '2026-11-10', to: '2026-11-15' };
+  assert.equal(A.tripOk(ok), true); assert.equal(A.tripOk({ ...ok, city: '' }), true, 'alcanza con el país');
+  assert.equal(A.tripOk({ ...ok, from: '<img src=x onerror=alert(1)>', to: '9999-12-31' }), false, 'una "fecha" con HTML no se comparte');
+  assert.equal(A.tripOk({ ...ok, to: '2026-11-15T00:00' }), false); assert.equal(A.tripOk({ ...ok, from: '2026-11-20' }), false, 'termina antes de empezar');
+  assert.equal(A.tripOk({ ...ok, city: 'x'.repeat(81) }), false); assert.equal(A.tripOk({ ...ok, city: { a: 1 } }), false);
+  assert.equal(A.tripOk({ ...ok, city: '', country: '' }), false); assert.equal(A.tripOk(null), false);
+});
+
+test('en pie: si ya hubo una presentación, deja de estarlo', () => {
+  const now = Date.parse('2026-11-13T12:00:00Z'); const st = { since: new Date(now).toISOString(), until: new Date(now + A.STAND_MS).toISOString(), checkedAt: new Date(now).toISOString() };
+  assert.equal(A.standingOn({ standing: st, offers: [{ state: 'oculta' }, { state: 'disponible' }] }, now), true);
+  for (const state of ['hecha', 'fruto', 'sin_fruto']) assert.equal(A.standingOn({ standing: st, offers: [{ state }] }, now), false, state);
+  assert.equal(A.STAND_LIFE_MS, 180 * 864e5); assert.ok(A.REMOTE_MONTH >= 10);
+});

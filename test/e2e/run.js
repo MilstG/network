@@ -400,7 +400,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(msgs().length === n + 2, 'si hubo un encuentro nuevo, el brief se vuelve a armar');
       { const it = (await data()).interactions.find((i) => i.summary === 'Café nuevo'); if (it) await api('DELETE', '/api/interaction/' + it.id); }
       // presupuesto
-      let adm = await api('GET', '/api/admin'); ok(adm.budget.spent > 0 && adm.settings.aiBudget === null && adm.settings.aiCapUsd === 5, 'la administración muestra el gasto del mes y los topes');
+      let adm = await api('GET', '/api/admin'); ok(adm.budget.spent > 0 && adm.settings.aiBudget === 30 && adm.settings.aiCapUsd === 5, 'la administración muestra el gasto del mes y los topes (sin elegir nada, el presupuesto es de US$ 30)');
       ok((await post('/api/admin/settings', {})).status === 404 && (await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ aiBudget: 'mucho' }) })).status === 400, 'el presupuesto tiene que ser un monto');
       await api('PUT', '/api/admin/settings', { aiBudget: '0,01' }); n = msgs().length;
       ok((await post('/api/ai/brief', { contactId: ana.id })).status === 200 && msgs().length === n + 1, 'pasado el presupuesto, lo que pedís vos sigue andando');
@@ -787,7 +787,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // la invitada busca; el agente del dueño no contesta sin preguntarle
       const q1 = await msend('POST', '/api/pro/quest', { need: 'alguien de cocina para un restaurante' });
       let ms = (await mget('/api/pro')).body; let mine = await proOf();
-      ok(q1.status === 200 && ms.quests[0].offers.length === 0 && ms.quests[0].waiting === true && mine.inbox.length === 1 && mine.inbox[0].kind === 'pre' && mine.inbox[0].candidates.some((c) => c.name === 'Caro Chef'), 'un pedido llega primero al dueño de la red, que ve quién encaja');
+      ok(q1.status === 200 && ms.quests[0].offers.length === 0 && !('waiting' in ms.quests[0]) && mine.inbox.length === 1 && mine.inbox[0].kind === 'pre' && mine.inbox[0].candidates.some((c) => c.name === 'Caro Chef'), 'un pedido llega primero al dueño de la red, que ve quién encaja');
       ok(!JSON.stringify(ms).includes('Caro'), 'quien busca no ve nombres');
       await post('/api/pro/answer', { q: mine.inbox[0].q, o: mine.inbox[0].o, ok: true });
       ms = (await mget('/api/pro')).body; const of1 = ms.quests[0].offers[0];
@@ -825,7 +825,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // reglas: no participar, memoria de pedidos parecidos, cupo
       await put('/api/pro/settings', { mode: 'off' });
       await msend('POST', '/api/pro/quest', { need: 'diseño de interiores para un local' }); ms = (await mget('/api/pro')).body;
-      ok(ms.quests[0].offers.length === 0 && ms.quests[0].waiting === false && (await proOf()).inbox.length === 0, 'si alguien no participa, su agente no contesta');
+      ok(ms.quests[0].offers.length === 0 && (await proOf()).inbox.length === 0, 'si alguien no participa, su agente no contesta');
       await put('/api/pro/settings', { mode: 'auto' });
       await msend('POST', '/api/pro/quest', { need: 'un diseño de interiores para mi local' }); ms = (await mget('/api/pro')).body;
       ok(ms.quests[0].offers.length === 1 && ms.quests[0].offers[0].state === 'disponible', 'y al volver a participar en modo "responde solo", contesta al toque');
@@ -841,7 +841,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('POST', '/api/interaction', { date: '2024-03-01', contactIds: [teo.id], summary: 'asado' });
       await post('/api/pro/quest', { need: 'alguien de tornería de precisión' }); mine = await proOf();
       const tin = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.candidates.some((c) => c.name === 'Teo Tornero'));
-      ok(mine.quests[0].offers.length === 0 && mine.quests[0].waiting === true && !!tin && /más de un año/.test(tin.candidates.find((c) => c.name === 'Teo Tornero').note || ''), 'en "responde solo", si con quien encaja no habla hace más de un año, le pregunta antes y se lo dice');
+      ok(mine.quests[0].offers.length === 0 && !!tin && /más de un año/.test(tin.candidates.find((c) => c.name === 'Teo Tornero').note || ''), 'en "responde solo", si con quien encaja no habla hace más de un año, le pregunta antes y se lo dice');
       await msend('POST', '/api/pro/answer', { q: tin.q, o: tin.o, ok: true }); mine = await proOf();
       ok(mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'conocido' && !JSON.stringify(mine.quests).includes('Teo'), 'con su OK hay camino, pero figura como "conocido", no "cercano"');
       await post(`/api/pro/quest/${mine.quests[0].id}/close`, {}); // cerrada, y fuera del cupo del mes para el resto de la prueba
@@ -876,7 +876,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(!!pre && hoursOk(pre.deadline, 72), 'quien tiene que dar su OK ve el plazo: 72 horas');
         await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,deadline}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
         let vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
-        ok(vq && vq.offers.length === 0 && vq.waiting === false && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
+        ok(vq && vq.offers.length === 0 && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
         await drop('alguien que haga vitrales artesanales'); await msend('PUT', '/api/pro/settings', { mode: 'auto' });
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
@@ -889,7 +889,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const mineV = await api('POST', '/api/contact', { name: 'Vito de mi agenda', closeness: 2, methods: [{ type: 'phone', value: '011 4444-7788' }] });
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
-        ok(vq && vq.offers.length === 0 && vq.waiting === false, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
+        ok(vq && vq.offers.length === 0, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
         await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
       // agenda de nombre y teléfono: lo que dice el nombre sirve para buscar ("Juan Plomero"), y si nadie encaja, el agente le
       // pregunta a la dueña si conoce a alguien; lo que cuenta queda en la ficha
@@ -931,7 +931,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
-      ok(await p.locator('#fquest').count() === 1 && await p.locator('.pro-tag').count() >= 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la pantalla de la red de agentes muestra búsquedas, caminos y reglas');
+      const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
+      await p.goto(U + '#/agentes/ajustes'); await wait(1200);
+      ok(mainOk && await p.locator('.pro-tag').count() >= 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la red de agentes muestra búsquedas y caminos; las reglas están en "Tu agente"');
+      await p.goto(U + '#/agentes'); await wait(800);
       await p.goto(U + '#/conectar'); await wait(600);
       ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
       // copiloto y conector
@@ -1231,7 +1234,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       };
       const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
       ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /ve tu red, sin nombres/.test(cami.notice) && /lo apagás cuando quieras/.test(cami.notice) && /Los demás miembros no ven tu red/.test(cami.notice), 'la página de la comunidad explica qué ve quien organiza (sin nombres, y se puede apagar) y que los demás no ven nada');
-      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 2').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
+      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 3').count() === 1 && await cami.pg.locator('#w-stand:checked').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
       const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
       ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
       ok((await api('GET', '/api/all')).contacts.filter((c) => c.memberId && (c.tags || []).includes('comunidad')).every((c) => c.closeness === 2), 'en la red de quien organiza quedan como Conocido, en la lista "comunidad"');
@@ -1248,11 +1251,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
       // Cami busca desde la bienvenida; el agente de Dino le pregunta antes, con un link para decidir de un toque
       await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await cami.pg.waitForTimeout(1500);
-      ok(await cami.pg.locator('text=Paso 2 de 2').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1, 'pide algo en la bienvenida y enseguida le propone traer su agenda para ayudar a los demás');
+      ok(await cami.pg.locator('text=Paso 2 de 3').count() === 1 && await cami.pg.locator('#w-self').count() === 1 && /Pedir una referencia/.test(await cami.pg.innerText('.wrap')) && !!(await cami.get('/api/pro')).body.quests[0].standing, 'pide algo en la bienvenida: sin camino a la vista queda en pie, y ve qué más hace su agente');
+      await cami.pg.click('[data-act=pro-welcome-next]'); await cami.pg.waitForTimeout(600);
+      ok(await cami.pg.locator('text=Paso 3 de 3').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1 && (await cami.get('/api/pro')).body.self.on === false, 'después le propone traer su agenda para ayudar a los demás (y si no contó en qué ayuda, no queda prendido nada)');
       await cami.pg.click('[data-act=pro-welcome-done]'); await cami.pg.waitForTimeout(600);
       ok(await cami.pg.evaluate(() => location.hash) === '#/hoy' && (await cami.get('/api/me')).body.welcome === false, '"Más tarde" lo deja en Hoy, y la bienvenida no vuelve');
       await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
-      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: tres pasos hasta su primer pedido');
+      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('.ob:has-text("de 4")').count() === 1 && await cami.pg.locator('.ob [data-act=pro-goself]').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: cuatro pasos, hasta su primer pedido y en qué puede ayudar');
       await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
       ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
@@ -1389,7 +1394,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(700);
       ok(am.status === 200 && await op.locator('#joinme').count() === 1 && await op.locator('#pw').count() === 0, 'cualquier miembro crea una comunidad; quien ya tiene cuenta no tiene que hacerse otra');
       await op.click('#joinme'); await op.waitForURL(/#\/agentes/, { timeout: 6000 }).catch(() => {}); await op.waitForTimeout(1200);
-      opro = (await og('/api/pro')).body;
+      opro = (await og('/api/pro')).body; await op.goto(U + '#/agentes/ajustes'); await op.waitForTimeout(1200);
       ok(opro.comms.length === 2 && opro.comms.some((c) => c.name === 'Amigos de Pepe' && !c.mine) && await op.locator('.card:has-text("Amigos de Pepe")').count() >= 1 && await op.locator('.card:has-text("la organizás vos")').count() >= 1, 'una persona puede estar en varias comunidades y las ve en la red de agentes');
       await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(600);
       ok(/Ya sos parte de esta comunidad/.test(await op.innerText('main')), 'abrir de nuevo el link no la suma dos veces');
@@ -1448,7 +1453,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await tp.click('#joinme'); await tp.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 6000 }).catch(() => {}); await tp.waitForTimeout(1000);
         const T2 = (await J(tere.cookie, 'GET', '/api/pro')).body;
         ok(T2.peers.some((x) => x.name === 'Rita Raíz') && T2.peers.some((x) => x.name === 'Saúl Amigo') && (await J(rita.cookie, 'GET', '/api/pro')).body.trusted.friends.length === 2, 'y queda conectada con las dos personas que la invitaron');
-        await tp.goto(U + '#/agentes'); await tp.reload(); await tp.waitForTimeout(1800);
+        await tp.goto(U + '#/agentes/ajustes'); await tp.reload(); await tp.waitForTimeout(1800);
         ok(await tp.locator('.section:has-text("Tu gente de confianza")').count() === 1 && await tp.locator('[data-act=pro-friend-drop]').count() === 2 && await tp.locator('nav [data-go=dinamicas]').count() === 0, 've a su gente de confianza en la red de agentes, con la app enfocada');
         await tc.close(); }
       // desconectarse, y el tope de invitaciones sin usar
@@ -1460,6 +1465,126 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(last.status === 200 && over.status === 409, 'hasta 10 invitaciones sin usar por persona');
       await J(rita.cookie, 'DELETE', '/api/friends/invite/' + last.body.id);
       ok((await fetch(U + last.body.path.slice(1))).status === 404 && (await J(rita.cookie, 'POST', '/api/friends/invite', {})).status === 200, 'una invitación anulada deja de servir y libera el lugar');
+      // ---------- la capa social entre agentes: en pie, de qué se trata, la puerta, credenciales, otros verbos, viajes, la semana ----------
+      console.log('Red PRO: la capa social entre agentes');
+      { const AG = require('../../agents.js'); const JSONH = { 'content-type': 'application/json' };
+        const nilda = await J('', 'POST', '/api/public/crear', { accept: true, community: 'Social', name: 'Nilda Nodo', email: 'nilda@nodo.com', password: 'clave-larga-1' }, '10.7.0.1');
+        const tokN = (await J(nilda.cookie, 'POST', '/api/friends/invite', {})).body.path.split('/').pop();
+        const omar = await J('', 'POST', '/api/public/invite/' + tokN, { accept: true, name: 'Omar Otro', email: 'omar@otro.com', password: 'clave-larga-1' }, '10.7.0.2');
+        const N = (m, u, b) => J(nilda.cookie, m, u, b), O = (m, u, b) => J(omar.cookie, m, u, b); const proN = async () => (await N('GET', '/api/pro')).body, proO = async () => (await O('GET', '/api/pro')).body;
+        const pia = (await N('POST', '/api/contact', { name: 'Pía Pastelera', closeness: 4, canHelp: 'pastelería, tortas de boda', rubros: [{ name: 'Gastronomía', role: 'pastelera' }], methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0777' }] })).body;
+        const db = new Client({ connectionString: process.env.DATABASE_URL }); await db.connect();
+        const nextDay = (qid) => db.query(`UPDATE items SET data = jsonb_set(data, '{standing,checkedAt}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 25 * 3600e3).toISOString(), qid]);
+        // búsquedas en pie
+        const q1 = (await O('POST', '/api/pro/quest', { need: 'un luthier que arregle violines', brief: { intent: 'servicio', urgency: 'sin_apuro' } })).body;
+        const st1 = await O('POST', `/api/pro/quest/${q1.id}/standing`, { on: true }); let po = await proO();
+        ok(po.quests[0].offers.length === 0 && /^\d{4}-\d\d-\d\d$/.test(st1.body.standing.until) && po.quests[0].standing.until === st1.body.standing.until && po.quests[0].brief.intent === 'servicio', 'una búsqueda sin camino se puede dejar en pie');
+        ok((await O('POST', '/api/pro/quest', { need: 'un luthier que arregle violines' })).body.existing === true && (await proO()).quota.used === 1, 'repetir una búsqueda en pie no gasta otra');
+        await N('POST', '/api/contact', { name: 'Lucho Luthier', closeness: 4, canHelp: 'luthier, arregla violines y guitarras' }); await proO();
+        ok((await proN()).inbox.length === 0, 'el agente no vuelve a preguntar en el momento en que cambia una red');
+        await nextDay(q1.id); await proO(); let inb = (await proN()).inbox;
+        ok(inb.length === 1 && inb[0].kind === 'pre' && inb[0].candidates[0].name === 'Lucho Luthier' && inb[0].brief.urgency === 'sin_apuro', 'al otro día pregunta de nuevo, y el pedido dice para qué es y si apura');
+        await N('POST', '/api/pro/answer', { q: inb[0].q, o: inb[0].o, ok: false }); await nextDay(q1.id); await proO();
+        ok((await proN()).inbox.length === 0, 'a quien dijo que no, no se le insiste por la misma persona');
+        await N('POST', '/api/contact', { name: 'Lara Lutería', closeness: 3, canHelp: 'luthier de violines' }); await nextDay(q1.id); await proO(); inb = (await proN()).inbox;
+        ok(inb.length === 1 && inb[0].candidates.some((c) => c.name === 'Lara Lutería'), 'si aparece alguien nuevo, sí');
+        await N('POST', '/api/pro/answer', { q: inb[0].q, o: inb[0].o, ok: true }); po = await proO();
+        ok(po.quests[0].offers.length === 1 && po.quests[0].offers[0].state === 'disponible' && !JSON.stringify(po.quests).includes('Lara') && po.quota.used === 1, 'el camino aparece sin nombres y sin gastar otra búsqueda');
+        await O('POST', `/api/pro/quest/${q1.id}/standing`, { on: false });
+        // de qué se trata: lo que el dueño no acepta no le llega
+        await N('PUT', '/api/pro/settings', { funding: false });
+        await O('POST', '/api/pro/quest', { need: 'inversores para levantar una ronda seed de pastelería', brief: { intent: 'consejo' } });
+        ok((await proN()).inbox.length === 0 && (await proO()).quests[0].brief.intent === 'inversion', 'un pedido de inversión no le llega a quien no los acepta, aunque diga que es un consejo');
+        // la puerta: el agente de alguien de afuera
+        const door = (await N('POST', '/api/pro/doors', { name: 'Marta Afuera' })).body; const durl = U + door.path.slice(1);
+        const card = await (await fetch(durl)).json(); const ikey = await (await fetch(U + 'api/public/receipts/key')).json();
+        ok(/^\/puerta\/[0-9a-f]{48}$/.test(door.path) && card.agent === 'Nilda Nodo' && card.for === 'Marta Afuera' && AG.verifyCard(ikey.key, card) && !AG.verifyCard(ikey.key, { ...card, for: 'Otra' }) && !JSON.stringify(card).includes(door.path.split('/').pop()), 'la puerta es para una persona, y su tarjeta va firmada por la instalación');
+        ok((await fetch(U + 'puerta/' + 'a'.repeat(48))).status === 404 && !/Nilda|Marta|Omar/.test(JSON.stringify(await (await fetch(U + '.well-known/wpp.json')).json())), 'no hay listado de puertas ni de agentes');
+        const rpc = async (method, params) => (await (await fetch(durl, { method: 'POST', headers: JSONH, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()).result;
+        const call = async (name, args) => (await rpc('tools/call', { name, arguments: args })).content[0].text;
+        ok((await rpc('tools/list')).tools.map((t) => t.name).join() === 'find_path,list_paths,pick_path,report_outcome', 'por la puerta se pide, se mira, se elige y se cuenta: nada decide por el dueño');
+        ok(/No paths yet/.test(await call('find_path', { need: 'está Pía Pastelera en tu red' })) && (await proN()).inbox.length === 0, 'un pedido que nombra a alguien tampoco se contesta por la puerta');
+        const fp = await call('find_path', { need: 'una pastelera para una torta de boda' }); inb = (await proN()).inbox;
+        ok(/No paths yet/.test(fp) && fp.replace(/Ask \d+/, '') === (await call('find_path', { need: 'está Pía Pastelera en tu red' })).replace(/Ask \d+/, '') && !/Pía/.test(fp) && inb.length === 1 && inb[0].who === 'Marta Afuera', 'el pedido de afuera le llega al dueño como cualquier otro, y la respuesta no dice si su red encajó');
+        await N('POST', '/api/pro/answer', { q: inb[0].q, o: inb[0].o, ok: true });
+        ok(/1 hop, close relationship, available/.test(await call('list_paths', {})) && (await proN()).doors[0].lastUsed, 'con su OK, el agente de afuera ve que hay un camino');
+        const d2 = (await N('POST', '/api/pro/doors', { name: 'Otro' })).body; await O('DELETE', '/api/pro/links/' + d2.id);
+        ok((await fetch(U + d2.path.slice(1))).status === 200 && (await N('DELETE', '/api/pro/links/' + d2.id)).status === 200 && (await fetch(U + d2.path.slice(1))).status === 404, 'la puerta la cierra solo su dueño, y cerrada deja de existir');
+        // credenciales: una presentación que da fruto
+        const q3 = (await O('POST', '/api/pro/quest', { need: 'una pastelera para la torta de un casamiento' })).body; let pre = (await proN()).inbox.find((x) => x.q === q3.id);
+        ok(!!pre && !pre.shown, 'sin credenciales, quien pide no muestra nada');
+        await N('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true }); await O('POST', `/api/pro/quest/${q3.id}/pick`, { o: 1 });
+        const hold = (await proN()).inbox.find((x) => x.kind === 'hold' && x.q === q3.id); const acc = await N('POST', '/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: pia.id });
+        const itN = (await N('GET', '/api/all')).body.intros.find((i) => i.id === acc.body.intro);
+        await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ answer: 'si' }) });
+        await N('PUT', '/api/intro/' + itN.id, { ...(await N('GET', '/api/all')).body.intros.find((i) => i.id === itN.id), status: 'hecha' });
+        await proO(); await O('POST', `/api/pro/quest/${q3.id}/outcome`, { o: 1, ok: true }); po = await proO(); let pn = await proN();
+        const vc = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.creds[0].text }) })).json();
+        ok(po.creds.length === 1 && po.creds[0].role === 'seeker' && pn.creds[0].role === 'connector' && po.creds_on === false && vc.valid && vc.receipt.type === 'red.intro-credential' && !/Omar|Nilda|Pía/.test(JSON.stringify(vc.receipt)), 'cuando da fruto, cada uno recibe una credencial sin nombres; mostrarla viene apagado');
+        // tu agente esta semana
+        ok(pn.week.asked >= 3 && pn.week.said >= 2 && pn.week.intros === 1 && pn.week.fruit === 1 && po.week.searches === 3 && po.week.trust[0].name === 'Nilda Nodo' && /dio fruto/.test(po.week.trust[0].reason), 'cada uno ve lo que hizo su agente en la semana, con motivos');
+        // otros verbos
+        const s1 = (await O('POST', '/api/pro/signal', { verb: 'ask', text: '¿Qué proveedor de harina usan las pastelerías?' })).body; pn = await proN();
+        ok(pn.sigs.length === 1 && pn.sigs[0].who === 'Omar Otro' && (await O('POST', `/api/pro/signal/${s1.id}/answer`, { ok: true, reply: 'yo' })).status === 409, 'una pregunta le llega a su gente, y contesta solo a quien le llegó');
+        await N('POST', `/api/pro/signal/${s1.id}/answer`, { ok: true, reply: 'Molinos del Sur, cumplen.' });
+        ok((await proO()).signals[0].replies[0].by === 'Nilda Nodo', 'la respuesta vuelve solo a quien preguntó');
+        await O('POST', '/api/pro/signal', { verb: 'ask', text: '¿Qué tal es trabajar con Pía Pastelera?' });
+        ok((await proN()).sigs.length === 0, 'preguntar por alguien con nombre no le llega a quien lo tiene en su red');
+        await O('POST', '/api/pro/signal', { verb: 'pass', text: 'Un estudio busca traductores de japonés' });
+        const s2 = (await O('POST', '/api/pro/signal', { verb: 'pass', text: 'Un salón de fiestas busca pastelera para tortas de boda' })).body; pn = await proN();
+        ok(pn.sigs.length === 1 && pn.sigs[0].id === s2.id && pn.sigs[0].candidates.some((c) => c.name === 'Pía Pastelera'), 'una oportunidad le llega solo a quien le encaja a alguien de su red');
+        const pa = await N('POST', `/api/pro/signal/${s2.id}/answer`, { ok: true, candidate: pia.id }); po = await proO();
+        ok(pa.body.state === 'pasada' && po.signals[0].passed[0] === 'Nilda Nodo' && !JSON.stringify(po.signals[0]).includes('Pía'), 'quien la pasó ve que llegó a alguien, no a quién');
+        const nid = +po.peers.find((x) => x.name === 'Nilda Nodo').node.slice(1);
+        ok((await O('POST', '/api/pro/signal', { verb: 'vouch', text: 'como proveedor de catering', audience: 'Marta Ruiz, de Acme', to: 999999 })).status === 400, 'una referencia se pide solo a alguien de tu gente');
+        const s3 = (await O('POST', '/api/pro/signal', { verb: 'vouch', text: 'como proveedor de catering', audience: 'Marta Ruiz, de Acme', to: nid })).body;
+        await N('POST', `/api/pro/signal/${s3.id}/answer`, { ok: true, note: 'Trabajamos juntos dos años.' }); po = await proO();
+        const vv = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.signals[0].vouch }) })).json();
+        ok(vv.valid && vv.receipt.type === 'red.vouch' && vv.receipt.voucher === 'Nilda Nodo' && vv.receipt.subject === 'Omar Otro' && vv.receipt.audience === 'Marta Ruiz, de Acme', 'quien acepta responder por alguien deja una referencia firmada, para el destinatario que esa persona nombró');
+        // viajes: solo los que su dueño elige contar
+        const dayN = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
+        const trip = (await O('POST', '/api/trip', { city: 'Madrid', country: 'España', from: dayN(5), to: dayN(9), seen: [] })).body; await wait(300);
+        ok((await proN()).around.length === 0, 'un viaje no se le cuenta a nadie si su dueño no lo elige');
+        await O('PUT', '/api/trip/' + trip.id, { ...trip, share: true }); await wait(300); const ar = (await proN()).around;
+        ok(ar.length === 1 && ar[0].name === 'Omar Otro' && ar[0].city === 'Madrid' && !('notes' in ar[0]), 'si lo elige, su gente de confianza ve la ciudad y las fechas');
+        // lo que llega a otros tiene que tener forma de fecha: una "fecha" con HTML no se comparte ni se dibuja
+        await O('POST', '/api/trip', { city: 'Lima', country: 'Perú', from: '<img src=x onerror=window.__xss=1>', to: '9999-12-31', seen: [], share: true }); await wait(300);
+        ok((await proN()).around.length === 1 && !JSON.stringify((await proN()).around).includes('onerror'), 'un viaje con fechas que no son fechas no se le cuenta a nadie');
+        // lo que salió de la revisión de seguridad
+        { const home = await fetch(U); const js = await fetch(U + 'app.js', { headers: { 'accept-encoding': 'gzip' } }); const csp = home.headers.get('content-security-policy') || '';
+          ok(/script-src 'self' 'sha256-/.test(csp) && /frame-ancestors 'none'/.test(csp) && !/unsafe-inline'[^;]*;[^;]*script/.test(csp.split(';').find((x) => /script-src/.test(x)) || '') && home.headers.get('x-content-type-options') === 'nosniff' && js.headers.get('content-encoding') === 'gzip', 'la app sale con política de contenido (solo scripts propios), sin poder enmarcarse y comprimida');
+          const forged = (await O('POST', '/api/intro', { a: 1, b: 2, type: 'puntual', reason: 'x', date: dayN(0), status: 'propuesta', quest: { q: q3.id, o: 1 }, source: 'agentes' })).body;
+          const back = (await O('PUT', '/api/intro/' + forged.id, { ...forged, quest: { q: q3.id, o: 1 } })).body;
+          ok(!('quest' in forged) && !('quest' in back) && forged.source !== 'agentes', 'una intro no puede decirse parte de un pedido de la red de agentes: eso lo escribe solo el servidor');
+          await O('DELETE', '/api/intro/' + forged.id);
+          await db.query(`UPDATE items SET data = jsonb_set(data, '{standing,since}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 181 * 864e5).toISOString(), q1.id]).catch(() => {});
+          const q9 = (await N('POST', '/api/pro/quest', { need: 'alguien que restaure pianos antiguos' })).body; await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true });
+          await db.query(`UPDATE items SET data = jsonb_set(data, '{standing,since}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 181 * 864e5).toISOString(), q9.id]);
+          ok((await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true })).status === 409, 'una búsqueda no queda en pie para siempre: renovando, 180 días como mucho');
+          await N('POST', `/api/pro/quest/${q9.id}/close`, {}); }
+        // en la app
+        const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
+        const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1800);
+        ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && !(await sp.evaluate(() => window.__xss)) && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('[data-go="agentes/ajustes"]').count() === 2 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('#pro-proof .section:has-text("Tus credenciales")').count() === 1 && await sp.locator('.section:has-text("Cómo responde tu agente")').count() === 0, 'la red de agentes muestra la semana, los verbos, los viajes y los comprobantes; la configuración va aparte');
+        await sp.goto(U + '#/agentes/ajustes'); await sp.waitForTimeout(1200);
+        ok(await sp.locator('.section:has-text("Agentes de afuera")').count() === 1 && await sp.locator('.section:has-text("Cómo responde tu agente")').count() === 1 && await sp.locator('#fquest').count() === 0, 'en "Tu agente": cómo responde, su gente, otras redes y la puerta');
+        await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
+        // la primera vez: qué más hace tu agente (se va con "Entendido"), y el recorrido pasa por la red de agentes
+        ok(await sp.locator('#pro-news:has-text("Tu agente hace más que buscar")').count() === 1, 'la primera vez en la red de agentes explica qué más hace tu agente');
+        await sp.click('[data-act=pro-news-ok]'); await sp.waitForTimeout(300); await sp.reload(); await sp.waitForTimeout(1500);
+        ok(await sp.locator('#pro-news').count() === 0, 'y no vuelve después de "Entendido"');
+        await sp.evaluate(() => window.RedTour.start()); await sp.waitForTimeout(900); const tseen = [];
+        for (let k = 0; k < 14 && await sp.locator('.tour [data-tour=next]').count(); k++) { await sp.click('.tour [data-tour=next]'); await sp.waitForTimeout(900); tseen.push(await sp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
+        ok(/agentes agentes agentes/.test(tseen.join(' ')) && !/dinamicas|ideas/.test(tseen.join(' ')) && /Tu agente en un minuto/.test(await sp.innerText('.tour-card')), 'con PRO el recorrido muestra la red de agentes, y en la app enfocada no pasa por lo que no tiene (' + tseen.join(' ') + ')');
+        await sp.click('.tour [data-tour=start]'); await sp.waitForTimeout(600); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
+        await sp.click('[data-act=pro-verb][data-v=ask]'); await sp.waitForTimeout(300);
+        ok(await sp.locator('#fsig[data-verb=ask] #sg-text').count() === 1, 'preguntarle a tu gente se abre desde ahí');
+        await sc.close();
+        const ec = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
+        const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await ep.waitForTimeout(1800); const et = await ep.innerText('body');
+        // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz (los títulos de sección se leen en mayúsculas)
+        ok(/Your agent this week/i.test(et) && /Your agent can also/i.test(et) && /Ask your people/i.test(et) && /Proof · \d/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
+        await ec.close(); await db.end(); }
       await api('PUT', '/api/admin/settings', { openComms: false }); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }
   ok(errs.length === 0, 'sin errores en la consola' + (errs.length ? ': ' + errs.join(' | ') : ''));

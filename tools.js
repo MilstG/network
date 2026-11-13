@@ -363,7 +363,7 @@ const TOOLS = [
       const st = await env.pro.state(); const lab = { disponible: 'disponible para pedir', elegida: 'pedido, esperando respuesta', aceptada: 'aceptado, le están preguntando a la persona', hecha: 'presentados', fruto: 'dio fruto', sin_fruto: 'no sirvió', rechazada: 'no salió', vencida: 'venció' };
       const out = [`Búsquedas usadas este mes: ${st.quota.used} de ${st.quota.max}.`];
       if (st.inbox.length) out.push(`${st.inbox.length} pedido(s) de otros esperan la respuesta del usuario (se contestan en la app, en Red de agentes).`);
-      st.quests.forEach((q) => out.push(`[búsqueda ${q.id}] "${q.need}"\n` + (q.offers.length ? q.offers.map((o) => `  - camino ${o.id}: por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} · ${lab[o.state] || o.state}${o.revealed ? ` · es ${o.revealed.target}, presentado por ${o.revealed.holder}` : ''} · ${o.reason}`).join('\n') : q.waiting ? '  - todavía sin caminos: hay gente que tiene que dar su OK' : '  - sin caminos')));
+      st.quests.forEach((q) => out.push(`[búsqueda ${q.id}] "${q.need}"${q.standing ? ` (en pie hasta el ${q.standing.until}: el agente vuelve a preguntar una vez por día)` : ''}\n` + (q.offers.length ? q.offers.map((o) => `  - camino ${o.id}: por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} · ${lab[o.state] || o.state}${o.revealed ? ` · es ${o.revealed.target}, presentado por ${o.revealed.holder}` : ''} · ${o.reason}`).join('\n') : '  - todavía sin caminos (si aparece uno, se ve acá)')));
       if (!st.quests.length) out.push('No hay búsquedas abiertas.');
       return { text: out.join('\n') };
     },
@@ -371,16 +371,17 @@ const TOOLS = [
   {
     name: 'buscar_camino', write: true, pro: true, title: 'Buscar un camino en la red de agentes',
     description: 'Red PRO. Cuando en la red del usuario no hay nadie que sirva, su agente les pregunta a los agentes de su gente de confianza si llegan a alguien así. Gasta una de sus búsquedas del mes. Usalo solo después de buscar en su propia red con buscar_contactos. Describí a quién se busca en una frase, sin nombres propios.',
-    input_schema: schema({ a_quien: P.s('A quién necesita llegar, ej: "alguien que haya abierto operación en México, idealmente fintech"') }, ['a_quien']),
+    input_schema: schema({ a_quien: P.s('A quién necesita llegar, ej: "alguien que haya abierto operación en México, idealmente fintech"'), para_que: { type: 'string', enum: ['consejo', 'servicio', 'trabajo', 'inversion', 'socio', 'venta'], description: 'Para qué es el pedido, si está claro: pedir un consejo, contratar un servicio, una búsqueda laboral, levantar inversión, encontrar un socio o vender algo. Cada agente descarta solo los tipos de pedido que su dueño no acepta.' }, apuro: { type: 'string', enum: ['ya', 'normal', 'sin_apuro'], description: 'Si apura: "ya" (esta semana), "normal" o "sin_apuro".' }, dejar_en_pie: P.b('Si hoy no hay camino, dejar la búsqueda en pie: el agente vuelve a preguntar una vez por día, hasta 90 días, y avisa si aparece uno. Usalo cuando el usuario no tiene apuro.') }, ['a_quien']),
     label: (a, d, env) => T(env)('Buscar un camino en la red de agentes: {0}', str(a.a_quien, 110)),
     async run(a, d, env) {
       const need = str(a.a_quien, 300); if (need.length < 8) throw fail('Contá un poco más a quién se busca.');
       if (env.dry) return { text: 'Lista para lanzar la búsqueda.' };
-      let q; try { q = await env.pro.quest(need); } catch (e) { if (e.status) throw fail(e.message); throw e; }
+      let q; try { q = await env.pro.quest(need, { intent: a.para_que, urgency: a.apuro }); } catch (e) { if (e.status) throw fail(e.message); throw e; }
+      let stood = ''; if (a.dejar_en_pie === true) { try { const r = await env.pro.stand(q.id); stood = ` Queda en pie hasta el ${r.standing.until}.`; } catch (e) { if (!e.status) throw e; stood = ' No quedó en pie: ' + e.message; } }
       const mine = (await env.pro.state()).quests.find((x) => x.id === q.id);
       const n = mine ? mine.offers.length : 0;
       const pre = q.existing ? 'Ya había una búsqueda parecida abierta: es esa (no se gastó otra del cupo ni se volvió a preguntar). ' : '';
-      return { text: pre + (n ? `Búsqueda lanzada: ${n} camino(s). ${mine.offers.map((o) => `Por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} (${o.reason})`).join(' ')} Se eligen en la app, en Red de agentes.` : 'Búsqueda lanzada. Todavía no hay caminos: algunos agentes le preguntan a su dueño antes de contestar. Aparecen en Red de agentes.'), id: q.id, kind: 'quest' };
+      return { text: pre + (n ? `Búsqueda lanzada: ${n} camino(s). ${mine.offers.map((o) => `Por ${o.by}${o.hops > 1 ? ' y un contacto suyo' : ''} (${o.reason})`).join(' ')} Se eligen en la app, en Red de agentes.` : 'Búsqueda lanzada. Todavía no hay caminos: algunos agentes le preguntan a su dueño antes de contestar. Aparecen en Red de agentes.') + stood, id: q.id, kind: 'quest' };
     },
   },
 ];

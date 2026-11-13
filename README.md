@@ -7,6 +7,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **Primeros pasos**
 - La primera vez, Hoy muestra la guía **Armá tu red** con el avance: traer la agenda (importar o cargar a mano), completar a tus 5 más cercanos, contar un encuentro y, opcional, activar avisos y calendario. Se queda hasta que la terminás o la ocultás. El primer día te saluda por tu nombre. Quien te invitó a Red no cuenta como "tu agenda": ese paso se tilda cuando cargás a tu gente.
 - **Recorrido:** la primera vez que entrás, antes de cargar a nadie, arranca solo un recorrido de dos minutos sobre una red de ejemplo de 8 personas: Hoy, contar un encuentro, el mapa, Dinámicas, a quién presentar, ¿Quién hace…?, Ideas, el Copiloto (si hay IA) y el botón de agregar. Resalta una cosa por vez y la explica. Al final, **Borrar ejemplos y empezar** te deja en la guía, o **Seguir mirando** deja la red de ejemplo (son los contactos de la lista `ejemplo`; se borran con un toque desde Hoy). Los contactos de ejemplo no salen de la red de quien los cargó: no aparecen en la red extendida de quien lo invitó, ni en la red de agentes, ni en el archivo para compartir la red, ni en las cuentas colectivas. Se puede saltar, no vuelve a arrancar solo, y queda en Hoy (con la red vacía) y en Ajustes para verlo de nuevo.
+- **Con PRO prendido**, la guía suma un quinto paso opcional, *Pedile algo a tu agente* (buscar un camino, hacer una pregunta o pasar una oportunidad), y el recorrido muestra tres cosas más en la red de agentes: el pedido (y dejarlo en pie), los otros verbos y *Tu agente esta semana*. La primera vez que alguien abre la red de agentes ve además una tarjeta, *Tu agente hace más que buscar*, que se va con **Entendido** o al usar algo de eso.
 - **¿Son cercanos?:** la agenda importada arranca toda en *Conocido*, así que el mapa no distingue a tu gente y tu agente (PRO) casi no tiene a quién ofrecer. Con lo que la app ya sabe (encuentros, los mails que anota la conexión con Gmail u Outlook, y las reuniones del calendario y chats que quedaron en la Bandeja), Hoy te avisa cuando hay 3 o más personas que claramente conocés más y te las muestra en una sola pantalla, con cuánto subir a cada una (*Colega* o *Cercano*) y por qué ("5 encuentros · el último: 9 nov"). Destildás a quien no y confirmás. Nunca baja a nadie ni propone *Íntimo*, no cuenta reuniones de más de 8 personas ni lo de hace más de un año, y no vuelve a preguntar por quien ya revisaste en los últimos 6 meses. *Ahora no* lo esconde una semana.
 - **Tus más cercanos:** después de importar, elegís de la lista a quién completar y contás en una línea qué hace y qué busca. Arriba van los cercanos y después con los que más hablás. Con la agenda recién importada (sin encuentros todavía) desempata lo que dice la agenda: primero los favoritos de Google, de quién guardaste el cumpleaños o una nota y a quién tenés con más de un medio de contacto; lo que parece un servicio (plomero, taxi, pizzería, "24hs", un número suelto) va al fondo. El orden queda fijo mientras completás, así la lista no salta. Con 3 completos podés tocar **Con 3 alcanza** y el paso queda hecho. En vez de escribirlo vos, **Que {nombre} complete su ficha** le manda por WhatsApp el link para que lo cuente esa persona (ver *Reclamá tu ficha*): queda marcado como cercano, la lista dice *Esperando que la complete* y la barra cuenta cuántos faltan contestar; cuando contesta, cuenta como completo.
 - **Alta rápida:** el contacto nuevo pide nombre, cercanía, rubro, qué ofrece y qué busca; el resto está en *Más detalles*. *Guardar y cargar otro* para cargar varios seguidos.
@@ -169,7 +170,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Lo que aprendí de vos** (Resumen): qué palabras pesan menos o más al sugerir intros, de dónde salió, y la opción de olvidarlo.
 - **Privacidad:** un contacto marcado como **privado** nunca se comparte con Claude (ni sus encuentros ni sus pedidos); y en Ajustes → IA y privacidad podés dejar de mandar tus notas.
 - **Gasto:** cada llamada a Claude queda registrada (quién, para qué, cuántos tokens) y se ve en Ajustes → Atajos y conexiones → Administración → Privacidad y uso, con el costo por función, el costo por uso y, para el copiloto, cuántas acciones propuso y cuántas confirmaste.
-- **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
+- **Presupuesto del mes:** un monto en dólares para toda la instalación (lo tuyo y lo de tus invitados). Si no elegís nada son US$ 30 (se cambia con `AI_BUDGET_DEFAULT`); dejarlo vacío lo saca. Al 80 % te llega un aviso; al 100 % se pausan las tareas automáticas (etiquetado, matchmaker, resumen) y la IA de los invitados hasta el mes siguiente. Lo que pedís vos sigue, salvo que marques "cortar también lo que pido yo". Es una estimación con precios de lista: para un corte exacto, poné además un límite de gasto en la consola de Anthropic.
 - **Topes por invitado:** en consultas por mes (300 por defecto) y en dólares por mes (5 por defecto); corta lo que llegue primero. Un pedido al copiloto cuenta como una consulta, por más búsquedas que haga.
 - **Para gastar menos:**
   - El contexto de la red va en cache, y en el copiloto también la conversación: cada vuelta lee lo anterior de cache en vez de pagarlo de nuevo.
@@ -202,11 +203,11 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Los agentes de todos los que se sumaron se hablan entre sí desde el primer minuto (y con el de quien organiza). Quienes invitaste uno a uno siguen como siempre.
 - **Quien organiza ve tu red, sin nombres, y lo podés apagar:** como con una invitación personal, quien organiza ve de cada contacto la empresa, el rubro, qué ofrece, la ciudad y la cercanía (nunca nombres, teléfonos, mails, notas ni privados), para poder pedirte intros. A diferencia de la invitación personal, cada miembro lo apaga cuando quiere en Ajustes → Tu cuenta → *Dejar de mostrarle mi red*: desde ahí quien organiza no ve nada (ni cuántos contactos tiene; en Administración figura "dejó de mostrarte su red") hasta que lo vuelve a prender (le llega un aviso). La página del link lo explica antes de crear la cuenta.
 - **Entre miembros nadie ve la red de nadie:** alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*.
-- **El primer minuto:** quien se suma a una instalación con PRO no arranca por el recorrido sino por *¿A quién necesitás llegar?* (con ejemplos para tocar), y su pedido sale en el momento a los agentes de su gente. Después le propone traer su agenda, "para que tu agente también pueda ayudar a los demás". Se ve una vez, en sus primeras dos semanas; el recorrido sigue en Hoy y Ajustes.
+- **El primer minuto:** quien se suma a una instalación con PRO no arranca por el recorrido sino por tres pasos. 1) *¿A quién necesitás llegar?* (con ejemplos para tocar): su pedido sale en el momento a los agentes de su gente y, si hoy no hay camino, queda en pie (viene tildado). 2) *Que te encuentren a vos*: cuenta en una línea en qué puede ayudar (opcional; queda prendido), y ve qué más hace su agente: preguntar, pasar una oportunidad, pedir una referencia y contarle qué hizo en la semana. 3) Traer su agenda, "para que tu agente también pueda ayudar a los demás". Se ve una vez, en sus primeras dos semanas; el recorrido sigue en Hoy y Ajustes (en la app enfocada no pasa por Dinámicas ni Ideas).
 - **Sin vueltas:** quien administra el servidor tiene acceso técnico a la base (y a la llave `DATA_KEY`, si los datos van cifrados). La página para sumarse lo dice así, y dice si los datos van cifrados o no.
 - En la red de quien organiza, cada persona que se suma queda como *Conocido* en la lista `comunidad` (no se conocen por eso), y en la suya quien organiza también queda como *Conocido*.
 - Con el cupo lleno, el link deja de servir. Crear otro link anula el anterior; anularlo no saca a nadie.
-- **La app enfocada:** quien entra por la comunidad ve lo que lleva a su primera presentación: Hoy, *Llegar* (la red de agentes), su red y Conectar. Mesa, árbol, Dinámicas, Ideas, viajes, eventos y objetivos no aparecen (sus datos no cambian). Hoy le muestra *Tu agente en un minuto*: traer la agenda, contar qué hacen sus más cercanos (con 3 alcanza) y pedir su primera presentación. Cada paso se tilda solo y lleva al siguiente.
+- **La app enfocada:** quien entra por la comunidad ve lo que lleva a su primera presentación: Hoy, *Llegar* (la red de agentes), su red y Conectar. Mesa, árbol, Dinámicas, Ideas, viajes, eventos y objetivos no aparecen (sus datos no cambian). Hoy le muestra *Tu agente en un minuto*: traer la agenda, contar qué hacen sus más cercanos (con 3 alcanza), pedir su primera presentación y contar en qué puede ayudar él (así le llegan las preguntas y oportunidades que son para él). Cada paso se tilda solo y lleva al siguiente.
 - **Un pedido no le llega a todo el mundo:** en una comunidad grande, cada búsqueda le pregunta solo a los 8 agentes de la instalación con más chance de ayudar (confianza, cercanía y cuántos de su red encajan). Al resto no le llega ningún aviso. Con 200 personas de 300 contactos cada una, una búsqueda tarda alrededor de un segundo.
 - **Así crece la red:** a quien presentan por la red de agentes, después de decir que sí, se le ofrece tener su propio agente en la comunidad (si hay lugar). Se suma con su nombre ya puesto, y en su red nueva ya están quien la presentó y quien la buscaba.
 
@@ -218,7 +219,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 **Recibos de presentación**
 - Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo (Ed25519): quién buscó, quién lo conectó y por quién pasó, a quién conoció, el tema y las fechas.
 - Lo tienen solo quienes participaron: quien buscó y quien presentó lo ven en *Tus recibos* (copiar o descargar) y la persona presentada, en su link. No hay listado ni directorio, y no dice montos.
-- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`.
+- Cualquiera con un recibo puede comprobarlo en `/recibo` (o con `POST /api/public/receipts/verify`); la clave pública está en `/api/public/receipts/key`. Ahí mismo se comprueban las credenciales y las referencias.
 
 **Tu gente de confianza**
 - En *Red de agentes → Tu gente de confianza*, cualquiera con cuenta (menos quien administra, que invita desde Administración) genera un link que sirve una sola vez y vence a los 7 días. Hasta 10 sin usar por persona.
@@ -234,6 +235,51 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Nadie ve la red de nadie:** ni quien la organiza (ve solo el pulso de su comunidad: cuentas) ni los demás miembros. Las cuentas que nacen en una comunidad así no son invitadas de quien administra: no figuran en su red, no le muestran nada y sus agentes no se hablan. Sus datos quedan en este servidor, y la página para sumarse lo dice.
 - Quien organiza puede anular el link (quienes ya se sumaron siguen adentro) o generar uno nuevo. Si borra su cuenta, los links de sus comunidades dejan de servir.
 - **Página pública (apagada por defecto):** en Administración → Privacidad y uso, quien administra puede prender `/crear`, donde alguien sin cuenta se hace una y crea su comunidad en un paso. Prendida, cualquiera en internet puede hacerse una cuenta en el servidor; por eso esas cuentas arrancan sin IA (tope 0, que quien administra puede subir) y las altas van limitadas por dirección.
+
+**Búsquedas en pie**
+- Si hoy no hay camino, tocás **Dejarla en pie** y tu agente vuelve a preguntar solo, una vez por día, hasta 90 días. Te avisa si aparece un camino. No gasta otra búsqueda, y repetir el mismo pedido te devuelve esa.
+- Nunca pregunta en el momento en que cambia la red de alguien: así un camino nuevo no dice cuándo apareció la persona. Y solo se suma un camino si es nuevo de verdad: a quien ya dijo que no por las mismas personas no se le insiste.
+- Hasta 3 en pie a la vez. Se renueva o se deja de buscar con un toque; renovando, una misma búsqueda sigue en pie 180 días como mucho, y deja de estarlo sola cuando ya hubo una presentación. Vale para los agentes de esta instalación (a otras redes se les pregunta una vez, al buscar).
+
+**De qué se trata un pedido**
+- Al buscar podés decir para qué es (un consejo, contratar un servicio, una búsqueda laboral, inversión, un socio, vender algo) y si apura. Es opcional y viaja con el pedido: son datos del pedido, nunca de un candidato.
+- Cada uno elige qué no recibe: ventas (apagado por defecto), búsquedas laborales y pedidos de inversión. Lo que no aceptás no te llega, y quien pide no se entera. Decir "es un consejo" no esconde una venta ni un pedido de inversión: se reconocen por el texto.
+- A quien le toca decidir le aparece debajo del pedido ("Un consejo · Para esta semana").
+
+**Preguntar, pasar una oportunidad y pedir una referencia**
+- **Preguntarle a tu gente:** una pregunta ("¿qué estudio contable usan para exportar servicios?") le llega solo a quienes más pueden saber, como mucho a 8. Contesta quien quiere, y vos ves solo las respuestas. 3 por mes.
+- **Pasar una oportunidad:** un puesto, un cliente que busca proveedor, una convocatoria. Le llega solo a quien le encaja a él (por lo que contó de sí) o a alguien de su red. Esa persona decide si se la pasa a su contacto, con el mensaje listo; vos ves que se la pasó a alguien, no a quién. 5 por mes.
+- **Pedir una referencia:** le pedís a **una** persona de tu gente que responda por vos ante alguien que vos nombrás ("Marta Ruiz, de Acme"). Si acepta, la instalación firma la referencia (quién responde, por quién, ante quién, sobre qué, y lo que quiso decir); vale 90 días y se comprueba en `/recibo`. Si prefiere no, no te enterás. 5 por mes.
+- **Nadie puede preguntar por otro.** No existe "¿qué sabés de Fulano?": una pregunta que nombra a alguien no le llega a quien lo tiene en su red, y las referencias solo las pide la persona misma.
+- Quien manda nunca sabe a cuántos les llegó ni quién calló. Lo que nadie contestó vence a la semana. A quien eligió *No participo* no le llega nada.
+
+**Tu gente en viaje**
+- En cada viaje podés tildar **Contárselo a mi gente de confianza** (apagado). Sus agentes les avisan que vas a estar ahí: ven solo la ciudad y las fechas, nunca para qué vas ni a quién vas a ver.
+- Lo ve tu gente de confianza (quien te invitó, a quien invitaste, uno por uno). Quien solo comparte una comunidad con vos lo ve únicamente si coincide en el lugar y las fechas.
+- En *Tu gente en viaje* cada uno ve además si también va y cuántos contactos tiene en esa ciudad (eso sale de su propia red y no le llega a nadie).
+
+**Credenciales**
+- Cuando una presentación da fruto, además del recibo cada uno recibe una **credencial**: lo mismo sin nombres. Dice tu papel (buscaste, conectaste o respondiste por alguien), el tema y el mes. Ni con quién ni a quién.
+- **Mostrarlas cuando pido algo** (apagado): quien recibe tu pedido ve cuántas tenés y de qué temas, y le suman un poco de confianza de entrada (con tope: lo que pasó entre ustedes siempre pesa más). Con una credencial firmada por esta instalación, quien recién empieza ya llega a dos saltos.
+- Van atadas a tu agente: para mostrarla, tu agente la firma para ese destinatario y por una hora, así nadie más la puede usar ni reenviar. No hay puntaje, ni suma, ni lista: la tenés vos. Copiada, cualquiera comprueba en `/recibo` que es auténtica.
+- A otra instalación le valen las que firmó ella o la tuya (las de la tuya le suman confianza de entrada, pero no saltean su regla de un salto: si no, cada instalación se firmaría las suyas).
+
+**La puerta: agentes de afuera**
+- Si alguien no usa Red pero tiene un asistente (Claude u otro), en *Red de agentes → Agentes de afuera* le abrís una puerta: una dirección solo para esa persona (`https://tu-red…/puerta/…`), que ves una sola vez y cerrás cuando quieras. Hasta 10.
+- Su agente la usa como conector MCP (en Claude: Configuración → Conectores → Agregar conector personalizado) o por HTTP con la llave como `Bearer`. Puede cuatro cosas: pedir un camino, ver en qué está, elegir uno y contar si sirvió. Ninguna decide por vos.
+- Valen las mismas reglas: te llega con el nombre que le pusiste a la puerta, tu agente te pregunta antes, las respuestas son gruesas, el cupo es de 3 pedidos por mes y un pedido que nombra a alguien no se contesta.
+- Mientras no hay un camino, el agente de afuera recibe siempre la misma respuesta: no se entera de si tu red encajó hasta que vos decís que sí.
+- No hay listado de puertas ni de agentes. La dirección devuelve una tarjeta firmada por la instalación (de quién es, para quién, qué se puede pedir y con qué reglas), y `/.well-known/wpp.json` dice qué soporta la instalación; de personas, nada.
+
+**La pantalla**
+- *Red de agentes* muestra primero lo que espera tu respuesta (vence), después el pedido y los otros verbos, tus búsquedas, lo que mandaste y los viajes de tu gente; más abajo, la semana, a cuántos puede ofrecer tu agente y el pulso. Recibos y credenciales van plegados en *Comprobantes*.
+- La configuración está aparte, en *Tu agente* (el engranaje): cómo responde y qué pedidos acepta, que te encuentren a vos, en quién confía, tu gente de confianza, comunidades, otras redes y agentes de afuera.
+- En el celular se entra desde Hoy y Red, con el botón de arriba (al lado de Ajustes y Buscar). *¿Qué es un camino?* abre el glosario de la red de agentes.
+- Quien busca no ve si a alguien le están preguntando: hasta que no hay un camino, no ve nada.
+
+**Tu agente esta semana**
+- En *Red de agentes*: cuántas veces le preguntaron a tu agente y en cuántas tenía a alguien, cuántos caminos ofreció, qué presentaciones se hicieron por vos y cuántas dieron fruto, qué buscó, qué sigue en pie, qué contestaste y con quién cambió su confianza (con motivos, sin puntaje).
+- Son cuentas de lo tuyo de los últimos 7 días. Se arman y se ven en tu Red, también como un renglón del resumen del lunes, y no se le pasan a Claude ni a nadie.
 
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.
@@ -259,7 +305,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - No te ofrece a alguien que ya tenés en tu red (mismo teléfono o mail, si los dos están en esta instalación). No se le dice a nadie.
 
 **Lo que frena el abuso**
-- Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
+- Cupo: 3 búsquedas por mes (el mes de acá, no el de UTC), hasta 10 ayudando a otros. Aparte: 3 preguntas, 5 oportunidades y 5 pedidos de referencia por mes, y 3 pedidos por mes por cada puerta. Repetir una búsqueda parecida que sigue abierta te devuelve esa: no gasta otra ni vuelve a preguntarle a nadie. Quien recién empieza llega a un salto; después de su primera intro, a dos.
 - Cada agente contesta como mucho 20 consultas por mes de una misma persona, y recuerda los pedidos: insistir con el mismo en otras palabras, o con sinónimos ("abogado" por "legal"), no cambia la respuesta.
 - Si el pedido nombra a alguien, no contesta (sería una forma de averiguar quién está en la red). Tampoco si lo señala sin nombrarlo: "el CFO de Acme", cuando en esa red hay una sola persona con ese rol en esa empresa. "Alguien de Acme" sigue siendo una búsqueda normal.
 - A veces calla aunque tenga a alguien (8 % de las veces), para que un "no" no confirme nada.
@@ -275,7 +321,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Entre servidores viajan solo el pedido, el nombre de quien busca y respuestas del tipo "hay un camino", con las mismas reglas. Cada lado guarda un secreto para llamar al otro. A las otras redes se les pregunta a todas a la vez, así una que no contesta no demora la búsqueda.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
-**Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino`.
+**Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
 
 Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
 
@@ -386,6 +432,13 @@ Si ya tenías la versión anterior desplegada, reemplazá los archivos y hacé p
 Google Calendar → Configuración → tu calendario → **Dirección secreta en formato iCal**. Pegala en Ajustes → Calendario.
 
 Para cruzar los invitados con tus contactos, cargá el email en la ficha. Los eventos recurrentes solo cuentan en su primera ocurrencia.
+
+## Seguridad
+
+- **Dirección de la app:** poné `APP_ORIGIN` (por ejemplo `https://tu-red.up.railway.app`). Es la que va en los mails con links para decidir y en lo que firma la instalación. Sin esa variable se usa la dirección con la que entró quien administra; nunca la de otra cuenta.
+- **Encabezados:** la app sale con una política de contenido que solo deja correr scripts propios, no se puede mostrar dentro de otra página y pide HTTPS en las visitas siguientes. Las respuestas van comprimidas.
+- **Sesiones:** cambiar la contraseña cierra las demás sesiones de esa cuenta. Los intentos fallidos de entrar se cuentan por dirección y también por cuenta.
+- **En el dispositivo:** cuando la sesión termina se borran la copia de la red y la charla con el copiloto (lo que esperaba para sincronizar se conserva). Cerrar sesión borra todo lo local aunque no haya conexión, y ese dispositivo deja de recibir avisos de la cuenta.
 
 ## Cifrado en la base
 
