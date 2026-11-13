@@ -122,7 +122,18 @@ function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
   return tx('Con {0}: {1}.', fn, joinTx(' · ', parts));
 }
 const quotaMax = (helped) => Math.min(QUEST_MAX, QUEST_BASE + Math.max(0, Math.trunc(+helped) || 0));
+// Cuánto ayudó `node` a llegar a alguien, para el cupo. Ayudar a la misma persona vale cada vez la mitad (1, ½, ¼…):
+// dos cuentas que se presentan entre ellas una y otra vez suman una búsqueda, no diez. Ayudar a gente distinta suma entero.
+function helpedOf(Q, node) {
+  const per = new Map();
+  (Q || []).forEach((q) => { const n = (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).length; if (n) per.set(q.from, (per.get(q.from) || 0) + n); });
+  let sum = 0; per.forEach((n) => { sum += 2 - Math.pow(0.5, n - 1); });
+  return sum;
+}
 // Ruido: con probabilidad p el agente calla. Sale de un secreto del servidor y del pedido, así que repetir no cambia la respuesta.
+// De qué sale el sorteo: de quién contesta y de a quiénes encontró, no de quién pregunta ni de cómo lo dijo. Así muchas
+// cuentas (o muchas formas de decir lo mismo) sacan todas el mismo sorteo, y juntarlas no dice si el silencio fue ruido.
+const noiseKey = (holder, list) => [holder, (list || []).map((x) => +x.id).sort((a, b) => a - b).join(',')];
 function noisy(secret, parts, p) { if (!(p > 0)) return false; const h = crypto.createHmac('sha256', String(secret)).update(parts.join('|')).digest(); return h.readUInt32BE(0) / 0xffffffff < p; }
 const words = (s) => core.norm(s).split(/[^a-z0-9ñ]+/).filter((w) => w.length >= 3);
 // ¿El pedido nombra a alguien de esta red? Entonces no es una búsqueda: es querer saber si está. No se contesta.
@@ -687,7 +698,7 @@ module.exports = function makeAgents(d) {
     if (!accepts(pf, ctx.brief || briefOf(need))) return null; // lo que este dueño no quiere recibir no le llega (ni a él ni a quien pide)
     const since = Date.now() - 30 * 864e5; const logs = ctx.logs.filter((l) => l.from === asker && l.to === holder && Date.parse(l.at) > since);
     // ctx.standing: es la vuelta diaria de una búsqueda en pie. Es el mismo pedido de antes: no gasta otra consulta ni se
-    // anota de nuevo, y un "no" de ayer no vale para hoy (la red pudo cambiar). El ruido sí es el mismo: si calló, calla.
+    // anota de nuevo, y un "no" de ayer no vale para hoy (la red pudo cambiar). El ruido sí es el mismo mientras encuentre a la misma gente: si calló, calla.
     const st = !!ctx.standing;
     if (!st && logs.length >= PAIR_CAP) return null;
     const skip = []; for (const n of [asker, ...via]) { const c = await contactFor(uidOf(holder), n, ctx.P); if (c) skip.push(c); }
@@ -696,7 +707,7 @@ module.exports = function makeAgents(d) {
     const dup = st ? null : logs.find((l) => sameNeed(l.tokens, tks, net.keys));
     if (dup && !dup.answer) return null; // ya se le dijo que no a algo casi igual: insistir con variaciones no cambia la respuesta
     let answer = !net.probe && net.list.length > 0;
-    if (answer && !dup && noisy(await noiseSecret(), [holder, asker, core.canon(tks).sort().join(' ')], NOISE)) answer = false;
+    if (answer && !dup && noisy(await noiseSecret(), noiseKey(holder, net.list), NOISE)) answer = false;
     if (!st) ctx.logs.push(await create('questlog', { from: asker, to: holder, tokens: tks, answer, at: new Date().toISOString() }));
     // Nadie encaja con lo anotado, pero casi toda la red es nombre y teléfono: el dato no está, la memoria del dueño sí.
     // Solo para quien le pide directo (no a dos saltos ni en nombre de otro), de gente por la que responde, pocas veces por
@@ -736,7 +747,7 @@ module.exports = function makeAgents(d) {
   }
   async function quotaOf(node, Q) {
     const month = localDate().slice(0, 7); // el mes de acá (en UTC empezaba a las 21 h del último día en Buenos Aires)
-    const helped = Q.reduce((n, q) => n + (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).length, 0);
+    const helped = helpedOf(Q, node);
     const monthOf = (q) => { const t = new Date(q.at); return (isNaN(t) ? String(q.date || '') : localDate(t)).slice(0, 7); };
     return { used: Q.filter((q) => q.from === node && monthOf(q) === month).length, max: quotaMax(helped) };
   }
@@ -1525,4 +1536,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { signRequest, verifyRequest, digestOf, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { signRequest, verifyRequest, digestOf, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

@@ -27,6 +27,22 @@ test('motivos: hechos, no puntajes', () => {
 test('cupo: base de 3 búsquedas por mes, sube ayudando, con techo', () => {
   assert.equal(A.quotaMax(0), 3); assert.equal(A.quotaMax(2), 5); assert.equal(A.quotaMax(50), 10);
 });
+test('cupo: ayudar a la misma persona vale cada vez la mitad; a gente distinta, entero', () => {
+  const q = (from, n, holder = 'u1') => ({ from, offers: Array.from({ length: n }, () => ({ state: 'fruto', holder })) });
+  assert.equal(A.helpedOf([], 'u1'), 0);
+  assert.equal(A.helpedOf([q('u2', 1)], 'u1'), 1);
+  assert.equal(A.quotaMax(A.helpedOf([q('u2', 1), q('u2', 1), q('u2', 1), q('u2', 5)], 'u1')), 4, 'una pareja suma una sola');
+  assert.equal(A.quotaMax(A.helpedOf([q('u2', 1), q('u3', 1), q('u4', 1)], 'u1')), 6);
+  assert.equal(A.quotaMax(A.helpedOf([q('u2', 2), q('u3', 2)], 'u1')), 6, '1,5 + 1,5');
+  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'hecha', holder: 'u9', via: ['u1'] }, { state: 'elegida', holder: 'u1' }] }], 'u1'), 1, 'cuenta a quien lo pasó, y solo lo hecho');
+  assert.equal(A.helpedOf([q('u2', 3, 'u7')], 'u1'), 0);
+});
+test('ruido: el sorteo sale de quién contesta y a quiénes encontró, no de quién pregunta', () => {
+  assert.deepEqual(A.noiseKey('u1', [{ id: 7 }, { id: 3 }]), A.noiseKey('u1', [{ id: 3 }, { id: 7 }]));
+  assert.notDeepEqual(A.noiseKey('u1', [{ id: 3 }]), A.noiseKey('u1', [{ id: 3 }, { id: 7 }]));
+  assert.notDeepEqual(A.noiseKey('u1', [{ id: 3 }]), A.noiseKey('u2', [{ id: 3 }]));
+  assert.equal(A.noiseKey.length, 2, 'no recibe a quien pregunta');
+});
 test('pedidos parecidos cuentan como el mismo', () => {
   const a = A.toks('abogado societario en Madrid'), b = A.toks('un abogado societario de Madrid'), c = A.toks('diseñadora de marca');
   assert.ok(A.jaccard(a, b) >= 0.6); assert.ok(A.jaccard(a, c) < 0.2); assert.equal(A.jaccard([], []), 0);
