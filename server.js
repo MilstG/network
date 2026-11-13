@@ -2034,7 +2034,8 @@ async function claude(system, user0, maxTokens = 1500, opts = {}) {
   if (j.stop_reason === 'refusal') throw Object.assign(new Error('Claude no quiso responder este pedido. Probá reformularlo.'), { status: 502 });
   if (j.stop_reason === 'max_tokens') console.error('claude: respuesta cortada por max_tokens', JSON.stringify(j.usage || {}));
   if (!text.trim()) throw Object.assign(new Error(j.stop_reason === 'max_tokens' ? 'Claude se quedó sin espacio para responder. Probá de nuevo.' : 'Claude devolvió una respuesta vacía'), { status: 502 });
-  if (memoKey && j.stop_reason !== 'max_tokens') pool.query(`INSERT INTO items(kind,data) VALUES ('aicache',$1)`, [{ key: memoKey, text }]).catch((e) => console.error('memo', e.message));
+  // se espera a que quede guardado: si no, el mismo pedido repetido enseguida no lo encuentra y vuelve a llamar a Claude
+  if (memoKey && j.stop_reason !== 'max_tokens') await pool.query(`INSERT INTO items(kind,data) VALUES ('aicache',$1)`, [{ key: memoKey, text }]).catch((e) => console.error('memo', e.message));
   return text;
 }
 
