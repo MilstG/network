@@ -814,6 +814,11 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
         ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero' && c.unknown), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
         await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
+        // los pedidos de antes en esta prueba ya le pudieron mandar "¿conocés a alguien?" (su agenda importada es de nombres): no cuentan para el tope acá
+        for (const r of (await sql(`SELECT id, data FROM items WHERE kind='quest'`)).rows) {
+          const offs = r.data.offers || []; if (!offs.some((o) => o.blind && o.holder === 'u' + lm.member)) continue;
+          await sql(`UPDATE items SET data=$2 WHERE id=$1`, [r.id, { ...r.data, offers: offs.map((o) => (o.blind && o.holder === 'u' + lm.member ? { ...o, blind: false } : o)) }]);
+        }
         await post('/api/pro/quest', { need: 'alguien que importe vinos de Mendoza' }); mine = await proOf();
         const qv = mine.quests.find((q) => /vinos/.test(q.need));
         inb = (await mget('/api/pro')).body.inbox; const bl = inb.find((x) => x.kind === 'pre' && /vinos/.test(x.need));
