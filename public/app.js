@@ -3122,7 +3122,8 @@ function followupCard(i) {
 // Pedirles a los dos (a quien no contestó) que cuenten cómo les fue, con su link de siempre
 async function sheetAskOutcome(i) {
   const sides = ['a', 'b'].filter((s) => !saidOutcome(i, s) && C(i[s]));
-  for (const s of sides) if (!i.optin?.[s]?.token) { const r = await api('POST', `/api/intro/${i.id}/optin`, { side: s }); i.optin = { ...(i.optin || {}), [s]: { ...(i.optin?.[s] || {}), token: r.token } }; }
+  // el motivo que va a leer en su link, dicho para esa persona (igual que en el link de sí o no): nunca el de la intro tal cual
+  for (const s of sides) if (!i.optin?.[s]?.token) { const x = C(i[s]), y = C(i[s === 'a' ? 'b' : 'a']); const r = await api('POST', `/api/intro/${i.id}/optin`, { side: s, why: y ? introWhy(x, y, i.reason) : '' }); i.optin = { ...(i.optin || {}), [s]: { ...(i.optin?.[s] || {}), token: r.token } }; }
   const msg = (s) => { const x = C(i[s]), y = C(i[s === 'a' ? 'b' : 'a']); return __('Hola {0}! ¿Cómo te fue con {1}? Contame acá con un toque, me sirve para saber a quién presentarte: {2}', firstName(x.name), y ? y.name : '', `${location.origin}/si/${i.optin[s].token}`); };
   openSheet(`<h2>${__('¿Cómo les fue?')}</h2><p class="sub">${__('Cada uno contesta desde su link. Te aviso y queda anotado en la intro.')}</p>${sides.map((s) => `<label for="ao-${s}">${__('Para {0}', esc(firstName(cname(i[s]))))}</label><textarea id="ao-${s}" style="min-height:70px">${esc(msg(s))}</textarea><div class="row" style="margin-top:6px"><button class="btn sm" data-act="wa" data-c="${i[s]}" data-src="ao-${s}">${__('Enviar por WhatsApp')}</button></div>`).join('')}<div class="col" style="margin-top:12px"><button class="btn full" data-act="close">${__('Listo')}</button></div>`);
 }

@@ -724,8 +724,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await data()).intros.find((x) => x.id === it.id).status === 'descartada' && /^Hola Ivo! .*intro con Iara no se dio/.test(await p.inputValue('#rc-msg')), 'al archivar, un mensaje listo para Ivo, que había dicho que sí');
       await p.click('[data-act=close] >> nth=0').catch(() => {});
       // lo que cuentan desde su link y "no me propongan más" en todas las redes
-      const done = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'x', date: days(-20), status: 'hecha' });
+      const done = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'Iara está desesperada por un socio', date: days(-20), status: 'hecha' });
       const ta2 = await api('POST', `/api/intro/${done.id}/optin`, { side: 'a' });
+      ok((await (await fetch(U + 'api/public/optin/' + ta2.token)).json()).why === '', 'el link para contar cómo le fue no le muestra un motivo que habla de ella');
       await fetch(U + 'api/public/optin/' + ta2.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1000);
       const fc = p.locator('.card:has-text("Iara Abogada × Ivo Emprende"):has([data-act=introst])');
