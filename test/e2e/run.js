@@ -826,8 +826,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       { const bare = ['Nico Bare', 'Sole Bare', 'Fer Bare', 'Gabi Bare', 'Lu Bare', 'Mati Bare'].map((name, i) => ({ name, methods: [{ type: 'phone', value: '11 4000-00' + (10 + i) }] }));
         await msend('POST', '/api/contacts/bulk', { contacts: [...bare, { name: 'Juan Plomero', closeness: 3, methods: [{ type: 'phone', value: '11 4000-0099' }] }] });
         const sql = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        const modeWas = (await mget('/api/pro')).body.mode; await msend('PUT', '/api/pro/settings', { mode: 'ask' }); // que pregunte, para ver a quién encontró
         await post('/api/pro/quest', { need: 'un plomero de confianza' });
         let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
+        await msend('PUT', '/api/pro/settings', { mode: modeWas });
         ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero'), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
         await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
         // los pedidos de antes en esta prueba ya le pudieron mandar "¿conocés a alguien?" (su agenda importada es de nombres): no cuentan para el tope acá
@@ -1134,7 +1136,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
       await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
-      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === days(0)), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === require('../../lib.js').localDate()), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha del servidor (APP_TZ), no la de esta máquina
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
       await p.goto(U + '#/agentes'); await wait(1200);
       const card = p.locator('.card:has-text("Puede ofrecer a")');
