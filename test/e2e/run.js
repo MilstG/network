@@ -400,7 +400,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(msgs().length === n + 2, 'si hubo un encuentro nuevo, el brief se vuelve a armar');
       { const it = (await data()).interactions.find((i) => i.summary === 'Café nuevo'); if (it) await api('DELETE', '/api/interaction/' + it.id); }
       // presupuesto
-      let adm = await api('GET', '/api/admin'); ok(adm.budget.spent > 0 && adm.settings.aiBudget === null && adm.settings.aiCapUsd === 5, 'la administración muestra el gasto del mes y los topes');
+      let adm = await api('GET', '/api/admin'); ok(adm.budget.spent > 0 && adm.settings.aiBudget === 30 && adm.settings.aiCapUsd === 5, 'la administración muestra el gasto del mes y los topes (sin elegir nada, el presupuesto es de US$ 30)');
       ok((await post('/api/admin/settings', {})).status === 404 && (await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ aiBudget: 'mucho' }) })).status === 400, 'el presupuesto tiene que ser un monto');
       await api('PUT', '/api/admin/settings', { aiBudget: '0,01' }); n = msgs().length;
       ok((await post('/api/ai/brief', { contactId: ana.id })).status === 200 && msgs().length === n + 1, 'pasado el presupuesto, lo que pedís vos sigue andando');
@@ -931,7 +931,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
-      ok(await p.locator('#fquest').count() === 1 && await p.locator('.pro-tag').count() >= 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la pantalla de la red de agentes muestra búsquedas, caminos y reglas');
+      const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
+      await p.goto(U + '#/agentes/ajustes'); await wait(1200);
+      ok(mainOk && await p.locator('.pro-tag').count() >= 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la red de agentes muestra búsquedas y caminos; las reglas están en "Tu agente"');
+      await p.goto(U + '#/agentes'); await wait(800);
       await p.goto(U + '#/conectar'); await wait(600);
       ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
       // copiloto y conector
@@ -1557,7 +1560,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           await db.query(`UPDATE items SET data = jsonb_set(data, '{standing,since}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 181 * 864e5).toISOString(), q1.id]).catch(() => {});
           const q9 = (await N('POST', '/api/pro/quest', { need: 'alguien que restaure pianos antiguos' })).body; await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true });
           await db.query(`UPDATE items SET data = jsonb_set(data, '{standing,since}', to_jsonb($1::text)) WHERE kind='quest' AND id=$2`, [new Date(Date.now() - 181 * 864e5).toISOString(), q9.id]);
-          ok((await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true })).status === 409, 'una búsqueda no queda en pie para siempre: renovando, 180 días como mucho'); }
+          ok((await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true })).status === 409, 'una búsqueda no queda en pie para siempre: renovando, 180 días como mucho');
+          await N('POST', `/api/pro/quest/${q9.id}/close`, {}); }
         // en la app
         const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
         const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1800);
@@ -1579,7 +1583,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const ec = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
         const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await ep.waitForTimeout(1800); const et = await ep.innerText('body');
         // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz (los títulos de sección se leen en mayúsculas)
-        ok(/Your agent this week/i.test(et) && /Your agent can also/i.test(et) && /Ask your people/i.test(et) && /Your credentials/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
+        ok(/Your agent this week/i.test(et) && /Your agent can also/i.test(et) && /Ask your people/i.test(et) && /Proof · \d/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
         await ec.close(); await db.end(); }
       await api('PUT', '/api/admin/settings', { openComms: false }); }
   } catch (e) { fails.push('excepción: ' + e.message); console.log(e); }

@@ -1,6 +1,8 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.2 · November 2026 · Status: working draft, not stable**
+**Draft 0.3 · November 2026 · Status: working draft, not stable**
+
+Changes since 0.2 are listed in [§18](#18-changelog).
 
 This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
 consented introduction, without any party uploading its relationship graph anywhere.
@@ -93,13 +95,15 @@ Seeker            Voucher (hop 2 only)        Holder                    Target
 ### 4.1 Offer states
 
 The seeker only ever sees the states marked *visible*. Wire values in v0 are Spanish; v1 SHOULD accept both.
+An implementation MUST NOT expose to the seeker, in any form (a flag, a count, a different message), whether any
+offer is in a non-visible state: while no offer is visible, every quest looks the same.
 
 | State | v0 wire value | Visible | Meaning |
 |---|---|---|---|
 | asking | `preguntando` | no | Holder has candidates and owes its owner a decision whether to say so. |
 | hidden | `oculta` | no | Owner declined to say there is a path. The seeker never learns this offer existed. |
 | available | `disponible` | yes | There is a path. The seeker may pick it. |
-| picked | `elegida` | yes | Seeker picked it. Voucher (if any) then holder have 48 h. |
+| picked | `elegida` | yes | Seeker picked it. Voucher (if any) then holder have 48 h. At two hops the seeker is told only that the first hop is being waited on; the holder is not named before `done`. |
 | accepted | `aceptada` | yes | Holder chose a target and created the intro. Waiting on the target. |
 | done | `hecha` | yes | Intro made. Names are revealed to the seeker. |
 | fruit | `fruto` | yes | Seeker reported it was useful. Terminal. |
@@ -150,7 +154,8 @@ All endpoints below require the link's bearer secret. `qid` and `o` are the remo
 
 ```http
 POST /api/fed/ask
-{ "need": "someone who opened operations in Mexico", "hop": 1, "behalf": "" }
+{ "need": "someone who opened operations in Mexico", "hop": 1, "behalf": "",
+  "brief": { "intent": "consejo", "urgency": "normal" }, "creds": ["<presentation>", "…"] }
 → { "qid": 412, "offers": [ { "id": 1, "state": "disponible", "strength": "cercano", "hops": 1,
                                "deadline": null, "revealed": null, "why": "" } ] }
 ```
@@ -159,7 +164,15 @@ POST /api/fed/ask
   A remote installation receiving `hop: 1` MAY forward one more hop; receiving `hop: 2` it MUST NOT.
 - `behalf` is the seeker's display name (≤ 80 chars) when the caller is not the seeker. Empty means "the person on
   the other end of this link is asking".
+- `brief` (optional) is the ask brief of [§17.2](#172-ask-brief-pre-qualification). `creds` (optional, ≤ 5) are
+  credential presentations ([§17.4](#174-credentials)); they are only sent when the caller is the seeker's own node.
 - The receiving installation asks only the node that owns the link, under the same rules as a local ask ([§6](#6-answering-rules)).
+- A linked installation is limited to 30 asks per month per link. A door ([§17.5](#175-doors-outside-agents)) has
+  the local quota and its `behalf` is ignored: one door speaks for one person.
+- **Validating answers.** The caller MUST treat the response as untrusted: keep only offers whose `id` is a positive
+  integer and whose `state` is a visible state, at most 10 per remote quest; coerce `strength` to the two known
+  values, `deadline` to a timestamp, `revealed.holder` / `revealed.target` to one line of ≤ 80 chars and `why` to
+  ≤ 200. A remote `done` on an offer the seeker never picked MUST NOT earn trust.
 
 **Status (polling)**
 
@@ -270,10 +283,11 @@ Each owner picks one:
 | Mode | Behaviour |
 |---|---|
 | **off** | Never answers. |
-| **ask first** (default) | The offer starts `asking`. The owner sees the need, who asks, why to trust them, and their own candidates, and decides whether to say there is a path. Until then the seeker sees nothing. |
+| **ask first** (default) | The offer starts `asking`. The owner sees the need, who asks, why to trust them, and their own candidates, and decides whether to say there is a path. Until then the seeker sees nothing, not even that somebody is being asked. |
 | **auto** | The offer starts `available` if the holder's trust in the asker (or voucher) is ≥ 0.35 **and** at least one *known* candidate is not a relationship colder than a year. Otherwise it falls back to `asking`. |
 
-Two further owner settings: whether to forward asks one hop further, and whether to accept sales asks.
+Further owner settings: whether to forward asks one hop further, and which kinds of ask to accept (sales, hiring,
+fundraising; see [§17.2](#172-ask-brief-pre-qualification)).
 
 ### 6.4 Strength
 
@@ -377,7 +391,11 @@ owner.
 - A seeker gets **3 quests per month**, plus one per intro they helped complete as holder or voucher, up to 10.
   Helping is how you earn reach.
 - A **newcomer** (no completed intro as seeker or helper, and no peer with ≥ 3 recorded meetings with them) reaches
-  only one hop. Remote nodes are newcomers until they complete an intro.
+  only one hop. Remote nodes are newcomers until they complete an intro, or until they show a credential issued by
+  the receiving installation ([§17.4](#174-credentials)).
+- A linked installation gets 30 asks per month per link; a door gets the local 3.
+- Quota checks and writes for one seeker, and answers on one quest, MUST be serialized so that concurrent requests
+  cannot exceed a cap or overwrite each other.
 - Per pair: 20 asks per 30 days ([§6.1](#61-refusals-silent-the-holder-returns-nothing) rule 3).
 
 ---
@@ -395,7 +413,7 @@ owner.
 
 | Party | Learns | Never learns |
 |---|---|---|
-| **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; why a holder declined. |
+| **Seeker** | That a path exists via a named first hop; strength; hops; state. After done: holder and target names. | Who the candidates are; how many; whether a silent node had someone; whether anyone is still deciding; at two hops, who the holder is before done; why a holder declined. |
 | **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
 | **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. With a blind ask (§6.5), also needs its data couldn't match. | The seeker's network; other offers in the quest. |
 | **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
@@ -414,7 +432,12 @@ owner.
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
 | **Lying about outcomes** | Target's own outcome counts separately from the seeker's. | Unsigned in v0. A colluding seeker can inflate a holder's trust. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
-| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. | Bearer secrets are long-lived and unrotated. |
+| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. | Bearer secrets are long-lived and unrotated. The public-address check and the request resolve DNS separately (rebinding). |
+| **"Already known" filter as an oracle** | A holder does not offer someone the seeker already has; a blind pick of such a contact gets the same error as any unusable pick. | A seeker can add a person to its own contacts and see whether a path disappears. Not closed in 0.3. |
+| **Standing asks as free probes** | One re-ask per day on the seeker's clock; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network daily for its lifetime. |
+| **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
+| **Malicious answers from a peer** | Whitelisted states, capped offers, bounded one-line strings, no trust for unpicked `done`. | A peer can still claim `done` for a path the seeker did pick. |
+| **Origin spoofing** | The installation's public origin comes from configuration or from its admin's own session, never from another account's request headers. | Signed artifacts carry whatever origin the admin's proxy reports if none is configured. |
 
 ---
 
@@ -594,7 +617,9 @@ Rules:
 - Monthly caps per sender: 3 `ask`, 5 `pass`, 5 `vouch`.
 
 **Trips.** A node MAY mark one of its own trips as shared. Peers then see city, country and dates of that trip:
-always for one-to-one trusted peers, and for community-only peers only when they overlap in place and dates. This
+always for one-to-one trusted peers, and for community-only peers only when they overlap in dates in the same
+city (a country-only match is not enough). A trip is shared only if its dates are `YYYY-MM-DD` and its place names
+are ≤ 80 chars; peers are notified once per trip, not per edit. This
 is the node's own data, opt-in per trip; no contact attribute moves (I1).
 
 ### 17.4 Credentials
@@ -670,8 +695,36 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 | Doors (§17.5) | `newDoor`, `doorCard`, `doorCall`, `signCard`, `verifyCard`, `wellKnown`; routes `/puerta/:token` |
 | Digest (§17.6) | `weekDigest`, `weekFor` |
 
-### 17.9 Not in v0.2
+### 17.9 Not built
 
 - Signals, standing re-asks and trips across installations.
 - Credentials presented through a door (a guest has no agent key on the installation).
 - HTTP Message Signatures on federated calls ([§13.1](#131-signed-requests-and-key-rotation)); bearer secrets remain.
+
+---
+
+## 18. Changelog
+
+### 0.3 (after a security review of 0.2)
+
+- **No "waiting" state for seekers.** Neither a local seeker nor a door guest can tell whether an owner is being
+  asked ([§4.1](#41-offer-states), [§6.3](#63-answer-modes), [§17.5](#175-doors-outside-agents)). 0.2 exposed a
+  `waiting` flag and a distinct door message.
+- **Two hops:** the holder is not named to the seeker before `done` ([§4.1](#41-offer-states)).
+- **Standing asks** are capped at 180 days in total and end when an offer reaches `done` ([§17.1](#171-standing-asks)).
+- **Credentials** issued by the peer installation no longer lift the newcomer rule ([§17.4](#174-credentials)).
+- **Linked installations** have a monthly quota, and their answers are validated ([§5.2](#52-endpoints)).
+- **Trips:** one notification per shared trip; a community-only peer sees a trip only on a same-city overlap, and a
+  shared trip needs well-formed dates ([§17.3](#173-more-verbs)).
+- **Blind pick** returns one error for every unusable candidate ([§12](#12-threat-model)).
+- **Serialization** of quota checks and of answers on one quest ([§9](#9-quotas-and-newcomers)).
+- Door use over the plain HTTP binding is recorded for the owner.
+
+### 0.2
+
+Standing asks, ask brief, signals (`ask`, `pass`, `vouch`), shared trips, credentials, doors, weekly digest
+([§17](#17-v02-the-social-layer-as-built)).
+
+### 0.1
+
+The agent network as first built: asks, offers, consent, local trust, quotas, pairing between installations.
