@@ -199,10 +199,13 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Nadie ve la red de nadie:** quien organiza no ve la red de quien entró por la comunidad (ni con nombres ni sin ellos), y alguien de la comunidad no ve redes de nadie aunque esté prendido *otros invitados ven tu red*. Lo único que viaja son pedidos y "hay un camino". Cada uno arranca en *Me pregunta antes*.
 - En la red de quien organiza, cada persona que se suma queda como *Conocido* en la lista `comunidad` (no se conocen por eso), y en la suya quien organiza también queda como *Conocido*.
 - Con el cupo lleno, el link deja de servir. Crear otro link anula el anterior; anularlo no saca a nadie.
+- **La app enfocada:** quien entra por la comunidad ve lo que lleva a su primera presentación: Hoy, *Llegar* (la red de agentes), su red y Conectar. Mesa, árbol, Dinámicas, Ideas, viajes, eventos y objetivos no aparecen (sus datos no cambian). Hoy le muestra *Tu agente en un minuto*: traer la agenda, contar qué hacen sus más cercanos (con 3 alcanza) y pedir su primera presentación. Cada paso se tilda solo y lleva al siguiente.
+- **Un pedido no le llega a todo el mundo:** en una comunidad grande, cada búsqueda le pregunta solo a los 8 agentes de la instalación con más chance de ayudar (confianza, cercanía y cuántos de su red encajan). Al resto no le llega ningún aviso. Con 200 personas de 300 contactos cada una, una búsqueda tarda alrededor de un segundo.
+- **Así crece la red:** a quien presentan por la red de agentes, después de decir que sí, se le ofrece tener su propio agente en la comunidad (si hay lugar). Se suma con su nombre ya puesto, y en su red nueva ya están quien la presentó y quien la buscaba.
 
 **El pulso (solo quien administra)**
 - Arriba de la red de agentes: cuántas intros hechas por la red de agentes dieron fruto esta semana y las 8 anteriores (la estrella del norte). Cuenta las que quien buscó marcó *Sí, dio fruto* o la persona presentada dijo que le sirvió.
-- Al lado, lo que la mueve: cuánto tarda un pedido en llegar a que lo presenten (mediana, meta: menos de 48 h), qué parte de quienes tienen que decidir contestan a tiempo, y cuántas búsquedas encontraron un camino (últimos 30 días).
+- Al lado, lo que la mueve: cuánto tarda un pedido en llegar a que lo presenten (mediana, meta: menos de 48 h), qué parte de quienes tienen que decidir contestan a tiempo, cuántas búsquedas encontraron un camino y, de los presentados que dijeron que sí, cuántos se sumaron con su propio agente (últimos 30 días).
 - Son solo cuentas: nunca quién pidió, a quién ni qué.
 
 **Tu agente, tus reglas**

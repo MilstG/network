@@ -110,10 +110,11 @@
       <div class="small" style="line-height:1.45">${__('<b style="font-size:22px">{0}</b> intros por la red de agentes dieron fruto esta semana', x.thisWeek)} <span class="muted">· ${__('la anterior: {0}', x.lastWeek)}</span></div>
       <div style="display:flex;gap:2px;height:64px;border-bottom:1px solid var(--line)">${bars}</div>
       <div class="row tiny muted" style="justify-content:space-between"><span>${fd(x.weeks[0].start)}</span><span>${__('esta semana')}</span></div></div>`;
-    b += `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px">
+    b += `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-top:8px">
       ${tile(x.hoursToYes == null ? dash : x.hoursToYes < 1 ? __('< 1 h') : __('{0} h', Math.round(x.hoursToYes)), __('del pedido al sí'), x.hoursToYes == null ? '' : slow ? __('meta: menos de 48 h') : __('dentro de la meta'), slow)}
       ${tile(x.answerRate == null ? dash : x.answerRate + '%', __('contestan a tiempo'), x.asked ? __('{0} decisiones', x.asked) : '', low)}
-      ${tile(x.quests ? `${x.withPath}/${x.quests}` : dash, __('búsquedas con camino'), __('últimos 30 días'))}</div>`;
+      ${tile(x.quests ? `${x.withPath}/${x.quests}` : dash, __('búsquedas con camino'), __('últimos 30 días'))}
+      ${tile(x.joinRate == null ? dash : x.joinRate + '%', __('presentados que se suman'), x.saidYes ? __('{0} de {1}: así crece la red', x.joined, x.saidYes) : __('cuando digan que sí'))}</div>`;
     return b + `<div class="tiny muted" style="margin-top:6px;line-height:1.45">${__('Solo lo ves vos, y son solo cuentas: nunca quién pidió, a quién ni qué.')}</div>`;
   }
 

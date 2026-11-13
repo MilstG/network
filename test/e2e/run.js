@@ -1099,7 +1099,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
       await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
-      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === days(0)), 'al confirmar sube a los tildados y no toca al que destildaste');
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => [days(0), days(-1)].includes(got(c.id).closenessAt)), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha la pone el servidor (hora de Buenos Aires): cerca de la medianoche UTC puede ser la de ayer
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
       await p.goto(U + '#/agentes'); await wait(1200);
       const card = p.locator('.card:has-text("Puede ofrecer a")');
@@ -1123,6 +1123,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         return { c, pg, get, send, notice };
       };
       const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
+      await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
+      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: tres pasos hasta su primer pedido');
+      await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
+      ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /Nadie ve tu red/.test(cami.notice) && !/ve tu red<\/b>De cada contacto/.test(cami.notice), 'la página de la comunidad explica que nadie ve la red de nadie');
       const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
       ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
@@ -1157,6 +1161,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(it && it.status === 'consultando' && it.aOk === true, 'la intro queda armada en la Red de quien presenta');
       // la persona dice que sí, la presentan, y a Cami le sirvió: eso es lo que mide el pulso
       await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(600); await ap.click('button[data-a=si]'); await ap.waitForTimeout(600);
+      ok(await ap.locator('#join:has-text("Sumarme a Cohorte Otoño")').count() === 1, 'a quien presentan por la red de agentes se le ofrece su propio agente, en la comunidad');
+      await ap.click('#join'); await ap.waitForURL(/\/sumate\/.*via=/, { timeout: 5000 }).catch(() => {}); await ap.waitForTimeout(700);
+      ok(await ap.inputValue('#name') === 'Fer Fiscal', 'llega a sumarse con su nombre ya puesto');
+      await ap.check('#ok'); await ap.fill('#email', 'fer@fiscal.com'); await ap.fill('#pw', 'clave-larga-1'); await ap.click('button[type=submit]'); await ap.waitForURL(U, { timeout: 8000 }).catch(() => {}); await ap.waitForTimeout(1200);
+      { const fer = await ap.evaluate(() => fetch('/api/all').then((r) => r.json()));
+        ok(fer.contacts.some((c) => c.name === 'Dino Conoce' && c.peerNode) && fer.contacts.some((c) => c.name === 'Cami Busca'), 'en su red nueva ya están quien la presentó y quien la buscaba'); }
       await dino.send('PUT', '/api/intro/' + it.id, { ...(await dino.get('/api/all')).body.intros.find((i) => i.id === it.id), status: 'hecha' });
       cq = (await cami.get('/api/pro')).body.quests[0]; const done = cq.offers.find((o) => o.by === 'Dino Conoce');
       ok(done.state === 'hecha' && done.revealed && done.revealed.target === 'Fer Fiscal', 'recién presentados se revela el nombre');
@@ -1164,8 +1174,21 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const pl = (await api('GET', '/api/pro')).pulse;
       ok(pl && pl.thisWeek >= 1 && pl.weeks.length === 8 && pl.hoursToYes != null && pl.hoursToYes < 48 && pl.answerRate > 0, 'el pulso cuenta las intros que dieron fruto esta semana, cuánto tardó el sí y quién contesta');
       ok(!(await cami.get('/api/pro')).body.pulse, 'el pulso lo ve solo quien administra');
+      ok(pl.saidYes >= 1 && pl.joined >= 1 && pl.joinRate > 0, 'el pulso cuenta cuántos presentados se suman: así crece la red');
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1500);
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
+      // en una comunidad grande, un pedido no le llega a todo el mundo
+      await api('POST', '/api/admin/community', { name: 'Grande', max: 20, days: 1 });
+      { const big = U + (await api('GET', '/api/admin')).community.path.replace('/sumate/', 'api/public/invite/'); const many = [];
+        for (let i = 0; i < 11; i++) {
+          const r = await fetch(big, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '10.9.0.' + i }, body: JSON.stringify({ accept: true, name: 'Vino ' + i, email: `vino${i}@c.com`, password: 'clave-larga-1' }) });
+          const ck = (r.headers.get('set-cookie') || '').split(';')[0]; many.push(ck);
+          if (i) await fetch(U + 'api/contact', { method: 'POST', headers: { 'content-type': 'application/json', cookie: ck }, body: JSON.stringify({ name: 'Sommelier de ' + i, closeness: 4, canHelp: 'sommelier de vinos naturales' }) });
+        }
+        await fetch(U + 'api/pro/quest', { method: 'POST', headers: { 'content-type': 'application/json', cookie: many[0] }, body: JSON.stringify({ need: 'un sommelier de vinos naturales' }) });
+        const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
+        const q = (await c.query(`SELECT data FROM items WHERE kind='quest' AND data->>'need'='un sommelier de vinos naturales'`)).rows[0]; await c.end();
+        ok(q && q.data.offers.filter((o) => !o.remote).length === 8, 'en una comunidad grande un pedido le llega solo a los 8 con más chance, no a todos'); }
       // la comunidad se llena: el link deja de servir
       await api('POST', '/api/admin/community', { name: 'Chica', max: 2, days: 1 });
       const small = U + (await api('GET', '/api/admin')).community.path.replace(/^\//, '');

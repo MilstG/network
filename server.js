@@ -235,7 +235,7 @@ app.post('/api/logout', async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')), vigAsk: !!a?.user && a.user.vig == null }); } catch (e) { next(e); } });
+app.get('/api/me', async (req, res, next) => { try { const a = await authed(req); res.json({ authed: !!a, ai: !!ANTHROPIC_API_KEY, admin: !!a && !a.uid, uid: a ? a.uid : null, name: a?.user?.name || '', pro: !!a && !!(await adminSetting('pro')), vigAsk: !!a?.user && a.user.vig == null, community: a?.user?.community ? a.user.communityName || true : false }); } catch (e) { next(e); } });
 
 // ---------- compartir desde otras apps (PWA share target) ----------
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 3 } });
@@ -337,7 +337,9 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
     // solo lo justo: nombre, a qué se dedica, dónde está y el motivo que escribiste
     res.json({ from: (await getSetting('myName')) || '', you: String(me.name || '').split(/\s+/)[0], other: { name: ot.name, what: r0 ? [r0.role, r0.name].filter(Boolean).join(' · ') : '', place: core.placeOf(ot) }, why: o.d.optin[o.side].why || '', answer: o.d.optin[o.side].answer || null, open: ['consultando', 'propuesta'].includes(o.d.status) || !o.d.status,
       // PRO: la presentación llegó por la red de agentes. Se le explica, puede pedir que no lo propongan más y, una vez hecha, contar cómo le fue
-      agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null });
+      agents: !!o.d.quest, done: ['hecha', 'dio_fruto'].includes(o.d.status), outcome: o.d.optin[o.side].outcome || null,
+      // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
+      join: o.d.quest && !(me.joined) ? (await liveCommunity())?.name || '' : '' });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
@@ -458,6 +460,31 @@ async function syncHostCards(prev = '') {
   });
 }
 
+// El link de la comunidad que está vivo y con lugar (o null): para ofrecérselo a quien acaban de presentar
+async function liveCommunity() {
+  const { rows } = await gq(`SELECT id, data FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE ORDER BY id DESC LIMIT 1`);
+  const d = rows[0]?.data; if (!d || !d.sealed || Date.parse(d.expiresAt) < Date.now() || (+d.uses || 0) >= (+d.max || 0)) return null;
+  return { id: rows[0].id, name: d.name || '', token: sealer.open(d.sealed) };
+}
+// Quien se suma desde una presentación de la red de agentes (via = el token de su link /si/): queda anotado en la búsqueda
+// (para el pulso) y en la red de quien lo presentó; en su red nueva ya están quien lo presentó y quien lo buscaba.
+async function joinedFromIntro(uid, via, name) {
+  if (typeof via !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(via)) return;
+  const owner = await findTenant(() => optinByToken(via)); if (owner == null) return;
+  const o = await runAs(owner, () => optinByToken(via)); if (!o || !o.d.quest || o.d.optin[o.side].answer !== 'si') return;
+  const now = new Date().toISOString();
+  await runAs(owner, () => pool.query(`UPDATE items SET data = data || jsonb_build_object('joined', $2::jsonb), updated_at = now() WHERE id=$1 AND kind='contact'`, [+o.d[o.side], { uid, at: now }]));
+  const { rows } = await gq(`SELECT id, data FROM items WHERE kind='quest' AND id=$1`, [+o.d.quest.q]); const q = rows[0]?.data; if (!q) return;
+  const of = (q.offers || []).find((x) => x.id === +o.d.quest.o); if (!of || of.joinedAt) return;
+  Object.assign(of, { joinedAt: now, joinedUid: uid }); await gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='quest'`, [rows[0].id, q]);
+  const nameOf = async (node) => (node === 'u0' ? await hostName() : node[0] === 'u' ? (await userById(+node.slice(1)))?.name || '' : '');
+  const holder = await nameOf(of.holder), asker = q.behalf ? '' : await nameOf(q.from);
+  await runAs(uid, async () => {
+    if (holder && of.holder !== 'u0') await insert('contact', { name: holder, closeness: 3, peerNode: of.holder, metAt: localDate(), notes: 'Te presentó por la red de agentes.', source: 'agentes', methods: [], rubros: [] });
+    if (asker && q.from !== 'u0' && q.from !== of.holder) await insert('contact', { name: asker, closeness: 2, peerNode: q.from, metAt: localDate(), notes: `Te buscaba: ${q.need}`.slice(0, 300), source: 'agentes', methods: [], rubros: [] });
+  });
+  if (of.holder[0] === 'u') runAs(+of.holder.slice(1), () => pushAll({ title: tx('{0} se sumó a Red por tu presentación', name), body: tx('Ahora tiene su propio agente, en la misma comunidad.'), url: '/#/agentes' })).catch(() => {});
+}
 async function inviteByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
   const { rows } = await gq(`SELECT id, data FROM items WHERE kind='invite' AND data->>'hash'=$1 LIMIT 1`, [sha256(token)]);
@@ -467,7 +494,8 @@ async function inviteByToken(token) {
 }
 app.get('/sumate/:token', async (req, res, next) => { try { if (!(await inviteByToken(req.params.token))) return res.status(404).send(req.__('Esta invitación ya no sirve. Pedile otra a quien te invitó.')); res.sendFile(path.join(__dirname, 'public', 'sumate.html')); } catch (e) { next(e); } });
 app.get('/api/public/invite/:token', async (req, res, next) => {
-  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); res.json({ from: await hostName(), name: inv.community ? '' : inv.name || '', community: inv.community ? inv.name || '' : '' }); } catch (e) { next(e); }
+  try { const inv = await inviteByToken(req.params.token); if (!inv) return res.status(404).json({ error: 'Esta invitación ya no sirve' }); let viaName = ''; if (inv.community && typeof req.query.via === 'string') { const owner = await findTenant(() => optinByToken(req.query.via)).catch(() => null); if (owner != null) { const o = await runAs(owner, () => optinByToken(req.query.via)); if (o && o.d.quest) viaName = (await runAs(owner, () => pool.query(`SELECT data->>'name' AS n FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]))).rows[0]?.n || ''; } }
+    res.json({ from: await hostName(), name: inv.community ? viaName : inv.name || '', community: inv.community ? inv.name || '' : '' }); } catch (e) { next(e); }
 });
 // Después de unir contactos o restaurar un backup en la red del dueño: cada invitado vuelve a quedar atado a un contacto
 // (si su ficha ya no está, se crea de nuevo como Cercano)
@@ -510,7 +538,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
     try {
       const salt = crypto.randomBytes(16).toString('hex');
       // de una comunidad: su red no se comparte con nadie; solo su agente contesta "hay un camino"
-      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true } : {}) }])).rows[0].id;
+      uid = (await gq(`INSERT INTO items(kind,data) VALUES ('user',$1) RETURNING id`, [{ name, email, salt, hash: await scrypt(pw, salt), status: 'active', inviteId: inv.id, acceptedAt: now, lastSeen: now, notice: { v: NOTICE_VERSION, at: now }, vig: !inv.community, ...(inv.community ? { community: true, communityName: inv.name || '' } : {}) }])).rows[0].id;
       await ensureSchema(uid);
       const hostCard = await hostContactData();
       await runAs(uid, async () => { await insert('contact', { ...hostCard, closeness: inv.community ? 2 : 4, metAt: localDate(), host: true, notes: inv.community ? `Organiza ${inv.name || 'la comunidad'}.` : 'Te invitó a Red.' }); await setSetting('myName', name); if (inv.community) await setSetting('agentMode', 'ask'); });
@@ -522,6 +550,7 @@ app.post('/api/public/invite/:token', async (req, res, next) => {
       await gq(inv.community ? `UPDATE items SET data = jsonb_set(data, '{uses}', to_jsonb(GREATEST(0, COALESCE((data->>'uses')::int, 1) - 1))) WHERE id=$1 AND kind='invite'` : `UPDATE items SET data = data - 'usedAt' WHERE id=$1 AND kind='invite'`, [inv.id]).catch(() => {});
       throw e;
     }
+    if (inv.community && b.via) await joinedFromIntro(uid, String(b.via), name).catch((e) => console.error('sumarse desde una intro', e.message));
     await startSession(req, res, uid);
     runAs(0, async () => { scheduleTagging(); await pushAll(inv.community ? { title: tx('{0} se sumó a {1}', name, inv.name || 'tu comunidad'), body: tx('Su agente ya es parte de la red de la comunidad.'), url: '/#/admin' } : { title: tx('{0} ya usa Red', name), body: tx('Aceptó tu invitación. Ya ves su red extendida.'), url: '/#/extendida' }); }).catch(() => {});
     res.json({ ok: true });
@@ -838,6 +867,15 @@ app.post('/api/public/optin/:token/ficha', asTenant(byOptin, async (req, res, ne
     const o = await optinByToken(req.params.token); if (!o) return res.status(404).json({ error: 'Este link ya no existe' });
     const e = await ensureClaim(+o.d[o.side]); if (!e) return res.status(404).json({ error: 'Este link ya no existe' });
     res.json({ path: '/ficha/' + e.token });
+  } catch (e) { next(e); }
+}));
+app.post('/api/public/optin/:token/join', asTenant(byOptin, async (req, res, next) => {
+  try {
+    if (limited(req, 'optinjoin', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const o = await optinByToken(req.params.token); if (!o || !o.d.quest) return res.status(404).json({ error: 'Este link ya no existe' });
+    if (o.d.optin[o.side].answer !== 'si') return res.status(409).json({ error: 'Primero respondé si querés que te presenten' });
+    const c = await liveCommunity(); if (!c) return res.status(404).json({ error: 'La comunidad ya está completa' });
+    res.json({ path: '/sumate/' + c.token + '?via=' + encodeURIComponent(req.params.token) });
   } catch (e) { next(e); }
 }));
 async function ensureClaim(id, renew = false) {

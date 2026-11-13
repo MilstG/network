@@ -17,6 +17,9 @@ const { tx } = require('./public/i18n.js');
 const core = require('./public/core.js');
 
 const HOLD_MS = 48 * 3600e3; // plazo para contestar un pedido elegido
+// A cuántos agentes de esta instalación les llega, como mucho, un mismo pedido: en una comunidad grande no se le
+// pregunta a todo el mundo (serían cientos de avisos por búsqueda), solo a quienes tienen más chance de ayudar.
+const MAX_ASK = 8; const ASK_PARALLEL = 6;
 // Nada queda abierto para siempre: si el dueño no da su OK, se cierra callado (igual que un "no", así no dice nada);
 // un camino que nadie eligió deja de estar disponible; una intro que el tercero nunca contestó se da por vencida.
 const ASK_MS = 72 * 3600e3, AVAIL_MS = 14 * 864e5, ACCEPT_MS = 21 * 864e5;
@@ -151,12 +154,13 @@ const weekStart = (ms) => { const d = new Date(ms); d.setUTCHours(0, 0, 0, 0); d
 const median = (xs) => { if (!xs.length) return null; const a = xs.slice().sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
 function pulse(quests, now = Date.now(), weeks = 8) {
   const t = (x) => (x ? Date.parse(x) : NaN); const w0 = weekStart(now) - (weeks - 1) * 7 * DAY; const since = now - 30 * DAY;
-  const fruit = Array(weeks).fill(0), made = Array(weeks).fill(0); const toYes = [], toAnswer = []; let asked = 0, answered = 0, quests30 = 0, withPath = 0;
+  const fruit = Array(weeks).fill(0), made = Array(weeks).fill(0); const toYes = [], toAnswer = []; let asked = 0, answered = 0, quests30 = 0, withPath = 0, saidYes = 0, joined = 0;
   const slot = (ms) => (ms >= w0 && ms <= now ? Math.floor((ms - w0) / (7 * DAY)) : -1);
   (quests || []).forEach((q) => {
     const qAt = t(q.at); const offers = (q.offers || []).filter((o) => !o.remote);
     if (qAt >= since && !String(q.from).startsWith('r')) { quests30++; if ((q.offers || []).some((o) => VISIBLE.has(o.state) && o.state !== 'vencida')) withPath++; }
     offers.forEach((o) => {
+      if (t(o.targetYesAt) >= since) { saidYes++; if (o.joinedAt) joined++; } // el circuito que hace crecer la red: presentados que se suman
       const done = t(o.doneAt); const good = o.state === 'fruto' || (o.targetSaid === 'si' && o.state !== 'sin_fruto');
       if (['hecha', 'fruto', 'sin_fruto'].includes(o.state)) { const k = slot(done || qAt); if (k >= 0) made[k]++; }
       if (good) { const k = slot(t(o.outcomeAt) || done || qAt); if (k >= 0) fruit[k]++; }
@@ -169,7 +173,8 @@ function pulse(quests, now = Date.now(), weeks = 8) {
   });
   const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
   return { weeks: fruit.map((n, i) => ({ start: new Date(w0 + i * 7 * DAY).toISOString().slice(0, 10), fruit: n, made: made[i] })), thisWeek: fruit[weeks - 1], lastWeek: fruit[weeks - 2] || 0,
-    hoursToYes: r1(median(toYes)), hoursToAnswer: r1(median(toAnswer)), answerRate: asked ? Math.round((100 * answered) / asked) : null, asked, quests: quests30, withPath };
+    hoursToYes: r1(median(toYes)), hoursToAnswer: r1(median(toAnswer)), answerRate: asked ? Math.round((100 * answered) / asked) : null, asked, quests: quests30, withPath,
+    saidYes, joined, joinRate: saidYes ? Math.round((100 * joined) / saidYes) : null };
 }
 
 // ---------- motor ----------
@@ -299,8 +304,8 @@ module.exports = function makeAgents(d) {
     const near = via.length ? via[via.length - 1] : asker;
     let t = trustOf(ctx.L.get(holder + '>' + near), { prior: await priorOf(holder, near, ctx.P), topic: net.list[0].topic });
     if (via.length) t *= 0.8 * trustOf(ctx.L.get(near + '>' + asker), { prior: await priorOf(near, asker, ctx.P) });
-    const auto = pf.mode === 'auto' && t >= AUTO_MIN && autoOk(net.list); const now = Date.now();
-    return { holder, via, strength: strengthOf(net.list, !!ctx.P.get(holder)?.vig), cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: auto ? 'disponible' : 'preguntando', ...(auto ? { availUntil: new Date(now + AVAIL_MS).toISOString() } : { deadline: new Date(now + ASK_MS).toISOString(), asked: 'pre' }) };
+    const auto = pf.mode === 'auto' && t >= AUTO_MIN && autoOk(net.list); const now = Date.now(); const strength = strengthOf(net.list, !!ctx.P.get(holder)?.vig);
+    return { _rank: t * (strength === 'cercano' ? 1.25 : 1) * (1 + 0.05 * Math.min(4, net.list.length - 1)), holder, via, strength, cands: net.list.map((x) => x.id), topic: net.list[0].topic, state: auto ? 'disponible' : 'preguntando', ...(auto ? { availUntil: new Date(now + AVAIL_MS).toISOString() } : { deadline: new Date(now + ASK_MS).toISOString(), asked: 'pre' }) };
   }
   // Las huellas (teléfono o mail) de los contactos de alguien de esta instalación: para no ofrecerle a quien ya tiene
   const knownKeys = (uid) => runAs(uid, async () => new Set((await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows.flatMap((r) => contactKeys(r.data))));
@@ -326,7 +331,8 @@ module.exports = function makeAgents(d) {
   async function createQuest(asker, need0, opts = {}) {
     const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
     if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
-    const ctx = { P: await people(), L: await ledger(), logs: await rowsOf('questlog') }; const Q = await quests();
+    // la memoria de pedidos: solo los de quien busca, del último mes (es lo único que mira ask)
+    const ctx = { P: await people(), L: await ledger(), logs: (await gq(`SELECT id, data FROM items WHERE kind='questlog' AND data->>'from'=$1 AND created_at > now() - interval '30 days' ORDER BY id`, [asker])).rows.map((r) => ({ id: r.id, ...r.data })) }; const Q = await quests();
     // la misma búsqueda (o casi, con sinónimos) que sigue abierta con algún camino vivo: se devuelve esa, sin volver a
     // preguntarle a nadie ni gastar otra del cupo. Si todos sus caminos ya terminaron, se puede buscar de nuevo.
     const LIVE = ['preguntando', 'disponible', 'elegida', 'aceptada'];
@@ -348,9 +354,12 @@ module.exports = function makeAgents(d) {
     };
     const local = (o) => { if (o) slots.push({ offers: [o] }); };
     const direct = new Set(opts.peers || peersOf(asker, ctx.P)); // a quien ya se le pregunta directo no se le vuelve a preguntar por otro
+    // a los de esta instalación se les pregunta de a varios a la vez (en una comunidad son muchos); el orden de los caminos no cambia
+    await noiseSecret(); const first = new Map(); const locals = [...direct].filter((p) => !isRemote(p)); let k = 0;
+    await Promise.all(Array.from({ length: Math.min(ASK_PARALLEL, locals.length) }, async () => { while (k < locals.length) { const p = locals[k++]; first.set(p, await ask(p, asker, need, tks, [], ctx)); } }));
     for (const p of direct) {
       if (isRemote(p)) { slots.push(remoteAsk(p, [], 1)); continue; }
-      local(await ask(p, asker, need, tks, [], ctx));
+      local(first.get(p));
       if (maxHop < 2 || fresh) continue;
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.hops) continue;
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorOf(p, asker, ctx.P) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
@@ -360,7 +369,10 @@ module.exports = function makeAgents(d) {
       }
     }
     const answers = (await Promise.all(slots)).filter(Boolean);
-    const offers = answers.flatMap((a) => a.offers); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
+    let offers = answers.flatMap((a) => a.offers);
+    // solo los MAX_ASK de acá con más chance (confianza, cercanía, cuántos encajan): al resto no le llega nada
+    const keep = new Set(offers.filter((o) => !o.remote).map((o, i) => [o, i]).sort((a, b) => (b[0]._rank || 0) - (a[0]._rank || 0) || a[1] - b[1]).slice(0, MAX_ASK).map((x) => x[0]));
+    offers = offers.filter((o) => o.remote || keep.has(o)).map(({ _rank, ...o }) => o); const remotes = answers.filter((a) => a.remote).map((a) => a.remote);
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, at: new Date().toISOString(), date: localDate(), offers: offers.map((o, i) => ({ id: i + 1, ...o })), remotes });
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => askDecision(o.holder, quest, o, 'pre'));
     return quest;
@@ -491,6 +503,7 @@ module.exports = function makeAgents(d) {
       const it = await runAs(holder, async () => (await pool.query(`SELECT i.data, c.data->>'name' AS target FROM items i LEFT JOIN items c ON c.id = (i.data->>'b')::int AND c.kind='contact' WHERE i.id=$1 AND i.kind='intro'`, [o.intro])).rows[0]);
       if (!it) { if (o.state === 'aceptada') set(o, { state: 'rechazada', why: 'La presentación se canceló.' }); continue; }
       const i = it.data;
+      if (!o.targetYesAt && i.optin && i.optin.b && i.optin.b.answer === 'si') set(o, { targetYesAt: i.optin.b.answeredAt || new Date().toISOString() }); // la persona dijo que sí: el pulso cuenta cuántos de esos se suman
       if (lateYes) { if (i.status === 'hecha' || i.status === 'dio_fruto') set(o, { state: 'aceptada' }); else continue; }
       if (o.state === 'aceptada') {
         if (i.status === 'hecha' || i.status === 'dio_fruto') {
@@ -653,4 +666,4 @@ module.exports = function makeAgents(d) {
   return { decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor, badge, createQuest: (uid, need) => createQuest(U(uid), need), pick: (uid, q, o) => pick(U(uid), q, o), answer, outcome: (uid, q, o, ok) => outcome(U(uid), q, o, ok), closeQuest: (uid, q) => closeQuest(U(uid), q), setPrefs, tick,
     newLink, joinLink, dropLink, fedJoin, linkByBearer, fedAsk, fedQuest, fedPick: (link, q, o) => pick('r' + link.id, q, o), fedOutcome: (link, q, o, ok) => outcome('r' + link.id, q, o, ok) };
 };
-Object.assign(module.exports, { pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { MAX_ASK, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
