@@ -671,6 +671,34 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       if (gi) await msend('DELETE', '/api/intro/' + gi.id);
       const anon = (u) => fetch(U + u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ks: ['0123456789abcdef'], k: '0123456789abcdef', member: vm.member, id: 0, ok: true }) }).then((r) => r.status);
       ok((await anon('api/ext/same')) === 401 && (await anon('api/ext/ask')) === 401 && (await anon(`api/ext/ask/${ask.id}/answer`)) === 401, 'sin sesión no se puede contestar "es la misma" ni pedir o contestar una intro'); }
+    { // reclamá tu ficha entre redes: lo que llega por el link de otra red espera el OK; nadie lee ni borra lo de otro lado
+      const pub = (tok, body) => fetch(U + 'api/public/ficha/' + tok, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).then((r) => r.json());
+      const mine = await api('POST', '/api/contact', { name: 'Rita Reclamo', closeness: 3, company: 'Banco Viejo', seeks: 'nada', methods: [{ type: 'whatsapp', value: '+54 9 11 5555 9911' }] });
+      const hers = (await msend('POST', '/api/contact', { name: 'Rita R.', closeness: 3, seeks: 'lo que anotó la invitada', methods: [{ type: 'phone', value: '11 5555-9911' }] })).body;
+      const short = (await msend('POST', '/api/contact', { name: 'Otra Rita', closeness: 3, seeks: 'otra cosa', methods: [{ type: 'phone', value: '5555-9911' }] })).body;
+      const l1 = await api('POST', `/api/contacts/${mine.id}/claim`, {});
+      ok(l1.spread === true && (await msend('POST', `/api/contacts/${short.id}/claim`, {})).body.spread === false, 'un teléfono con menos de 10 dígitos no alcanza para decir que es la misma persona en otra red');
+      await pub(l1.token, { canHelp: 'diseño de producto', role: 'product manager', company: 'Fintech Nueva', seeks: 'clientes en Chile', share: true });
+      let ownC = (await data()).contacts.find((c) => c.id === mine.id); let gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
+      const sC = (await mget('/api/all')).body.contacts.find((c) => c.id === short.id);
+      ok(ownC.seeks === 'clientes en Chile' && ownC.company === 'Fintech Nueva' && ownC.rubros?.[0]?.name === 'product manager', 'en la red del link se usa enseguida, también dónde trabaja y a qué se dedica');
+      ok(gC.seeks === 'lo que anotó la invitada' && gC.selfPending?.seeks === 'clientes en Chile' && sC.seeks === 'otra cosa' && !sC.selfPending, 'en otra red no se usa solo: queda para que su dueña diga si lo usa (y a la de 8 dígitos no le llega)');
+      const l2 = (await msend('POST', `/api/contacts/${hers.id}/claim`, {})).body; const g = await pub(l2.token);
+      ok(g.profile === null && !JSON.stringify(g).includes('Chile') && !('shared' in g), 'el link de otra red no muestra lo que contó por otro lado');
+      await mp.goto(U + '#/contacto/' + hers.id); await mp.reload(); await mp.waitForTimeout(900);
+      ok(await mp.locator('[data-act=selfpend][data-v=use]').count() === 1, 'la ficha muestra lo que llegó por otro lado con "Usar" y "No usar"');
+      await mp.click('[data-act=selfpend][data-v=use]'); await mp.waitForTimeout(700);
+      gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
+      ok(gC.seeks === 'clientes en Chile' && !gC.selfPending && !!gC.self, 'con "Usar" pasa a su ficha (y lo anterior queda para volver atrás)');
+      await pub(l2.token, { canHelp: 'me hago pasar', seeks: 'algo falso', share: true }); // la invitada, por el link de su red
+      ownC = (await data()).contacts.find((c) => c.id === mine.id);
+      ok(ownC.seeks === 'clientes en Chile' && ownC.selfPending?.seeks === 'algo falso', 'quien escribe por el link de otra red no pisa lo tuyo: te queda para decidir');
+      ownC = await api('POST', `/api/contacts/${mine.id}/self`, { pending: 'drop' });
+      ok(!ownC.selfPending && ownC.seeks === 'clientes en Chile' && !!ownC.selfDeclined, '"No usar" lo descarta y no se vuelve a proponer');
+      await pub(l1.token, { forget: true });
+      gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id); ownC = (await data()).contacts.find((c) => c.id === mine.id);
+      ok(ownC.seeks === 'nada' && ownC.company === 'Banco Viejo' && gC.seeks === 'algo falso', 'borrar desde un link vuelve atrás en esa red, pero no le borra a otra lo que ya aceptó');
+      await api('DELETE', `/api/contact/${mine.id}?hard=1`); for (const x of [hers, short]) await msend('DELETE', `/api/contact/${x.id}?hard=1`); }
     { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
       const before = vm.people.length;
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
@@ -821,6 +849,43 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 0 && vq.waiting === false, 'no te ofrece a alguien que ya tenés (mismo teléfono), sin decírselo a nadie');
         await drop('alguien que haga vitrales artesanales'); await api('DELETE', `/api/contact/${mineV.id}?hard=1`); await msend('DELETE', `/api/contact/${vito.id}?hard=1`); }
+      // agenda de nombre y teléfono: lo que dice el nombre sirve para buscar ("Juan Plomero"), y si nadie encaja, el agente le
+      // pregunta a la dueña si conoce a alguien; lo que cuenta queda en la ficha
+      { const bare = ['Nico Bare', 'Sole Bare', 'Fer Bare', 'Gabi Bare', 'Lu Bare', 'Mati Bare'].map((name, i) => ({ name, methods: [{ type: 'phone', value: '11 4000-00' + (10 + i) }] }));
+        await msend('POST', '/api/contacts/bulk', { contacts: [...bare, { name: 'Juan Plomero', closeness: 3, methods: [{ type: 'phone', value: '11 4000-0099' }] }] });
+        const sql = async (q, a) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); const r = await c.query(q, a); await c.end(); return r; };
+        const modeWas = (await mget('/api/pro')).body.mode; await msend('PUT', '/api/pro/settings', { mode: 'ask' }); // que pregunte, para ver a quién encontró
+        await post('/api/pro/quest', { need: 'un plomero de confianza' });
+        let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
+        await msend('PUT', '/api/pro/settings', { mode: modeWas });
+        ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero'), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
+        // los pedidos de antes en esta prueba ya le pudieron mandar "¿conocés a alguien?" (su agenda importada es de nombres): no cuentan para el tope acá
+        for (const r of (await sql(`SELECT id, data FROM items WHERE kind='quest'`)).rows) {
+          const offs = r.data.offers || []; if (!offs.some((o) => o.blind && o.holder === 'u' + lm.member)) continue;
+          await sql(`UPDATE items SET data=$2 WHERE id=$1`, [r.id, { ...r.data, offers: offs.map((o) => (o.blind && o.holder === 'u' + lm.member ? { ...o, blind: false } : o)) }]);
+        }
+        await post('/api/pro/quest', { need: 'alguien que importe vinos de Mendoza' }); mine = await proOf();
+        const qv = mine.quests.find((q) => /vinos/.test(q.need));
+        inb = (await mget('/api/pro')).body.inbox; const bl = inb.find((x) => x.kind === 'pre' && /vinos/.test(x.need));
+        ok(qv && qv.offers.length === 0 && !!bl && bl.blind === true && bl.candidates.length === 0 && !JSON.stringify(mine.quests).includes('Bare'), 'si nadie encaja y la red es casi toda nombre y teléfono, le pregunta a la dueña si conoce a alguien (quien busca no ve nada)');
+        await mp.goto(U + '#/agentes'); await mp.reload(); await wait(1500);
+        const card = mp.locator('[data-act=pro-open]', { hasText: 'vinos' });
+        ok(await card.count() === 1 && /Conocés a alguien/.test(await card.innerText()), 'en su pantalla aparece como "¿Conocés a alguien?"');
+        await card.click(); await wait(400);
+        await mp.fill('#pro-who', 'Nico Bare'); await mp.fill('#pro-what', 'importa vinos de Mendoza');
+        await mp.locator('[data-act=pro-answer][data-blind="1"]').click(); await wait(1200);
+        mine = await proOf(); const ov = mine.quests.find((q) => /vinos/.test(q.need)).offers[0];
+        const nico = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Nico Bare');
+        ok(ov && ov.state === 'disponible' && ov.strength === 'conocido' && !JSON.stringify(mine.quests).includes('Nico'), 'al elegir a alguien aparece el camino, como "conocido", sin el nombre');
+        ok(nico.canHelp === 'importa vinos de Mendoza', 'lo que contó de qué hace queda en su ficha');
+        // tope: ya le preguntó dos veces esta semana (la de los vinos se borra para liberar el cupo; quedan dos de otra persona)
+        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'alguien que importe vinos de Mendoza'`);
+        for (const k of [1, 2]) await sql(`INSERT INTO items(kind, data) VALUES ('quest', $1)`, [{ from: 'u999', need: 'tope ' + k, at: new Date().toISOString(), offers: [{ id: 1, holder: 'u' + lm.member, via: [], state: 'oculta', blind: true }] }]);
+        await post('/api/pro/quest', { need: 'una persona que sepa de cetrería' }); inb = (await mget('/api/pro')).body.inbox;
+        ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
+        await sql(`DELETE FROM items WHERE kind='quest' AND (data->>'need' = 'una persona que sepa de cetrería' OR data->>'from' = 'u999')`);
+        await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
@@ -1099,7 +1164,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
       await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
-      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => [days(0), days(-1)].includes(got(c.id).closenessAt)), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha la pone el servidor (hora de Buenos Aires): cerca de la medianoche UTC puede ser la de ayer
+      ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === require('../../lib.js').localDate()), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha del servidor (APP_TZ), no la de esta máquina
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
       await p.goto(U + '#/agentes'); await wait(1200);
       const card = p.locator('.card:has-text("Puede ofrecer a")');
@@ -1123,20 +1188,31 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         return { c, pg, get, send, notice };
       };
       const cami = await join('Cami Busca', 'cami@comunidad.com'); const dino = await join('Dino Conoce', 'dino@comunidad.com');
-      await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
-      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: tres pasos hasta su primer pedido');
-      await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
-      ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
-      ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /Nadie ve tu red/.test(cami.notice) && !/ve tu red<\/b>De cada contacto/.test(cami.notice), 'la página de la comunidad explica que nadie ve la red de nadie');
+      ok(/Sumate a Cohorte Otoño/.test(cami.notice) && /ve tu red, sin nombres/.test(cami.notice) && /lo apagás cuando quieras/.test(cami.notice) && /Los demás miembros no ven tu red/.test(cami.notice), 'la página de la comunidad explica qué ve quien organiza (sin nombres, y se puede apagar) y que los demás no ven nada');
+      ok(await cami.pg.evaluate(() => location.hash) === '#/bienvenida' && await cami.pg.locator('text=Paso 1 de 2').count() === 1 && await cami.pg.locator('.tour').count() === 0, 'quien se suma arranca por "¿A quién necesitás llegar?", no por el recorrido');
       const adm2 = await api('GET', '/api/admin'); const uC = adm2.users.find((u) => u.name === 'Cami Busca'), uD = adm2.users.find((u) => u.name === 'Dino Conoce');
       ok(uC && uD && uC.community && uD.community && adm2.community.uses === 2, 'el mismo link sirve para varias personas y cuenta los lugares');
       ok((await api('GET', '/api/all')).contacts.filter((c) => c.memberId && (c.tags || []).includes('comunidad')).every((c) => c.closeness === 2), 'en la red de quien organiza quedan como Conocido, en la lista "comunidad"');
       await dino.send('POST', '/api/contact', { name: 'Fer Fiscal', closeness: 4, canHelp: 'abogado tributario en Madrid', methods: [{ type: 'whatsapp', value: '+34 600 111 222' }] });
       await dino.send('POST', '/api/contact', { name: 'Gala Privada', closeness: 4, canHelp: 'asesora tributaria en Madrid', private: true });
-      ok((await api('GET', '/api/admin')).users.find((u) => u.name === 'Dino Conoce').shared === 0 && !JSON.stringify((await api('GET', '/api/all')).members || []).includes('tributario'), 'quien organiza no ve la red de nadie de la comunidad');
+      const dinoNet = async () => JSON.stringify(((await api('GET', '/api/all')).members || []).find((m) => m.from === 'Dino Conoce') || {});
+      let dn = await dinoNet();
+      ok(/tributario/.test(dn) && !/Fer Fiscal|Gala/.test(dn) && (await dino.get('/api/account')).body.netShare === true, 'quien organiza ve la red de cada miembro sin nombres (ni privados), como con una invitación personal');
+      await dino.send('POST', '/api/account/share', { on: false }); dn = await dinoNet(); const uD2 = (await api('GET', '/api/admin')).users.find((u) => u.name === 'Dino Conoce');
+      ok(!/tributario/.test(dn) && uD2.hidden === true && uD2.contacts === 0, 'si el miembro la deja de mostrar, quien organiza no ve nada (ni cuántos contactos tiene)');
+      await dino.send('POST', '/api/account/share', { on: true });
+      ok(/tributario/.test(await dinoNet()) && (await cami.send('POST', '/api/account/share', { on: false })).status === 200 && (await api('POST', '/api/account/share', { on: false })).error, 'y la vuelve a mostrar cuando quiere; lo elige cada miembro de la comunidad');
+      await cami.send('POST', '/api/account/share', { on: true });
       ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
-      // Cami busca; el agente de Dino le pregunta antes, con un link para decidir de un toque
-      await cami.send('POST', '/api/pro/quest', { need: 'un abogado tributario en Madrid' });
+      // Cami busca desde la bienvenida; el agente de Dino le pregunta antes, con un link para decidir de un toque
+      await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await cami.pg.waitForTimeout(1500);
+      ok(await cami.pg.locator('text=Paso 2 de 2').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1, 'pide algo en la bienvenida y enseguida le propone traer su agenda para ayudar a los demás');
+      await cami.pg.click('[data-act=pro-welcome-done]'); await cami.pg.waitForTimeout(600);
+      ok(await cami.pg.evaluate(() => location.hash) === '#/hoy' && (await cami.get('/api/me')).body.welcome === false, '"Más tarde" lo deja en Hoy, y la bienvenida no vuelve');
+      await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
+      ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: tres pasos hasta su primer pedido');
+      await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
+      ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
       ok(!!pre && /^\/ok\/[\w-]+\.[\w-]{22}$/.test(pre.link) && pre.candidates.some((c) => c.name === 'Fer Fiscal') && !pre.candidates.some((c) => c.name === 'Gala Privada'), 'a quien conoce le llega el pedido con su link de un toque');
       const anon = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));

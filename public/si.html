@@ -49,7 +49,7 @@ button:disabled{opacity:.6}
   // Te presentaron por la red de agentes y dijiste que sí: podés tener tu propio agente, en la misma comunidad
   function joinCard() {
     if (!D.join) return '';
-    return `<div class="card"><div class="who" style="font-size:17px">${__('¿Querés tu propio agente?')}</div><div class="why">${__('Sumate a {0}. Cuando necesites llegar a alguien, tu agente les pregunta a los de la comunidad, y en la app nadie ve la red de nadie. Te lleva un minuto.', esc(D.join))}</div><div class="btns"><button class="yes" id="join">${__('Sumarme a {0}', esc(D.join))}</button></div></div>`;
+    return `<div class="card"><div class="who" style="font-size:17px">${__('¿Querés tu propio agente?')}</div><div class="why">${__('Sumate a {0}. Cuando necesites llegar a alguien, tu agente les pregunta a los de la comunidad, y los demás miembros no ven tu red. Te lleva un minuto.', esc(D.join))}</div><div class="btns"><button class="yes" id="join">${__('Sumarme a {0}', esc(D.join))}</button></div></div>`;
   }
   document.addEventListener('click', function (ev) {
     var j = ev.target.closest && ev.target.closest('#join'); if (!j) return;

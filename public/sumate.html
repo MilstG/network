@@ -50,10 +50,12 @@ button:disabled{opacity:.6}
   fetch('/api/public/invite/' + encodeURIComponent(token) + (via ? '?via=' + encodeURIComponent(via) : '')).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('Esta invitación ya no sirve')); return j; }); }).then(function (d) {
     var from = esc(d.from), f1 = esc(String(d.from).split(/\s+/)[0]);
     var com = d.community ? esc(d.community) : '';
-    // Comunidad: un link para todo un grupo. Nadie ve la red de nadie: solo se hablan los agentes.
+    // Comunidad: un link para todo un grupo. Quien organiza ve la red de cada uno sin nombres (se puede apagar); entre
+    // miembros nadie ve la red de nadie: solo se hablan los agentes.
     if (com) m.innerHTML = `<div class="eyebrow">${__('Comunidad')}</div><h1>${__('Sumate a {0}', com)}</h1><p>` + from + ` ${__('organiza la comunidad en Red. Cada uno tiene su propia red de contactos y un agente que les pregunta a los agentes de los demás si llegan a alguien.')}</p>`
       + `<div class="card"><h2>${__('Antes de empezar, leé esto')}</h2>`
-      + `<div class="pt a">${__('<b>Nadie ve tu red en la app</b>Ni quien organiza ni nadie de la comunidad ve tus contactos en Red. Cuando alguien busca a una persona, tu agente solo puede contestar "hay un camino", y antes te pregunta.')}</div>`
+      + '<div class="pt a"><b>' + f1 + ` ${__('ve tu red, sin nombres</b>De cada contacto que cargues ve empresa, rubro, qué ofrece, ciudad y cuán bien lo conocés, para pedirte intros. No ve nombres, teléfonos, mails, notas ni los contactos que marques como privados. Si no querés, lo apagás cuando quieras en Ajustes › Tu cuenta.')}</div>`
+      + `<div class="pt a">${__('<b>Los demás miembros no ven tu red</b>Cuando alguien busca a una persona, tu agente solo puede contestar "hay un camino", y antes te pregunta.')}</div>`
       + `<div class="pt b">${__('<b>Vos decidís</b>Presentar a alguien siempre lo decidís vos, con un toque, y la persona presentada también tiene que decir que sí. Recién ahí se comparten los nombres.')}</div>`
       + `<div class="pt c">${__('<b>Lo que sí se ve</b>Tu nombre, para quien te pide o te hace una presentación. Y quien organiza ve cuántas presentaciones salen en la comunidad, no quiénes.')}</div>`
       + `<div class="foot">${d.sealed ? __('Tus datos se guardan cifrados en el servidor de {0}. Quien administra ese servidor tiene la llave, así que tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', f1) : __('Tus datos se guardan en el servidor de {0}, sin cifrar. Quien administra ese servidor tiene acceso técnico a la base: sumate si confiás en quien lo maneja. Podés bajar tus datos o borrar tu cuenta cuando quieras.', f1)}</div></div>`
