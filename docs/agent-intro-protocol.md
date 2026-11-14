@@ -54,7 +54,7 @@ Any conforming implementation MUST preserve these. They are the protocol; the re
 | I4 | **Humans decide.** An agent MAY say "there is a path" on its own (auto mode), but choosing whom to introduce, and introducing, are always human actions. |
 | I5 | **Trust is local.** Trust is one node's private opinion of another, per topic. It is never transmitted, aggregated or published. |
 | I6 | **Deniability.** "No answer" never proves "nobody". Nodes stay silent at random, deterministically per holder and set of candidates. |
-| I7 | **Bounded reach.** At most two hops from the seeker. Newcomers get one. |
+| I7 | **Bounded reach.** At most two hops from the seeker, and the second only through a first hop that can answer for them. |
 
 ---
 
@@ -506,7 +506,7 @@ fills itself in as it is used.
 
 A hop-1 node MAY forward the ask to its own peers when:
 
-- the seeker is not a newcomer ([§9](#9-quotas-and-newcomers)),
+- the node can answer for the seeker ([§9](#9-quotas-and-newcomers)),
 - the node's owner allows forwarding and is not off,
 - the node's trust in the seeker is ≥ 0.4 (it only forwards for people it would answer for),
 - the next peer is not the seeker and was not already asked directly in this quest (in community mode everyone on the installation is one hop away, so forwarding only adds remote links).
@@ -593,9 +593,14 @@ owner.
 - A seeker gets **3 quests per month**, plus what they earned helping as holder or voucher, up to 10.
   Helping is how you earn reach. Help given to the same seeker counts 1, then ½, then ¼ and so on, and the sum is
   rounded down: intros for one seeker never add more than one quest, intros for different seekers add one each.
-- A **newcomer** (no completed intro as seeker or helper, and no peer with ≥ 3 recorded meetings with them) reaches
-  only one hop. Remote nodes are newcomers until they complete an intro, or until they show a credential issued by
-  the receiving installation ([§17.4](#174-credentials)).
+- A seeker reaches a second hop only through a first hop that **can answer for them**. Each first hop decides this
+  from what it has seen itself: it completed an intro with the seeker (in either role), or the seeker completed an
+  intro with someone this node also completed one with, or its owner has the seeker in its contacts at closeness *colleague* or closer, or recorded ≥ 3
+  meetings with them (both for local seekers only). Imported contacts start one level below *colleague*, so that
+  level is the owner's own choice, and no node can change how another has it recorded. An intro between two nodes says nothing to a node that has dealt with neither. A seeker who shows
+  a credential issued by the receiving installation ([§17.4](#174-credentials)) is forwarded by any first hop.
+  A **newcomer** (no completed intro, no such peer) therefore reaches only one hop; someone a peer already knows
+  as a colleague reaches two through that peer from the first day.
 - A linked installation gets 30 asks per month per link; a door gets the local 3.
 - Quota checks and writes for one seeker, and answers on one quest, MUST be serialized so that concurrent requests
   cannot exceed a cap or overwrite each other. The reference implementation serializes inside one server process;
@@ -662,9 +667,9 @@ still names no target. Receipts are issued only when seeker, holder and target a
 | **Membership probing** ("is X in your network?") | Name and pinpoint refusals; random deterministic silence; ask-first default. | An attacker with many links and distinctive descriptions can still narrow down. Quotas bound the rate. |
 | **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. Naming a different place or company is a new ask by design; it still spends the per-pair cap. |
 | **Averaging out noise** | Noise is deterministic per (holder, candidates found). Every asker and every wording gets the same draw. | A need that matches a different set of candidates is a new draw; the per-pair cap bounds how many. With 8 % noise a single silence is weak cover in any case. |
-| **Sybil nodes** | Pairing requires a human to paste a code; newcomers get one hop; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
+| **Sybil nodes** | Pairing requires a human to paste a code; a second hop needs a first hop with its own history with the seeker or with someone the seeker did an intro with, or whose owner has the seeker as a colleague; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
-| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. Repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust, and one completed intro between them still lifts the newcomer rule. Several colluding seekers still earn one quest each. The target's key is created and held by the installation, so a full countersignature proves the target confirmed through their link on that installation, not that an independent person holds a key. |
+| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. Repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust. An intro between them opens a second hop only through nodes that completed an intro with one of them. Several colluding seekers still earn one quest each. The target's key is created and held by the installation, so a full countersignature proves the target confirmed through their link on that installation, not that an independent person holds a key. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
 | **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. Requests are signed, bound to the address called, time-limited and single-use; the key is checked against the one the peer's address publishes, and can be rotated ([§5.5](#55-signed-requests-and-keys)). | The first exchange after pairing still uses a bearer secret. Request keys are stored in the installation's database: whoever copies it can sign as that installation until the key is rotated. A link to a peer older than 0.6 stays on its bearer secret. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
 | **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
@@ -762,7 +767,8 @@ them.
 
 | Constant | Value | Where |
 |---|---|---|
-| Max hops | 2 (1 for newcomers) | `createQuest` |
+| Closeness that opens a second hop | 3 (colleague) | `VOUCH_CLOSE` |
+| Max hops | 2 (the second only through a first hop that can answer for the seeker) | `createQuest`, `knownTo` |
 | Owner's window to say there is a path | 72 h | `ASK_MS` |
 | Lifetime of an `available` offer | 14 days | `AVAIL_MS` |
 | Decision window after pick | 48 h | `HOLD_MS` |
@@ -809,7 +815,7 @@ them.
 | Forwarding (§6.6) | `createQuest` |
 | Consent (§7) | `answer`, `makeIntro`, `withdraw`; `/si/:token` and `/api/public/optin/:token` |
 | Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
-| Quotas (§9) | `quotaOf`, `quotaMax`, `newcomer` |
+| Quotas (§9) | `quotaOf`, `quotaMax`, `knownTo`, `newcomer` |
 | Outcomes (§10) | `outcome`, `sync` |
 
 ## 16. Open questions
@@ -913,8 +919,8 @@ When a seeker reports fruit, the installation issues, next to the receipt, one c
   installation (key from `/api/public/receipts/key`).
 - **I5 (trust is local).** A credential is evidence, not a score. The recommended weight is +0.05 on the prior per
   credential, capped at +0.15, less than any real history between the two nodes; credentials older than 24 months
-  do not count. A seeker showing at least one credential **issued by the receiving installation** is not treated as
-  a newcomer ([§9](#9-quotas-and-newcomers)); credentials issued by the peer installation only add to the prior,
+  do not count. A seeker showing at least one credential **issued by the receiving installation** is forwarded by any
+  first hop ([§9](#9-quotas-and-newcomers)); credentials issued by the peer installation only add to the prior,
   since an installation could otherwise mint its own.
   Nothing is aggregated or published.
 
@@ -989,6 +995,14 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 ---
 
 ## 18. Changelog
+
+### 0.6.2 (local rules; nothing changes on the wire)
+
+- **The second hop is decided by each first hop** ([§9](#9-quotas-and-newcomers)). Up to 0.6.1 one completed intro
+  with anyone on the installation opened two hops through everyone. Now a first hop forwards only for a seeker it
+  completed an intro with, or who completed one with someone it also did, or whom its owner has as a colleague or closer, or has met three
+  times. The closeness condition is new: before, a seeker with no intro and fewer than three recorded meetings
+  reached one hop whatever their peers thought of them.
 
 ### 0.6.1 (local rules; nothing changes on the wire)
 

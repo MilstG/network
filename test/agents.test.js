@@ -43,6 +43,16 @@ test('ruido: el sorteo sale de quién contesta y a quiénes encontró, no de qui
   assert.notDeepEqual(A.noiseKey('u1', [{ id: 3 }]), A.noiseKey('u2', [{ id: 3 }]));
   assert.equal(A.noiseKey.length, 2, 'no recibe a quien pregunta');
 });
+test('a dos saltos: lo pasa solo quien puede dar fe, con lo que vio', () => {
+  const L = (...rows) => new Map(rows.map(([a, b, st]) => [a + '>' + b, { a, b, kept: 0, fruit: 0, ...st }]));
+  assert.equal(A.knownTo(L(), 'u1', 'u2'), false, 'sin historia');
+  assert.equal(A.knownTo(L(['u1', 'u2', { kept: 1 }]), 'u1', 'u2'), true, 'hicieron una entre ellos');
+  assert.equal(A.knownTo(L(['u2', 'u1', { fruit: 1 }]), 'u1', 'u2'), true, 'en cualquiera de los dos sentidos');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }]), 'u1', 'u2'), false, 'una intro con otra cuenta no le dice nada a quien no trató con ninguna');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }], ['u9', 'u2', { kept: 1 }]), 'u1', 'u2'), true, 'hizo una con alguien con quien u2 también');
+  assert.equal(A.knownTo(L(['u1', 'u2', { spam: 1, asked: 3 }]), 'u1', 'u2'), false, 'pedir o molestar no cuenta');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }], ['u9', 'u2', { broken: 1 }]), 'u1', 'u2'), false);
+});
 test('pedidos parecidos cuentan como el mismo', () => {
   const a = A.toks('abogado societario en Madrid'), b = A.toks('un abogado societario de Madrid'), c = A.toks('diseñadora de marca');
   assert.ok(A.jaccard(a, b) >= 0.6); assert.ok(A.jaccard(a, c) < 0.2); assert.equal(A.jaccard([], []), 0);

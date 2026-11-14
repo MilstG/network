@@ -130,6 +130,16 @@ function helpedOf(Q, node) {
   let sum = 0; per.forEach((n) => { sum += 2 - Math.pow(0.5, n - 1); });
   return sum;
 }
+// ¿`voucher` puede dar fe de `asker`? Sí, si ya completaron una presentación entre ellos, o si `asker` completó una con
+// alguien con quien `voucher` también completó una. Una presentación hecha entre dos cuentas que se pusieron de acuerdo
+// no le dice nada a quien no trató con ninguna de las dos. L: las filas de confianza, por "a>b".
+const VOUCH_CLOSE = 3; // Colega
+const didIntro = (L, a, b) => [L.get(a + '>' + b), L.get(b + '>' + a)].some((r) => r && (r.kept || 0) + (r.fruit || 0) > 0);
+function knownTo(L, asker, voucher) {
+  if (didIntro(L, asker, voucher)) return true;
+  for (const r of L.values()) { if (!((r.kept || 0) + (r.fruit || 0) > 0)) continue; const w = r.a === asker ? r.b : r.b === asker ? r.a : null; if (w && w !== voucher && didIntro(L, voucher, w)) return true; }
+  return false;
+}
 // Ruido: con probabilidad p el agente calla. Sale de un secreto del servidor y del pedido, así que repetir no cambia la respuesta.
 // De qué sale el sorteo: de quién contesta y de a quiénes encontró, no de quién pregunta ni de cómo lo dijo. Así muchas
 // cuentas (o muchas formas de decir lo mismo) sacan todas el mismo sorteo, y juntarlas no dice si el silencio fue ruido.
@@ -658,6 +668,9 @@ module.exports = function makeAgents(d) {
   const contactFor = async (uid, node, P) => peerContact(await netOf(uid), uid, node, P);
   // Cuántos encuentros registró `uid` con ese nodo: la historia que ya traen cuenta desde el primer día
   async function historyWith(uid, node, P) { const net = await netOf(uid); const cid = peerContact(net, uid, node, P); return cid ? net.m.n.get(cid) || 0 : 0; }
+  // Qué tan cerca tiene `uid` a ese nodo en su agenda (1 a 5; 0 si no lo tiene). La agenda importada arranca en Conocido (2):
+  // Colega (3) o más es algo que el dueño eligió, y nadie puede cambiar cómo lo anotó otro.
+  async function closenessOf(uid, node, P) { const net = await netOf(uid); const cid = peerContact(net, uid, node, P); const c = cid && net.cs.find((x) => x.id === cid); return c ? +c.closeness || 2 : 0; }
   // ctx.bonus: lo que suman las credenciales que mostró quien pide (ctx.asker), solo sobre él
   const priorIn = async (a, b, ctx) => Math.min(0.9, (await priorOf(a, b, ctx.P)) + (b === ctx.asker ? ctx.bonus || 0 : 0));
   const priorOf = async (aNode, bNode, P) => (isRemote(aNode) ? 0.6 : 0.6 + Math.min(0.2, 0.05 * (await historyWith(uidOf(aNode), bNode, P))));
@@ -738,11 +751,11 @@ module.exports = function makeAgents(d) {
   }
   // ¿Al dueño de la oferta le queda alguien para presentar? (pudo volverse privado, "no ofrecer" o borrarse)
   const hasCands = async (o) => !!o.self || isRemote(o.holder) || (await candidateCards(uidOf(o.holder), o.cands || [])).length > 0;
-  // ¿Todavía no hizo nada con nadie? Arranca a un solo salto.
+  // ¿Todavía no hizo nada con nadie? Solo para avisarle en pantalla: a dos saltos lo decide cada quien lo pasa (knownTo).
   async function newcomer(node, ctx) {
     for (const r of ctx.L.values()) if ((r.a === node && r.kept + r.fruit > 0) || (r.b === node && r.kept + r.fruit > 0)) return false;
     if (isRemote(node)) return true;
-    for (const p of peersOf(node, ctx.P)) if (!isRemote(p) && (await historyWith(uidOf(p), node, ctx.P)) >= 3) return false;
+    for (const p of peersOf(node, ctx.P)) if (!isRemote(p) && ((await closenessOf(uidOf(p), node, ctx.P)) >= VOUCH_CLOSE || (await historyWith(uidOf(p), node, ctx.P)) >= 3)) return false;
     return true;
   }
   async function quotaOf(node, Q) {
@@ -755,7 +768,7 @@ module.exports = function makeAgents(d) {
   // A quiénes se les pregunta por un pedido, y qué caminos vuelven: la gente de quien busca, un salto más por quienes
   // responden por él, y quienes contaron de sí algo que encaja. Lo usan la búsqueda nueva y la vuelta diaria de una
   // búsqueda en pie (ctx.standing: solo los de esta instalación; a las otras redes no se les vuelve a preguntar).
-  async function fanOut(asker, need, tks, opts, ctx, fresh) {
+  async function fanOut(asker, need, tks, opts, ctx, cleared = false) { // cleared: mostró una credencial firmada acá
     const maxHop = Math.min(2, opts.maxHop || 2);
     const askerName = opts.behalf || ctx.P.get(asker)?.name || '';
     // Las otras redes se consultan todas a la vez (cada una puede tardar hasta 8 s): mientras, se sigue con las de acá.
@@ -775,8 +788,10 @@ module.exports = function makeAgents(d) {
     for (const p of direct) {
       if (isRemote(p)) { if (!ctx.standing) slots.push(remoteAsk(p, [], 1)); continue; }
       local(first.get(p));
-      if (maxHop < 2 || fresh) continue;
+      if (maxHop < 2) continue;
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.hops) continue;
+      // a dos saltos solo por quien puede dar fe: lo decide cada quien lo pasa, con lo que vio, no la instalación entera
+      if (!cleared && !knownTo(ctx.L, asker, p) && !(!isRemote(asker) && ((await closenessOf(uidOf(p), asker, ctx.P)) >= VOUCH_CLOSE || (await historyWith(uidOf(p), asker, ctx.P)) >= 3))) continue;
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorIn(p, asker, ctx) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
       for (const q of peersOf(p, ctx.P)) {
         if (q === asker || direct.has(q)) continue;
@@ -822,7 +837,7 @@ module.exports = function makeAgents(d) {
     const shown = opts.shown || (opts.behalf ? null : await shownBy(asker)); Object.assign(ctx, { asker, shown, bonus: credBonus(shown && shown.n) });
     if (isRemote(asker) && !ctx.P.get(asker)?.link?.guest) { if ((await quotaOf(asker, Q)).used >= REMOTE_MONTH) throw fail('Esa red ya hizo sus pedidos de este mes.', 429); }
     else { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
-    const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !(shown && shown.own) && (await newcomer(asker, ctx))); // quien muestra una credencial firmada acá ya no llega a un solo salto
+    const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !!(shown && shown.own)); // quien muestra una credencial firmada acá llega a dos saltos por cualquiera
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, ...(shown && shown.n ? { shown: { n: shown.n, topics: shown.topics } } : {}), at: new Date().toISOString(), date: localDate(), offers: (() => { const used = new Set(); return offers.map((o) => ({ id: newId(used), ...o })); })(), remotes,
       // pid: el número con el que otra instalación nombra este pedido. Al azar: el id de la fila diría cuánto se usa esta Red
       ...(isRemote(asker) ? { pid: crypto.randomInt(2 ** 32, 2 ** 47), ...(opts.idem ? { idem: opts.idem } : {}) } : {}) });
@@ -845,7 +860,7 @@ module.exports = function makeAgents(d) {
   // por las mismas personas no se le insiste). Quien busca no sabe cuándo cambió nada: solo que hoy hay un camino.
   async function recheck(q, ctx) {
     const asker = q.from; const shown = await shownBy(asker); const c = { asker, shown, bonus: credBonus(shown && shown.n), brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true };
-    const { offers } = await fanOut(asker, q.need, toks(q.need), {}, c, await newcomer(asker, c));
+    const { offers } = await fanOut(asker, q.need, toks(q.need), {}, c, !!(shown && shown.own));
     const key = (o) => [o.holder, (o.via || []).join('>'), o.self ? 'self' : ''].join('|'); const prior = new Map();
     (q.offers || []).forEach((o) => { const p = prior.get(key(o)) || { cands: new Set(), open: false }; (o.cands || []).forEach((x) => p.cands.add(x)); if (!['oculta', 'rechazada', 'vencida'].includes(o.state)) p.open = true; prior.set(key(o), p); });
     const found = offers.filter((o) => { const p = prior.get(key(o)); return !p || (!p.open && !o.self && (o.cands || []).some((x) => !p.cands.has(x))); });
@@ -1536,4 +1551,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { signRequest, verifyRequest, digestOf, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { signRequest, verifyRequest, digestOf, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
