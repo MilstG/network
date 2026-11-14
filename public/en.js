@@ -1132,6 +1132,7 @@
   "Ese mail no parece válido": "That email doesn't look valid",
   "Ese teléfono no parece válido": "That phone number doesn't look valid",
   "Eso es lo principal. La guía \"Armá tu red\" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro.": "That's the main stuff. The \"Build your network\" guide walks you through it in about 10 minutes: import your contacts, fill in your 5 closest people and log a meeting.",
+  "Eso es lo principal. La guía \"Armá tu red\" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro. Con eso tu agente ya tiene a quién ofrecer, y le podés pedir tu primer camino.": "That's the main stuff. The \"Build your network\" guide walks you through it in about 10 minutes: import your contacts, fill in your 5 closest people and log a meeting. With that your agent has people to offer, and you can ask it for your first path.",
   "España": "Spain",
   "espera": "is waiting on",
   "Esperá a que termine de responder": "Wait for the reply to finish",
