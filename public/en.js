@@ -3278,6 +3278,7 @@
   "Lo firma la instalación de quien presentó. Lo tienen solo quienes participaron, y cualquiera lo puede comprobar en {0}/recibo. No dice montos.": "Signed by the introducer's installation. Only the people involved have it, and anyone can check it at {0}/recibo. It states no amounts.",
   "Quien buscó es de": "The person looking is from",
   "Sí, con su propia clave": "Yes, with their own key",
+  "dio fruto": "bore fruit",
   "Alguien de {0}": "Someone from {0}",
   "Falta el nombre de quien busca.": "The name of the person looking is missing.",
   "Este servidor guarda cifrados tus teléfonos, mails y notas, lo que buscás por la red de agentes y las claves de tu agente. Quien lo administra tiene la llave.": "This server stores your phone numbers, emails and notes, what you look for through the agent network and your agent's keys encrypted. Whoever runs it holds the key.",

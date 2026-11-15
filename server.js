@@ -996,7 +996,10 @@ const fedAuth = (handler) => async (req, res) => {
     req.fedSigned = signed;
     if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
-    res.json(await runAs(0, () => handler(link, req)));
+    // a quien habla 1.0 se le contesta con los valores del protocolo (en inglés); a una instalación de antes, y a una
+    // puerta que no dice versión, como siempre
+    const out = await runAs(0, () => handler(link, req));
+    res.json(makeAgents.wpp.speaksNeutral(req.headers['wpp-version']) ? makeAgents.wpp.responseToWire(out) : out);
   } catch (e) { const st = e.status || 500; if (st === 429) res.set('Retry-After', '3600'); res.status(st).json({ error: e.status ? e.message : 'Error', code: FED_CODE[st] || 'error' }); if (!e.status) console.error('fed', e); }
 };
 // El texto del error es para una persona; el código, para la otra instalación
@@ -3296,6 +3299,7 @@ app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POS
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
 // Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
 app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(w); /* sin guardar: de acá se lee la clave vigente cuando se renueva */ } catch (e) { next(e); } });
+app.get('/.well-known/jwks.json', async (req, res, next) => { try { const k = await runAs(0, () => agents.jwkSet()); if (!k) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(k); } catch (e) { next(e); } }); // las claves con las que firma esta instalación (JWK Set, RFC 7517)
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------

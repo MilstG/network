@@ -1038,8 +1038,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const verify = async (base, receipt) => (await fetch(base + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt }) })).json();
           const one = async (url, sql) => { const c = new Client({ connectionString: url }); await c.connect(); try { return (await c.query(sql)).rows.map((r) => r.data); } finally { await c.end(); } };
           const rA = mine.receipts.find((r) => r.foreign); let prB = (await apiB('GET', '/api/pro')).body; let rB = prB.receipts[0];
-          ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
-          ok(!!rB && rB.text.split(';')[0] === rA.text.split(';')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
+          ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 4 && rA.text.split('~')[0].split('.').length === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
+          ok(!!rB && rB.text.split('~')[0] === rA.text.split('~')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
           const qB = (await questRows(dbB)).pop().data;
           ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
           ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
@@ -1392,7 +1392,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
         ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba');
         // contrafirmas: quien buscó firma al decir que dio fruto; la persona presentada, cuando dice que le sirvió
-        ok(rc[0].v === 3 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
+        ok(rc[0].v === 4 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
         await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
         const rc2 = (await cami.get('/api/pro')).body.receipts; const full = rc2[0].text;
         const v3 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: full }) })).json();
