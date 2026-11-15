@@ -342,3 +342,51 @@ test('quién es de una comunidad: la de quien administra, o la que creó un miem
   assert.deepEqual(of(9), ['u3']); assert.deepEqual(of(8), []);
   assert.equal(A.inComm('u9', 0, P), false);
 });
+
+// ---------- 0.7: una clave por instalación, el nombre al elegir un camino, y lo que deja de guardarse ----------
+test('quien busca firma con una clave distinta para cada instalación, siempre la misma para cada una', () => {
+  const ana = agentOf(pair()), eva = agentOf(pair());
+  const b1 = A.derivedKey(ana, 'https://B.ejemplo/'), b2 = A.derivedKey(ana, 'https://b.ejemplo'), c = A.derivedKey(ana, 'https://c.ejemplo');
+  assert.equal(b1.pub, b2.pub, 'la misma para la misma instalación, se escriba como se escriba');
+  assert.notEqual(b1.pub, c.pub, 'otra para otra instalación'); assert.notEqual(b1.pub, ana.pub, 'y ninguna es la del agente');
+  assert.notEqual(A.derivedKey(eva, 'https://b.ejemplo').pub, b1.pub);
+  const now = Date.now(); const s = A.signAsk(b1, { need: 'alguien que sepa de vinos', name: 'Ana', aud: 'https://b.ejemplo' }, now);
+  assert.equal(s.key, b1.pub); assert.ok(A.verifyAsk(s, 'alguien que sepa de vinos', now), 'firma como cualquier clave');
+  const text = A.signReceipt(pair().priv, { type: A.RECEIPT_TYPE, v: 3, id: 'rc_k', seekerKey: A.keyId(b1.pub) });
+  assert.equal(A.countersigned({ type: A.RECEIPT_TYPE, seekerKey: A.keyId(b1.pub) }, A.withCountersigs(text, { s: A.countersign(b2, text, 'seeker') })).seeker, true, 'y contrafirma el recibo que nombra esa clave');
+});
+
+test('el nombre de quien busca puede llegar recién al elegir un camino, y tiene que ser el que firmó', () => {
+  const ana = agentOf(pair()); const now = Date.now(); const need = 'alguien que sepa de derecho marítimo'; const salt = 'c2FsLWFsLWF6YXItMTIzNA';
+  const s = A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo', salt }, now);
+  assert.ok(s.nameHash && !('name' in s) && !JSON.stringify(s).includes('Ana'), 'con el pedido viaja la huella, no el nombre');
+  const v = A.verifyAsk(JSON.parse(JSON.stringify(s)), need, now); assert.ok(v && v.nameHash === s.nameHash && !('name' in v));
+  assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt }), 'Ana Pérez');
+  assert.equal(A.revealedName(v, { name: 'Otra Persona', salt }), '', 'otro nombre no pasa');
+  assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt: 'otro-valor-al-azar-1' }), '');
+  assert.equal(A.revealedName(v, { name: 'Ana  Pérez', salt }), '', 'tal cual se firmó');
+  for (const bad of [null, {}, { name: 'Ana Pérez' }, { salt }, 'Ana Pérez']) assert.equal(A.revealedName(v, bad), '');
+  assert.equal(A.revealedName({ key: s.key, name: 'Ana Pérez' }, { name: 'Ana Pérez', salt }), '', 'un pedido que ya traía el nombre no espera otro');
+  assert.equal(A.verifyAsk({ ...s, nameHash: A.nameHashOf(salt, 'Otra') }, need, now), null, 'la huella va firmada');
+  assert.equal(A.verifyAsk({ ...s, name: 'Ana Pérez' }, need, now), null, 'el nombre o su huella, nunca los dos');
+  assert.ok(A.FEATURES.includes('late-name'));
+});
+
+test('de una búsqueda que terminó se olvida quiénes encajaban y, al año, qué se buscó; lo que cuenta para el cupo queda', () => {
+  const now = Date.parse('2026-11-15T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const mk = (days, extra = {}) => ({ id: 1, from: 'u1', need: 'un sommelier', at: ago(days), offers: [{ id: 1, holder: 'u2', via: ['u3'], state: 'fruto', cands: [5, 6], cand: 5, intro: 9, topic: 'vinos', revealed: { holder: 'Dino', target: 'Tina' }, tkey: { pub: 'x' }, receipt: 4 }, { id: 2, holder: 'u4', state: 'disponible', cands: [7] }], ...extra });
+  let q = mk(5); assert.equal(A.pruneQuest(q, now), false, 'reciente y abierta: no se toca'); assert.deepEqual(q.offers[0].cands, [5, 6]);
+  q = mk(5, { closed: true }); assert.equal(A.pruneQuest(q, now), true, 'cerrada: lo terminado olvida quiénes encajaban');
+  assert.ok(!('cands' in q.offers[0]) && !('cand' in q.offers[0]) && q.offers[0].intro === 9 && q.need === 'un sommelier'); assert.deepEqual(q.offers[1].cands, [7], 'lo que sigue abierto, no');
+  q = mk(40); assert.equal(A.pruneQuest(q, now), true, 'o pasado un mes'); assert.equal(A.pruneQuest(q, now), false, 'una sola vez');
+  q = mk(40, { standing: { since: ago(40), until: new Date(now + 864e5).toISOString(), checkedAt: ago(1) }, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] });
+  assert.equal(A.pruneQuest(q, now), false, 'en pie: recuerda a quiénes ya vio'); assert.deepEqual(q.offers[0].cands, [5]);
+  q = mk(400); assert.equal(A.pruneQuest(q, now), true); assert.equal(q.need, 'un sommelier', 'con un camino todavía abierto no se olvida el pedido');
+  q = mk(400, { behalf: 'Ana', seeker: { key: 'k', name: 'Ana' }, remotes: [{ node: 'r1', qid: 2, name: 'Ana', salt: 's' }] }); q.offers[1].state = 'vencida';
+  const helped = A.helpedOf([q], 'u2') + A.helpedOf([q], 'u3');
+  assert.equal(A.pruneQuest(q, now), true, 'al año, sin nada abierto');
+  assert.ok(q.need === '' && q.behalf === '' && q.closed && q.trimmed && !q.remotes && !q.offers[0].revealed && !q.offers[0].tkey && !JSON.stringify(q).includes('Ana') && !JSON.stringify(q).includes('Tina'));
+  assert.ok(q.offers[0].state === 'fruto' && q.offers[0].holder === 'u2' && q.offers[0].intro === 9 && q.offers[0].receipt === 4 && q.offers[0].topic === 'vinos', 'queda quién ayudó y cómo terminó');
+  assert.equal(A.helpedOf([q], 'u2') + A.helpedOf([q], 'u3'), helped, 'y el cupo ganado ayudando no cambia');
+  assert.equal(A.pruneQuest(q, now), false); assert.equal(A.pruneQuest(null, now), false);
+});

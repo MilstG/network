@@ -9,6 +9,14 @@ const { chromium } = require('playwright');
 
 const PORT = +process.env.E2E_PORT || 3457, MOCK = PORT + 1, U = `http://localhost:${PORT}/`, PW = 'e2e-pass';
 const fails = []; let checks = 0;
+// Con DATA_KEY, lo que se buscó y los caminos de cada búsqueda van cifrados en la base: para tocar una búsqueda desde la
+// prueba (vencerle un plazo, sacarla del cupo) se la lee abierta y se la busca por lo que pidió.
+const sealer = require('../../lib.js').makeSealer(process.env.DATA_KEY);
+const dbq = async (q, args, url = process.env.DATABASE_URL) => { const c = new Client({ connectionString: url }); await c.connect(); try { return await c.query(q, args); } finally { await c.end(); } };
+const questRows = async (url) => (await dbq(`SELECT id, kind, data FROM items WHERE kind='quest' ORDER BY id`, [], url)).rows.map((r) => ({ id: r.id, data: sealer.openDeep(r.data) }));
+const questsBy = async (need) => (await questRows()).filter((r) => r.data.need === need);
+const dropQuests = async (need) => { for (const r of await questsBy(need)) await dbq(`DELETE FROM items WHERE id=$1 AND kind='quest'`, [r.id]); };
+const editQuests = async (need, fn) => { for (const r of await questsBy(need)) { fn(r.data); await dbq(`UPDATE items SET data=$2 WHERE id=$1 AND kind='quest'`, [r.id, r.data]); } };
 const ok = (cond, msg) => { checks++; if (!cond) { fails.push(msg); console.log('  ✗ ' + msg); } else console.log('  ✓ ' + msg); };
 
 // Claude simulado: responde según qué se le pide
@@ -855,7 +863,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await msend('POST', '/api/pro/answer', { q: tin.q, o: tin.o, ok: true }); mine = await proOf();
       ok(mine.quests[0].offers[0].state === 'disponible' && mine.quests[0].offers[0].strength === 'conocido' && !JSON.stringify(mine.quests).includes('Teo'), 'con su OK hay camino, pero figura como "conocido", no "cercano"');
       await post(`/api/pro/quest/${mine.quests[0].id}/close`, {}); // cerrada, y fuera del cupo del mes para el resto de la prueba
-      { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`UPDATE items SET data = data || '{"at":"2000-01-01T00:00:00Z"}'::jsonb WHERE kind='quest' AND data->>'need'='alguien de tornería de precisión'`); await c.end(); }
+      await editQuests('alguien de tornería de precisión', (d) => { d.at = '2000-01-01T00:00:00Z'; });
       // memoria: a un pedido que no tuvo respuesta, insistir con otras palabras no le cambia la respuesta aunque ahora haya alguien
       await post('/api/pro/quest', { need: 'un veterinario de caballos de carrera' });
       await msend('POST', '/api/contact', { name: 'Vera Vet', closeness: 4, canHelp: 'veterinaria de caballos de carrera' });
@@ -875,7 +883,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`DELETE FROM items WHERE kind='quest' AND id=$1`, [qo.id]); await c.end(); } }
       { // nada queda abierto para siempre, la misma búsqueda no se repite y tener a alguien en tu agenda no cambia lo que contestan
         const sql = async (q, args) => { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); try { return await c.query(q, args); } finally { await c.end(); } };
-        const drop = (need) => sql(`DELETE FROM items WHERE kind='quest' AND data->>'need'=$1`, [need]); // fuera del cupo del mes para lo que sigue
+        const drop = (need) => dropQuests(need); // fuera del cupo del mes para lo que sigue
         const arq = (await proOf()).quests.find((q) => /arquitecta de locales/.test(q.need)); const used = (await proOf()).quota.used;
         const again = await post('/api/pro/quest', { need: 'una arquitecta para locales gastronómicos' });
         ok(again.status === 200 && again.body.existing === true && again.body.id === arq.id && (await proOf()).quota.used === used, 'la misma búsqueda con otras palabras, mientras sigue abierta, devuelve esa y no gasta otra');
@@ -884,7 +892,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await post('/api/pro/quest', { need: 'alguien que haga vitrales artesanales' });
         const pre = (await mget('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /vitrales/.test(x.need));
         ok(!!pre && hoursOk(pre.deadline, 72), 'quien tiene que dar su OK ve el plazo: 72 horas');
-        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,deadline}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        await editQuests('alguien que haga vitrales artesanales', (d) => { d.offers[0].deadline = '2000-01-01T00:00:00Z'; });
         let vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 0 && !(await mget('/api/pro')).body.inbox.some((x) => /vitrales/.test(x.need)), 'si no da su OK a tiempo, se cierra callado (como un "no") y sale de su bandeja');
         await drop('alguien que haga vitrales artesanales'); await msend('PUT', '/api/pro/settings', { mode: 'auto' });
@@ -898,7 +906,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers.length === 1 && vq.offers[0].state === 'disponible', 'con el dueño respondiendo solo, hay camino');
         await msend('DELETE', `/api/contact/${vilma.id}?hard=1`);
-        await sql(`UPDATE items SET data = jsonb_set(data, '{offers,0,availUntil}', '"2000-01-01T00:00:00Z"') WHERE kind='quest' AND data->>'need'='alguien que haga vitrales artesanales'`);
+        await editQuests('alguien que haga vitrales artesanales', (d) => { d.offers[0].availUntil = '2000-01-01T00:00:00Z'; });
         vq = (await proOf()).quests.find((q) => /vitrales/.test(q.need));
         ok(vq && vq.offers[0].state === 'vencida' && /ya no está disponible/.test(vq.offers[0].why), 'un camino que nadie eligió en 14 días deja de estar disponible');
         ok((await (await fetch(U + 'api/pro', { headers: { cookie: cookie + '; red_lang=en' } })).json()).quests.find((q) => /vitrales/.test(q.need)).offers[0].why === 'That path is no longer available.', 'y el porqué se lee en inglés con la app en inglés');
@@ -927,9 +935,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         let inb = (await mget('/api/pro')).body.inbox; const pl = inb.find((x) => x.kind === 'pre' && /plomero/.test(x.need));
         await msend('PUT', '/api/pro/settings', { mode: modeWas });
         ok(!!pl && !pl.blind && pl.candidates.some((c) => c.name === 'Juan Plomero'), 'lo que dice el nombre ("Juan Plomero") alcanza para que el agente lo encuentre');
-        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'un plomero de confianza'`); // vuelve al cupo del mes
+        await dropQuests('un plomero de confianza'); // vuelve al cupo del mes
         // los pedidos de antes en esta prueba ya le pudieron mandar "¿conocés a alguien?" (su agenda importada es de nombres): no cuentan para el tope acá
-        for (const r of (await sql(`SELECT id, data FROM items WHERE kind='quest'`)).rows) {
+        for (const r of await questRows()) {
           const offs = r.data.offers || []; if (!offs.some((o) => o.blind && o.holder === 'u' + lm.member)) continue;
           await sql(`UPDATE items SET data=$2 WHERE id=$1`, [r.id, { ...r.data, offers: offs.map((o) => (o.blind && o.holder === 'u' + lm.member ? { ...o, blind: false } : o)) }]);
         }
@@ -948,11 +956,11 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(ov && ov.state === 'disponible' && ov.strength === 'conocido' && !JSON.stringify(mine.quests).includes('Nico'), 'al elegir a alguien aparece el camino, como "conocido", sin el nombre');
         ok(nico.canHelp === 'importa vinos de Mendoza', 'lo que contó de qué hace queda en su ficha');
         // tope: ya le preguntó dos veces esta semana (la de los vinos se borra para liberar el cupo; quedan dos de otra persona)
-        await sql(`DELETE FROM items WHERE kind='quest' AND data->>'need' = 'alguien que importe vinos de Mendoza'`);
+        await dropQuests('alguien que importe vinos de Mendoza');
         for (const k of [1, 2]) await sql(`INSERT INTO items(kind, data) VALUES ('quest', $1)`, [{ from: 'u999', need: 'tope ' + k, at: new Date().toISOString(), offers: [{ id: 1, holder: 'u' + lm.member, via: [], state: 'oculta', blind: true }] }]);
         await post('/api/pro/quest', { need: 'una persona que sepa de cetrería' }); inb = (await mget('/api/pro')).body.inbox;
         ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
-        await sql(`DELETE FROM items WHERE kind='quest' AND (data->>'need' = 'una persona que sepa de cetrería' OR data->>'from' = 'u999')`);
+        await dropQuests('una persona que sepa de cetrería'); await sql(`DELETE FROM items WHERE kind='quest' AND data->>'from' = 'u999'`);
         await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
@@ -1032,7 +1040,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const rA = mine.receipts.find((r) => r.foreign); let prB = (await apiB('GET', '/api/pro')).body; let rB = prB.receipts[0];
           ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
           ok(!!rB && rB.text.split(';')[0] === rA.text.split(';')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
-          const qB = (await one(dbB, `SELECT data FROM items WHERE kind='quest' ORDER BY id DESC LIMIT 1`))[0];
+          const qB = (await questRows(dbB)).pop().data;
           ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
           ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
           const vA = await verify(U, rA.text), vB = await verify(UB, rA.text);
@@ -1043,8 +1051,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const full = await verify(UB, rB.text);
           ok(rB.signed.targetOwn === true && rB.signed.target === true && !!rB.targetOwnKey && full.countersigned.targetOwn === true && full.countersigned.seeker === true, 'la persona presentada firma el recibo con su propia clave, la que quedó en su navegador');
           ok(!!rA2 && rA2.signed.targetOwn === true && rA2.text === rB.text, 'y esa firma le llega también a quien buscó, en la otra instalación');
-          const stored = JSON.stringify(await one(dbB, `SELECT data FROM items WHERE kind IN ('quest','receipt','intro')`));
+          const rawB = await one(dbB, `SELECT data FROM items WHERE kind IN ('quest','receipt','intro','questlog','cred','setting')`); const stored = JSON.stringify(rawB.map((x) => sealer.openDeep(JSON.parse(JSON.stringify(x)))));
           ok(/"tkey":\{/.test(stored) && !/"tkey":\{[^}]*"priv"/.test(stored), 'la instalación no se queda con ninguna clave privada de esa presentación');
+          if (process.env.DATA_KEY) { const raw = JSON.stringify(rawB.filter((x) => !x.optin)) + JSON.stringify(rawB.filter((x) => x.optin).map((x) => x.optin)); // de la intro (que vive en la red de quien presenta, con sus nombres en claro como el resto) se mira solo el link
+            ok(/fintech en México/.test(stored) && /PRIVATE KEY/.test(stored) && raw.includes(itB.optin.b.token) === false && stored.includes(itB.optin.b.token) && !/fintech en México|PRIVATE KEY|"connector"|"holder":"u0"/.test(raw) && /"th":"[0-9a-f]{64}"/.test(raw), 'en la base van cifrados lo que se buscó, quién encajó, los nombres del recibo, las claves y el link de la persona presentada (del que queda solo la huella)'); }
           await tc.close(); }
       } finally { srvB.kill(); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
@@ -1416,7 +1426,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         }
         await fetch(U + 'api/pro/quest', { method: 'POST', headers: { 'content-type': 'application/json', cookie: many[0] }, body: JSON.stringify({ need: 'un sommelier de vinos naturales' }) });
         const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect();
-        const q = (await c.query(`SELECT data FROM items WHERE kind='quest' AND data->>'need'='un sommelier de vinos naturales'`)).rows[0]; await c.end();
+        await c.end(); const q = (await questsBy('un sommelier de vinos naturales'))[0];
         ok(q && q.data.offers.filter((o) => !o.remote && !o.self).length === 8, 'en una comunidad grande un pedido le llega solo a los 8 con más chance, no a todos'); }
       // la comunidad se llena: el link deja de servir
       await api('POST', '/api/admin/community', { name: 'Chica', max: 2, days: 1 });
@@ -1509,14 +1519,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           // un miembro (que no es quien conectó) busca: le llega a la otra comunidad con su nombre, firmado por él
           const pq = await J(pepe.cookie, 'POST', '/api/pro/quest', { need: 'alguien que sepa de derecho marítimo' });
           const preB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /marítimo/.test(x.need));
-          ok(pq.status === 200 && !!preB && preB.who === 'Pepe Nuevo' && preB.comm === 'Ex Compañeros' && !preB.voucher && preB.hops === 1, 'el pedido de un miembro le llega a la otra comunidad con su nombre y de qué comunidad es');
+          ok(pq.status === 200 && !!preB && preB.who === 'Alguien de Ex Compañeros' && !preB.comm && !preB.voucher && preB.hops === 1 && !JSON.stringify((await apiB('GET', '/api/pro')).body).includes('Pepe'), 'el pedido de un miembro le llega a la otra comunidad sin su nombre: solo de qué comunidad es');
+          { const rq = (await questRows(dbB)).pop().data; ok(rq.anon === true && rq.behalf === '' && /^[\w-]{43}$/.test(rq.seeker.nameHash || '') && !rq.seeker.name && !JSON.stringify(rq).includes('Pepe'), 'con el pedido viaja la huella del nombre, firmada; el nombre todavía no'); }
           await apiB('POST', '/api/pro/answer', { q: preB.q, o: preB.o, ok: true }); pp = (await J(pepe.cookie, 'GET', '/api/pro')).body;
           const po = pp.quests.find((q) => /marítimo/.test(q.need)).offers.find((o) => o.by === 'Comunidad de Carla Comunidad');
           ok(!!po && po.state === 'disponible' && po.hops === 1 && !JSON.stringify(pp.quests).includes('Nora'), 'y vuelve un camino, sin nombres');
+          // al elegir el camino, ahí sí llega quién es (y tiene que ser el nombre que firmó)
+          const pk = await J(pepe.cookie, 'POST', `/api/pro/quest/${pp.quests.find((q) => /marítimo/.test(q.need)).id}/pick`, { o: po.id });
+          const holdB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'hold' && /marítimo/.test(x.need));
+          ok(pk.status === 200 && !!holdB && holdB.who === 'Pepe Nuevo' && holdB.comm === 'Ex Compañeros' && holdB.candidates.some((c) => c.name === 'Nora Naval'), 'al elegir el camino, quien presenta ve quién busca, y recién entonces');
           // y al revés: quien pide desde la otra comunidad les llega a los miembros de esta, cada uno con sus reglas
           const bq = await apiB('POST', '/api/pro/quest', { need: 'especialista en precios de transferencia para una filial' });
           const pin = (await J(pepe.cookie, 'GET', '/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /filial/.test(x.need));
-          ok(bq.status === 200 && !!pin && pin.who === 'Carla Comunidad' && pin.comm === 'Comunidad de Carla Comunidad' && pin.candidates.some((c) => c.name === 'Tina Tributos') && !(await api('GET', '/api/pro')).inbox.some((x) => /filial/.test(x.need)), 'un pedido de la otra comunidad le llega a cada miembro que tiene a alguien, y lo decide él; a nadie de afuera de la comunidad');
+          ok(bq.status === 200 && !!pin && pin.who === 'Alguien de Comunidad de Carla Comunidad' && !pin.comm && pin.candidates.some((c) => c.name === 'Tina Tributos') && !(await api('GET', '/api/pro')).inbox.some((x) => /filial/.test(x.need)), 'un pedido de la otra comunidad le llega a cada miembro que tiene a alguien, y lo decide él; a nadie de afuera de la comunidad');
           await J(pepe.cookie, 'POST', '/api/pro/answer', { q: pin.q, o: pin.o, ok: true });
           const bo = (await apiB('GET', '/api/pro')).body.quests.find((q) => /filial/.test(q.need)).offers;
           ok(bo.length === 1 && bo[0].by === 'Ex Compañeros' && bo[0].state === 'disponible' && bo[0].hops === 1, 'y del otro lado ven un camino por la comunidad, no por una persona');

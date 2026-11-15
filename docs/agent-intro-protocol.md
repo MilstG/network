@@ -240,6 +240,8 @@ POST /api/fed/quest/:qid/pick
 ```
 
 Only valid when the offer is `available` and the quest has no other offer in `picked` or `accepted`; otherwise `409`.
+When the ask carried a late name ([§5.7](#57-signed-asks)), the body also carries `"seeker": { "name", "salt" }`;
+without a name that matches the signed hash the pick is refused with `400`.
 
 **Outcome**
 
@@ -419,6 +421,7 @@ call the peer does not support when the card says so:
 | `signed-asks` | [§5.7](#57-signed-asks) | never: only when listed |
 | `remote-receipts`, `target-keys` | [§10.2](#102-receipts-across-installations), [§10.3](#103-the-targets-own-key) | never: only when listed |
 | `communities` | [§5.8](#58-community-links) | never: only when listed |
+| `late-name` | [§5.7](#57-signed-asks) | never: only when listed |
 
 A peer whose card cannot be read is not assumed to lack anything: best-effort notices (`close`, `unlink`) are
 still sent, and the link stays on whatever it uses now. A card that could not be read is asked for again after
@@ -426,15 +429,20 @@ a minute. Unknown feature names MUST be ignored.
 
 ### 5.7 Signed asks
 
-The seeker's node signs each ask it sends to another installation with the seeker's agent key (Ed25519, the key
-that binds credentials in [§17.4](#174-credentials)). The `seeker` object is
-`{ key, name, aud, nonce, created, sig }`:
+The seeker's node signs each ask it sends to another installation with a key of the seeker's (Ed25519). The
+`seeker` object is `{ key, name | nameHash, aud, nonce, created, sig }`:
 
-- `key`: the public key, 32 bytes base64url. `name`: the seeker's display name, one line, ≤ 80 characters.
+- `key`: the public key, 32 bytes base64url. It SHOULD be different for each installation asked and stable for
+  each one, so that installations cannot link one seeker's asks by key while receipts and credentials from one
+  installation still bind to one key. The reference derives it from the agent key: the Ed25519 key whose seed is
+  `HMAC-SHA256(agent private key, "wpp-seeker|" + aud)`.
+- `name`: the seeker's display name, one line, ≤ 80 characters. Or, in its place, `nameHash`
+  ([late name](#late-name) below). Exactly one of the two.
 - `aud`: the origin of the installation this ask is addressed to, lower case, no trailing slash.
 - `nonce`: 8–64 characters of `A-Z a-z 0-9 _ -`. `created`: Unix seconds.
 - `sig`: the signature, base64url, over the bytes `wpp-ask\n` followed by the JSON object
-  `{aud, created, name, need, nonce}` with keys in that order and no spaces, where `need` is the need as sent:
+  `{aud, created, name, need, nonce}` (`nameHash` in place of `name` when that is what is sent) with keys in
+  alphabetical order and no spaces, where `need` is the need as sent:
   trimmed, runs of white space collapsed to one space, at most 300 characters.
   The object is serialized as `JSON.stringify` does: UTF-8, non-ASCII characters not escaped.
 
@@ -453,13 +461,34 @@ A node that forwards a remote seeker's ask sends the `seeker` object it received
 signature and present the ask as its own person's; what it cannot do is keep the seeker's name while changing the
 need, change the name, or pass a forwarded ask off as a direct one.
 
+#### Late name
+
+When the seeker is not "the person on the other end of the link" (the ask is forwarded, or the caller's end is a
+community) and the receiver's card lists `late-name`, the caller SHOULD NOT send the seeker's name with the ask:
+
+- `seeker` carries `nameHash` = base64url(SHA-256(`salt` + `|` + name)), with `salt` 16 random bytes in base64url
+  kept by the caller, and `behalf` is empty.
+- The receiver stores the quest with no name. Whoever decides whether to say there is a path sees only where the
+  ask comes from ("someone from *community*", "a contact of *the link's person*").
+- The name travels with the pick: `POST …/pick { "o": …, "seeker": { "name": "…", "salt": "…" } }`. The receiver
+  MUST refuse the pick (`400`) unless the name hashes to the signed `nameHash`; from then on it is the quest's
+  `behalf`, so the holder sees who is asking before choosing whom to introduce, and it is the `from` of a receipt.
+- A node that forwards such an ask passes `seeker` unchanged and, at the pick, the same `name` and `salt`. It
+  MUST NOT forward it to a peer that does not list `late-name`.
+- Two asks over one link count as the same ask ([§6.1](#61-refusals-silent-the-holder-returns-nothing)) only when
+  they carry the same seeker key.
+
+So an installation with no path, or whose paths are never picked, learns the need and the link it came over, not
+who asked.
+
 ### 5.8 Community links
 
 Either end of a link MAY be a community of that installation instead of one person: the installation's own
 community, or one created by a member. Only whoever organizes the community can connect it or cut the link.
 
-- **Outgoing.** Every member's node counts the link among its peers. An ask over it always carries the seeker's
-  name in `behalf` (and a `seeker` signature), since nobody in particular is "the person on the other end".
+- **Outgoing.** Every member's node counts the link among its peers. An ask over it always carries a `seeker`
+  signature and the seeker's name: in `behalf`, or as a [late name](#late-name) when the peer supports it, since
+  nobody in particular is "the person on the other end".
 - **Incoming.** An ask over the link is put to the community's members as a local ask from one remote node, each
   under their own rules ([§6](#6-answering-rules)); the reference keeps the 8 most likely, as for any ask on an
   installation. It is never forwarded: a community link is one hop on both sides, and a node that is not a member
@@ -730,7 +759,7 @@ one that knows whom it introduced.
 
 1. The seeker's installation sends the outcome ([§5.2](#52-endpoints)). If it is useful, the holder's installation
    issues the receipt: `seekerKey` is the fingerprint of the key that signed the ask ([§5.7](#57-signed-asks)),
-   `seekerAt` the origin of the link, `from` the signed name. If the ask came on someone's behalf over a person's
+   `seekerAt` the origin of the link, `from` the signed name (the one revealed at the pick, if it came late). If the ask came on someone's behalf over a person's
    link, that person is listed first in `via`. It returns the receipt and a `seeker` credential bound to the same
    key ([§17.4](#174-credentials)).
 2. The seeker's installation MUST keep the receipt only if all of these hold: it verifies with the receipt key
@@ -773,7 +802,7 @@ What it does not change: a verifier still relies on the installation having reco
 | **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
 | **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. With a blind ask (§6.5), also needs its data couldn't match. | The seeker's network; other offers in the quest. |
 | **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
-| **Other installation** | The need text, the seeker's display name, the seeker's agent public key (the same in every ask, so asks by one seeker can be linked) and coarse answers. After a useful outcome, the holder's installation's receipt. | Any contact list, trust value, or relationship date. |
+| **Other installation** | The need text, the seeker's display name, a public key of the seeker's that is specific to that installation, and coarse answers. With a late name ([§5.7](#57-signed-asks)), the display name only for a path the seeker picked. After a useful outcome, the holder's installation's receipt. | Any contact list, trust value, or relationship date. |
 
 ---
 
@@ -787,7 +816,9 @@ What it does not change: a verifier still relies on the installation having reco
 | **Sybil nodes** | Pairing requires a human to paste a code; a second hop needs a first hop with its own history with the seeker or with someone the seeker did an intro with, or whose owner has the seeker as a colleague; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
 | **Lying about outcomes** | Target's own outcome counts separately from the seeker's. Repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust. An intro between them opens a second hop only through nodes that completed an intro with one of them. Several colluding seekers still earn one quest each. The target's own key ([§10.3](#103-the-targets-own-key)) is not held by the installation, but the installation is still what says the key is the target's: a dishonest one can register a key it made. A signature under `targetKey` proves only that the target confirmed through their link on that installation. |
-| **A forwarder altering an ask** | The seeker signs name, need and audience ([§5.7](#57-signed-asks)); a forwarded ask cannot be passed off as direct, and goes no further. | A forwarder can drop the signature and send the ask as its own. Peers on 0.6 or earlier accept an unsigned `behalf`. The seeker's key is the same in every ask, so installations can link one seeker's asks (they already see the name). |
+| **A forwarder altering an ask** | The seeker signs name, need and audience ([§5.7](#57-signed-asks)); a forwarded ask cannot be passed off as direct, and goes no further. | A forwarder can drop the signature and send the ask as its own. Peers on 0.6 or earlier accept an unsigned `behalf`. The seeker's key is per installation, so two installations cannot link a seeker by key; one installation still links that seeker's asks to it, and a seeker who shows credentials shows the agent key they are bound to. |
+| **Learning who asks without having anyone** | With a late name the seeker's name reaches an installation only with a pick ([§5.7](#57-signed-asks)). | The need text still reaches every installation asked. A direct ask over a person's link is that person's by definition. A peer that does not list `late-name` gets the name with the ask. |
+| **A copy of the database** | The reference encrypts at rest, when the operator sets a key: needs, offers (who matched, candidates, revealed names), receipt contents, signing keys, link secrets, and the target's link (stored as a hash plus ciphertext). It forgets candidate lists of ended offers after 30 days and the need and names of a finished quest after a year. | Who asked whom, when, and how each offer ended stay readable (they are queried). The introduction a holder creates lives in the holder's own network with its reason in clear. The running server holds the key. |
 | **A receipt the seeker did not earn** | The seeker's installation countersigns only a receipt signed by the linked installation that names its seeker's key and name and the holder it was shown, once per reported outcome ([§10.2](#102-receipts-across-installations)). | Topic and dates are the issuer's word. Two installations that collude can issue each other receipts; a receipt always says which installation issued it and where the seeker is. |
 | **A community link as a wide door** | One hop each way, never forwarded, members only; the link's monthly quota and the per-holder cap are shared by the whole remote community; each member answers by their own rules, and auto mode needs a completed introduction with that community by that member. | Members did not each choose the link: whoever organizes the community did. A member who wants none of it has to set the agent to off for everyone. One member's bad asks cost the whole community trust with the holders who saw them. |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
@@ -919,6 +950,8 @@ them.
 | Signature validity window | ±300 s | `SIG_WINDOW_S` |
 | Signed ask validity window | ±300 s | `ASK_SIG_S` |
 | Outcome and countersignature retries | 5, within 7 days of the outcome | `OUTCOME_TRIES`, `OUTCOME_RETRY_MS` |
+| Candidate lists of ended offers kept | 30 days, or until the quest is closed | `PRUNE_CANDS_MS` |
+| Need and names of a finished quest kept | 365 days | `PRUNE_MS` |
 | Peer card cache | 1 h | `peerCard` |
 | Federated calls per link / per address | 600 / 3000 per hour | `fedAuth` |
 
@@ -932,7 +965,8 @@ them.
 | Signed requests and keys (§5.5) | `signRequest`, `verifyRequest`, `ensureSigned`, `fedRotate`, `linkBySignature`, `fedKeys`, `rotateKey`; `fedAuth` in `server.js` |
 | Card and features (§5.6) | `wellKnown`, `peerCard`, `supportsIn`, `FEATURES` |
 | Receipts and countersignatures (§10.1) | `issueReceipt`, `signReceipt`, `verifyReceipt`, `countersign`, `countersigned`, `countersignTarget` |
-| Signed asks (§5.7) | `signAsk`, `verifyAsk`, `fanOut`, `fedAsk` |
+| Signed asks, per-installation key, late name (§5.7) | `signAsk`, `verifyAsk`, `derivedKey`, `seekerKey`, `nameHashOf`, `revealedName`, `fanOut`, `fedAsk`, `pick` |
+| What is no longer kept | `pruneQuest`, `tick`; at rest: `SEAL_BY_KIND`, `SECRET_SETTINGS`, `sealOptin` in `lib.js` |
 | Community links (§5.8) | `commOf`, `inComm`, `peersOf`, `newLink`, `joinLink`, `fedJoin`, `fedAsk` |
 | Receipts across installations (§10.2) | `issueReceipt`, `receiptOut`, `adoptReceipt`, `tellOutcome`, `fedCountersign`, `mergeTargetCs`, `wireOffers`, `checkReceiptFull` |
 | The target's own key (§10.3) | `countersignOwn`, `ownSigDue`; `/api/public/optin/:token` in `server.js`; `public/si.html` |
@@ -1150,7 +1184,12 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
   are asked over it, one hop, each by their own rules. Pairing carries `kind`.
 - A credential issued by another installation is presented only to that installation
   ([§17.4](#174-credentials)).
-- Features `signed-asks`, `remote-receipts`, `target-keys`, `communities` ([§5.6](#56-installation-card-and-features)).
+- **A seeker key per installation and a late name** ([§5.7](#57-signed-asks)). The key that signs an ask is
+  derived per installation. When the seeker is not the link's own person, the name can travel as a hash and be
+  revealed with the pick (`late-name`).
+- **Less is kept** ([§12](#12-threat-model)). Candidate lists of ended offers are dropped after 30 days, and the
+  need and names of a finished quest after a year; what quota and trust are computed from stays.
+- Features `signed-asks`, `remote-receipts`, `target-keys`, `communities`, `late-name` ([§5.6](#56-installation-card-and-features)).
 
 ### 0.6.2 (local rules; nothing changes on the wire)
 

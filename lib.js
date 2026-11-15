@@ -200,11 +200,20 @@ function matchEventContacts(e, contacts) {
 const crypto = require('crypto');
 const SEAL_PREFIX = 'red:enc:v1:';
 const SEAL_KEYS = ['methods', 'phone', 'email', 'notes', 'summary', 'text', 'data'];
+// La red de agentes guarda cosas igual de sensibles con otros nombres: qué buscó cada uno, quién encajó y a quién se
+// presentó, los nombres de un recibo, y las claves con las que se firma. Esas se cifran según el tipo de registro (el
+// mismo nombre de campo, en otro tipo, puede ser algo que la app busca por SQL). Lo que queda en claro es lo que se
+// busca por SQL: quién pidió, a quién, cuándo y en qué estado.
+const SEAL_BY_KIND = { quest: ['need', 'behalf', 'offers', 'remotes', 'seeker', 'shown', 'salt'], questlog: ['tokens'], receipt: ['payload', 'scred'], cred: ['payload'], fedlink: ['out', 'code'] };
+// Opciones que son un secreto: las claves de la instalación y de cada agente, y el secreto del silencio al azar
+const SECRET_SETTINGS = ['proSecret', 'receiptKey', 'fedKeys', 'agentKey', 'vapid'];
+const SEAL_KINDS = new Set([...Object.keys(SEAL_BY_KIND), 'setting']);
+const tokenHash = (t) => crypto.createHash('sha256').update('optin|' + String(t)).digest('hex');
 const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
 const isPlainObject = (v) => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 function makeSealer(secret) {
   const on = !!String(secret || '').trim();
-  if (!on) return { on, isSealed, seal: (v) => v, open: (v) => v, sealData: (d) => d, openDeep: (v) => v };
+  if (!on) return { on, isSealed, seal: (v) => v, open: (v) => v, sealData: (d) => d, sealOptin: (e) => e, openDeep: (v) => v };
   const key = crypto.scryptSync(String(secret).trim(), 'red-data-v1', 32);
   const seal = (v) => {
     if (v == null || v === '' || isSealed(v)) return v;
@@ -221,10 +230,20 @@ function makeSealer(secret) {
       return JSON.parse(Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'));
     } catch (_) { return s; }
   };
+  // El link con el que alguien contesta una presentación (/si/…) es una llave: con él se dice que sí o que no. En la base
+  // queda su huella (th), para encontrarlo, y el link cifrado, para volver a mostrárselo a quien presenta.
+  // El motivo que lee quien abre el link (en la red de agentes, lo que se buscó) va cifrado también.
+  const sealOptin = (e) => {
+    if (!isPlainObject(e)) return e; const tok = typeof e.token === 'string' && e.token && !isSealed(e.token); const why = typeof e.why === 'string' && e.why && !isSealed(e.why);
+    return tok || why ? { ...e, ...(tok ? { th: tokenHash(e.token), token: seal(e.token) } : {}), ...(why ? { why: seal(e.why) } : {}) } : e;
+  };
   // Los campos sensibles de un objeto que va a la base. Devuelve el mismo objeto si no hay nada para cifrar.
-  const sealData = (d) => {
-    if (!isPlainObject(d)) return d; let out = d;
-    for (const k of SEAL_KEYS) { const v = d[k]; if (v == null || v === '' || isSealed(v)) continue; if (out === d) out = { ...d }; out[k] = seal(v); }
+  // kind: el tipo de registro, si se sabe (suma los campos de SEAL_BY_KIND y las opciones secretas).
+  const sealData = (d, kind) => {
+    if (!isPlainObject(d)) return d; let out = d; const put = (k, v) => { if (out === d) out = { ...d }; out[k] = v; };
+    for (const k of SEAL_BY_KIND[kind] ? [...SEAL_KEYS, ...SEAL_BY_KIND[kind]] : SEAL_KEYS) { const v = d[k]; if (v == null || v === '' || isSealed(v)) continue; put(k, seal(v)); }
+    if (kind === 'setting' && SECRET_SETTINGS.includes(d.key) && d.value != null && d.value !== '' && !isSealed(d.value)) put('value', seal(d.value));
+    if (isPlainObject(d.optin)) { let op = d.optin; for (const s of ['a', 'b']) { const e = sealOptin(op[s]); if (e !== op[s]) { if (op === d.optin) op = { ...op }; op[s] = e; } } if (op !== d.optin) put('optin', op); }
     return out;
   };
   // Lo que vuelve de la base: abre cualquier valor cifrado, esté donde esté
@@ -234,7 +253,7 @@ function makeSealer(secret) {
     if (isPlainObject(v)) { for (const k in v) { const x = v[k]; if (typeof x === 'string' ? isSealed(x) : x && typeof x === 'object') v[k] = openDeep(x); } }
     return v;
   };
-  return { on, isSealed, seal, open, sealData, openDeep };
+  return { on, isSealed, seal, open, sealData, sealOptin, openDeep };
 }
 
 // ---------- Reclamá tu ficha: lo que cada persona cuenta de sí misma ----------
@@ -293,4 +312,4 @@ function forgetSelf(data) {
 // ¿Lo que cuenta la persona dice algo distinto de lo que ya tiene la ficha? (para no proponer un cambio que no cambia nada)
 const selfDiffers = (data, profile) => SELF_FIELDS.some((k) => (profile[k] || (k === 'seeks' && selfValue(data, k)) ? core.norm(selfValue(data, k)) !== core.norm(profile[k] || '') : false));
 
-module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

@@ -200,3 +200,31 @@ test('mergeContactData suma el rol solo (cargo importado sin empresa) del que se
   const same = lib.mergeContactData({ id: 1, name: 'Lía', rubros: [{ name: '', role: 'CFO' }] }, { id: 2, name: 'Lía', rubros: [{ name: '', role: 'cfo' }, { name: '', role: '' }] });
   assert.deepEqual(same.rubros, [{ name: '', role: 'CFO' }]);
 });
+
+test('cifrado: lo de la red de agentes, las claves y los links de una intro también van cifrados', () => {
+  const s = lib.makeSealer('una clave larga de prueba'); const enc = (v) => typeof v === 'string' && v.startsWith('red:enc:v1:');
+  const q = { from: 'u1', need: 'un sommelier', behalf: '', at: '2026-11-15', offers: [{ id: 1, holder: 'u2', cands: [5], tkey: { pub: 'p', priv: 'PRIV' } }], standing: { until: 'x' } };
+  const sq = s.sealData(q, 'quest');
+  assert.ok(enc(sq.need) && enc(sq.offers) && sq.from === 'u1' && sq.behalf === '' && sq.at === '2026-11-15' && sq.standing.until === 'x', 'qué se buscó y quién encajó; no lo que se busca por SQL');
+  assert.ok(!JSON.stringify(sq).includes('sommelier') && !JSON.stringify(sq).includes('PRIV'));
+  assert.deepEqual(s.openDeep(JSON.parse(JSON.stringify(sq))), q, 'y vuelve igual');
+  assert.equal(s.sealData(sq, 'quest'), sq, 'lo ya cifrado no se vuelve a cifrar');
+  assert.equal(s.sealData(q, 'contact').need, 'un sommelier', 'en otro tipo de registro, ese campo no se toca');
+  assert.equal(s.sealData({ need: 'x' }).need, 'x');
+  assert.ok(enc(s.sealData({ from: 'u1', to: 'u2', tokens: ['vino'], answer: true }, 'questlog').tokens));
+  assert.ok(enc(s.sealData({ payload: { from: 'Ana' }, parties: ['u1'] }, 'receipt').payload) && enc(s.sealData({ owner: 'u1', payload: { topic: 'vinos' } }, 'cred').payload));
+  const key = s.sealData({ key: 'agentKey', value: { pub: 'p', priv: 'PRIV' } }, 'setting');
+  assert.ok(enc(key.value) && key.key === 'agentKey'); assert.deepEqual(s.openDeep({ ...key }).value, { pub: 'p', priv: 'PRIV' });
+  assert.equal(s.sealData({ key: 'myName', value: 'Ana' }, 'setting').value, 'Ana', 'una opción cualquiera queda como estaba');
+  assert.ok(enc(s.sealData({ key: 'proSecret', value: 'abc' }, 'setting').value));
+  for (const k of lib.SECRET_SETTINGS) assert.ok(enc(s.sealData({ key: k, value: { a: 1 } }, 'setting').value), k);
+  // el link de una intro: queda su huella para encontrarlo y el link cifrado
+  const intro = { a: 1, b: 2, optin: { b: { token: 'tok-de-prueba-1234567', createdAt: 'x', why: 'Busca: algo' } } };
+  const si = s.sealData(intro);
+  assert.ok(enc(si.optin.b.token) && si.optin.b.th === lib.tokenHash('tok-de-prueba-1234567') && enc(si.optin.b.why) && si.optin.b.createdAt === 'x' && intro.optin.b.why === 'Busca: algo' && intro.optin.b.token === 'tok-de-prueba-1234567', 'sin tocar el objeto original');
+  assert.deepEqual(s.openDeep(JSON.parse(JSON.stringify(si))).optin.b, { ...intro.optin.b, th: lib.tokenHash('tok-de-prueba-1234567') });
+  assert.equal(s.sealData(si), si); assert.equal(s.sealOptin(si.optin.b), si.optin.b);
+  const e = s.sealOptin({ token: 'otro-token-de-prueba', answer: 'si' }); assert.ok(enc(e.token) && e.th === lib.tokenHash('otro-token-de-prueba') && e.answer === 'si');
+  assert.notEqual(lib.tokenHash('a'), lib.tokenHash('b')); assert.match(lib.tokenHash('a'), /^[0-9a-f]{64}$/);
+  const off = lib.makeSealer(''); assert.equal(off.sealData(q, 'quest'), q); assert.equal(off.sealOptin(intro.optin.b), intro.optin.b, 'sin DATA_KEY no cambia nada');
+});

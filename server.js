@@ -70,7 +70,13 @@ async function tclient() {
 // cifrados; al leer, lo cifrado vuelve en claro. El resto del código nunca ve texto cifrado. Las filas de usuarios no
 // se tocan: el mail de la cuenta se busca en SQL.
 const sealer = lib.makeSealer(process.env.DATA_KEY);
-const sealParams = (sql, params) => (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql) ? params : params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(p) : p)));
+// De qué tipo es el registro que se escribe: lo dice el SQL (kind='quest') o, si el tipo va como parámetro, ese parámetro
+const kindOf = (sql, params) => { const m = /\bkind\s*=\s*'([a-z]+)'/i.exec(sql) || /VALUES\s*\(\s*'([a-z]+)'/i.exec(sql); return m ? m[1] : params.find((p) => typeof p === 'string' && lib.SEAL_KINDS.has(p)) || ''; };
+const sealParams = (sql, params) => {
+  if (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql)) return params;
+  const kind = kindOf(sql, params); const optin = params.some((p) => typeof p === 'string' && /^\{optin,[ab]\}$/.test(p)); // un lado de una intro, escrito con jsonb_set
+  return params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(optin ? sealer.sealOptin(p) : p, kind) : p));
+};
 const openResult = (r) => { if (r && Array.isArray(r.rows)) for (const row of r.rows) for (const k in row) { const v = row[k]; if (typeof v === 'string' ? sealer.isSealed(v) : v && typeof v === 'object') row[k] = sealer.openDeep(v); } return r; };
 function sealClient(c) {
   if (c.__raw) return; const raw = c.query.bind(c); c.__raw = raw; // __raw: sin cifrar ni abrir (para migrar y verificar la clave)
@@ -362,7 +368,8 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
 async function requestLink() { return (await getSetting('requestLink')) || null; }
 async function optinByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(token)) return null;
-  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND (data->'optin'->'a'->>'token' = $1 OR data->'optin'->'b'->>'token' = $1)`, [token]);
+  // por la huella del link (así se guarda cuando la base va cifrada) o, para los que quedaron en claro, por el link mismo
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND (data->'optin'->'a'->>'th' = $2 OR data->'optin'->'b'->>'th' = $2 OR data->'optin'->'a'->>'token' = $1 OR data->'optin'->'b'->>'token' = $1)`, [token, lib.tokenHash(token)]);
   if (!rows[0]) return null; const d = rows[0].data; const side = d.optin.a?.token === token ? 'a' : 'b';
   if (Date.now() - Date.parse(d.optin[side].createdAt || 0) > 45 * 864e5) return null; // los links duran 45 días
   return { id: rows[0].id, d, side, other: side === 'a' ? 'b' : 'a' };
@@ -998,7 +1005,7 @@ app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin'
 app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {}, [rp(req).origin, `${req.protocol}://${req.get('host')}`])));
 app.post('/api/fed/quest/:id/countersign', fedAuth((link, req) => agents.fedCountersign(link, req.params.id, req.body || {}))); // quien buscó contrafirma el recibo que le mandamos
 app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
-app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
+app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o, req.body?.seeker))); // seeker: el nombre de quien busca, si con el pedido fue solo su huella
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/fed/quest/:id/withdraw', fedAuth((link, req) => agents.fedWithdraw(link, req.params.id, req.body?.o))); // quien buscaba retiró el camino que había elegido
 app.post('/api/fed/confirm', fedAuth(() => ({ ok: true })));
@@ -1497,7 +1504,7 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, hosted: !!u.hosted, netShare: sharesNet(u) });
+    res.json({ admin: false, sealed: sealer.on, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, hosted: !!u.hosted, netShare: sharesNet(u) });
   } catch (e) { next(e); }
 });// Quien entró con el link de la comunidad: mostrarle o no su red a quien organiza (empresa, rubro, qué ofrece, ciudad y
 // cercanía de cada contacto; sin nombres, teléfonos, mails ni notas)
@@ -3325,8 +3332,8 @@ async function sealStored() {
     const c = await tclient();
     try {
       for (let last = 0; ;) {
-        const { rows } = await c.__raw(`SELECT id, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
-        for (const r of rows) { const d = sealer.sealData(r.data); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
+        const { rows } = await c.__raw(`SELECT id, kind, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
+        for (const r of rows) { const d = sealer.sealData(r.data, r.kind); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
         last = rows[rows.length - 1].id;
       }
     } finally { c.release(); }
@@ -3337,7 +3344,7 @@ async function sealStored() {
 migrate().then(async () => {
   for (const u of await allUsers()) await ensureSchema(u.id);
   await sealStored();
-  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails y notas se guardan sin cifrar.');
+  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails, notas, pedidos y claves se guardan sin cifrar.');
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
   setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
   for (const uid of await tenantIds()) runAs(uid, scheduleTagging);
