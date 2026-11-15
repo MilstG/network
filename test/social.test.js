@@ -298,3 +298,106 @@ test('0.6: dos pedidos iguales en el mismo segundo llevan firmas distintas (ning
   assert.notEqual(a.signature, b.signature);
   for (const h of [a, b]) assert.ok(A.verifyRequest(k.pub, { method: 'GET', urls: ['https://b.example/api/fed/quest/7'], body: Buffer.alloc(0), headers: h }, now));
 });
+
+// ---------- 0.7: el pedido firmado por quien busca, la clave propia de la persona presentada, comunidades ----------
+test('quien busca firma su pedido: quien lo pasa no puede cambiarle el nombre, el pedido ni para quién era', () => {
+  const ana = agentOf(pair()), eva = agentOf(pair()); const now = Date.parse('2026-11-15T12:00:00Z');
+  const need = 'alguien que haya abierto operación en México';
+  const s = A.signAsk(ana, { need, name: 'Ana  Pérez', aud: 'https://B.ejemplo/' }, now);
+  assert.equal(s.name, 'Ana Pérez'); assert.equal(s.aud, 'https://b.ejemplo', 'la dirección va normalizada');
+  assert.deepEqual(A.verifyAsk(s, need, now + 60e3), s);
+  assert.deepEqual(A.verifyAsk(JSON.parse(JSON.stringify(s)), '  alguien que haya abierto   operación en México ', now), s, 'el pedido se compara normalizado');
+  assert.equal(A.verifyAsk(s, need + ' y Chile', now), null, 'otro pedido');
+  assert.equal(A.verifyAsk({ ...s, name: 'Otra Persona' }, need, now), null, 'otro nombre');
+  assert.equal(A.verifyAsk({ ...s, aud: 'https://c.ejemplo' }, need, now), null, 'no se puede hacer pasar por un pedido directo a otra instalación');
+  assert.equal(A.verifyAsk({ ...s, key: eva.pub }, need, now), null, 'otra clave');
+  assert.equal(A.verifyAsk({ ...s, nonce: 'otro-nonce-1234' }, need, now), null);
+  assert.equal(A.verifyAsk(s, need, now + (A.ASK_SIG_S + 5) * 1000), null, 'vence a los cinco minutos: no se puede guardar para después');
+  assert.equal(A.verifyAsk({ ...s, created: String(s.created) }, need, now), null);
+  for (const bad of [null, 'x', {}, { ...s, sig: 'corta' }, { ...s, name: '' }, { ...s, name: 'a\nb' }, { ...s, aud: 'https://B.ejemplo/' }]) assert.equal(A.verifyAsk(bad, need, now), null);
+  assert.notEqual(A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo' }, now).sig, s.sig, 'dos pedidos iguales no llevan la misma firma');
+  assert.ok(A.FEATURES.includes('signed-asks') && A.FEATURES.includes('remote-receipts') && A.FEATURES.includes('target-keys') && A.FEATURES.includes('communities'));
+});
+
+test('la persona presentada puede contrafirmar con su propia clave, y se dice con cuál firmó', () => {
+  const inst = pair(), seeker = A.newKeyPair(), made = A.newKeyPair(), own = A.newKeyPair(), otro = A.newKeyPair();
+  const payload = { type: A.RECEIPT_TYPE, v: 3, id: 'rc_z', from: 'Cami', connector: 'Dino', seekerKey: A.keyId(seeker.pub), targetKey: A.keyId(made.pub), targetOwnKey: A.keyId(own.pub) };
+  const text = A.signReceipt(inst.priv, payload); const s = A.countersign(seeker, text, 'seeker');
+  assert.deepEqual(A.countersigned(payload, text), { seeker: false, target: false, targetOwn: false });
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(made, text, 'target') })), { seeker: true, target: true, targetOwn: false }, 'con la clave que le hizo la instalación');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(own, text, 'target') })), { seeker: true, target: true, targetOwn: true }, 'con la suya');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(otro, text, 'target') })), { seeker: true, target: false, targetOwn: false }, 'otra clave no cuenta');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(own, text, 'seeker') })), { seeker: true, target: false, targetOwn: false }, 'ni la firma de otro papel');
+  const { targetOwnKey, ...sin } = payload;
+  assert.deepEqual(A.countersigned(sin, A.withCountersigs(text, { s, t: A.countersign(own, text, 'target') })), { seeker: true, target: false }, 'un recibo que no nombra esa clave no la acepta');
+  const solo = { type: A.RECEIPT_TYPE, v: 3, id: 'rc_w', targetOwnKey: A.keyId(own.pub) };
+  assert.deepEqual(A.countersigned(solo, A.withCountersigs('x.y', {})), { seeker: false, target: false, targetOwn: false });
+});
+
+test('quién es de una comunidad: la de quien administra, o la que creó un miembro', () => {
+  const P = new Map([['u0', { active: true }], ['u1', { active: true, community: true }], ['u2', { active: true, community: true, hosted: true, comms: [7] }], ['u3', { active: true, comms: [7, 9] }], ['u4', { active: false, community: true, comms: [7] }], ['r5', { active: true, comms: [7] }]]);
+  const of = (comm) => [...P.keys()].filter((k) => A.inComm(k, comm, P));
+  assert.deepEqual(of(0), ['u0', 'u1'], 'quien administra y quienes entraron con su link; no las cuentas de comunidades de miembros');
+  assert.deepEqual(of(7), ['u2', 'u3'], 'solo miembros activos de esta instalación');
+  assert.deepEqual(of(9), ['u3']); assert.deepEqual(of(8), []);
+  assert.equal(A.inComm('u9', 0, P), false);
+});
+
+// ---------- 0.7: una clave por instalación, el nombre al elegir un camino, y lo que deja de guardarse ----------
+test('quien busca firma con una clave distinta para cada instalación, siempre la misma para cada una', () => {
+  const ana = agentOf(pair()), eva = agentOf(pair());
+  const b1 = A.derivedKey(ana, 'https://B.ejemplo/'), b2 = A.derivedKey(ana, 'https://b.ejemplo'), c = A.derivedKey(ana, 'https://c.ejemplo');
+  assert.equal(b1.pub, b2.pub, 'la misma para la misma instalación, se escriba como se escriba');
+  assert.notEqual(b1.pub, c.pub, 'otra para otra instalación'); assert.notEqual(b1.pub, ana.pub, 'y ninguna es la del agente');
+  assert.notEqual(A.derivedKey(eva, 'https://b.ejemplo').pub, b1.pub);
+  const now = Date.now(); const s = A.signAsk(b1, { need: 'alguien que sepa de vinos', name: 'Ana', aud: 'https://b.ejemplo' }, now);
+  assert.equal(s.key, b1.pub); assert.ok(A.verifyAsk(s, 'alguien que sepa de vinos', now), 'firma como cualquier clave');
+  const text = A.signReceipt(pair().priv, { type: A.RECEIPT_TYPE, v: 3, id: 'rc_k', seekerKey: A.keyId(b1.pub) });
+  assert.equal(A.countersigned({ type: A.RECEIPT_TYPE, seekerKey: A.keyId(b1.pub) }, A.withCountersigs(text, { s: A.countersign(b2, text, 'seeker') })).seeker, true, 'y contrafirma el recibo que nombra esa clave');
+});
+
+test('el nombre de quien busca puede llegar recién al elegir un camino, y tiene que ser el que firmó', () => {
+  const ana = agentOf(pair()); const now = Date.now(); const need = 'alguien que sepa de derecho marítimo'; const salt = 'c2FsLWFsLWF6YXItMTIzNA';
+  const s = A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo', salt }, now);
+  assert.ok(s.nameHash && !('name' in s) && !JSON.stringify(s).includes('Ana'), 'con el pedido viaja la huella, no el nombre');
+  const v = A.verifyAsk(JSON.parse(JSON.stringify(s)), need, now); assert.ok(v && v.nameHash === s.nameHash && !('name' in v));
+  assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt }), 'Ana Pérez');
+  assert.equal(A.revealedName(v, { name: 'Otra Persona', salt }), '', 'otro nombre no pasa');
+  assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt: 'otro-valor-al-azar-1' }), '');
+  assert.equal(A.revealedName(v, { name: 'Ana  Pérez', salt }), '', 'tal cual se firmó');
+  for (const bad of [null, {}, { name: 'Ana Pérez' }, { salt }, 'Ana Pérez']) assert.equal(A.revealedName(v, bad), '');
+  assert.equal(A.revealedName({ key: s.key, name: 'Ana Pérez' }, { name: 'Ana Pérez', salt }), '', 'un pedido que ya traía el nombre no espera otro');
+  assert.equal(A.verifyAsk({ ...s, nameHash: A.nameHashOf(salt, 'Otra') }, need, now), null, 'la huella va firmada');
+  assert.equal(A.verifyAsk({ ...s, name: 'Ana Pérez' }, need, now), null, 'el nombre o su huella, nunca los dos');
+  assert.ok(A.FEATURES.includes('late-name'));
+});
+
+test('de una búsqueda que terminó se olvida quiénes encajaban y, al año, qué se buscó; lo que cuenta para el cupo queda', () => {
+  const now = Date.parse('2026-11-15T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const mk = (days, extra = {}) => ({ id: 1, from: 'u1', need: 'un sommelier', at: ago(days), offers: [{ id: 1, holder: 'u2', via: ['u3'], state: 'fruto', cands: [5, 6], cand: 5, intro: 9, topic: 'vinos', revealed: { holder: 'Dino', target: 'Tina' }, tkey: { pub: 'x' }, receipt: 4 }, { id: 2, holder: 'u4', state: 'disponible', cands: [7] }], ...extra });
+  let q = mk(5); assert.equal(A.pruneQuest(q, now), false, 'reciente y abierta: no se toca'); assert.deepEqual(q.offers[0].cands, [5, 6]);
+  q = mk(5, { closed: true }); assert.equal(A.pruneQuest(q, now), true, 'cerrada: lo terminado olvida quiénes encajaban');
+  assert.ok(!('cands' in q.offers[0]) && !('cand' in q.offers[0]) && q.offers[0].intro === 9 && q.need === 'un sommelier'); assert.deepEqual(q.offers[1].cands, [7], 'lo que sigue abierto, no');
+  q = mk(40); assert.equal(A.pruneQuest(q, now), true, 'o pasado un mes'); assert.equal(A.pruneQuest(q, now), false, 'una sola vez');
+  q = mk(40, { standing: { since: ago(40), until: new Date(now + 864e5).toISOString(), checkedAt: ago(1) }, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] });
+  assert.equal(A.pruneQuest(q, now), false, 'en pie: recuerda a quiénes ya vio'); assert.deepEqual(q.offers[0].cands, [5]);
+  q = mk(400); assert.equal(A.pruneQuest(q, now), true); assert.equal(q.need, 'un sommelier', 'con un camino todavía abierto no se olvida el pedido');
+  q = mk(400, { behalf: 'Ana', seeker: { key: 'k', name: 'Ana' }, remotes: [{ node: 'r1', qid: 2, name: 'Ana', salt: 's' }] }); q.offers[1].state = 'vencida';
+  const helped = A.helpedOf([q], 'u2') + A.helpedOf([q], 'u3');
+  assert.equal(A.pruneQuest(q, now), true, 'al año, sin nada abierto');
+  assert.ok(q.need === '' && q.behalf === '' && q.closed && q.trimmed && !q.remotes && !q.offers[0].revealed && !q.offers[0].tkey && !JSON.stringify(q).includes('Ana') && !JSON.stringify(q).includes('Tina'));
+  assert.ok(q.offers[0].state === 'fruto' && q.offers[0].holder === 'u2' && q.offers[0].intro === 9 && q.offers[0].receipt === 4 && q.offers[0].topic === 'vinos', 'queda quién ayudó y cómo terminó');
+  assert.equal(A.helpedOf([q], 'u2') + A.helpedOf([q], 'u3'), helped, 'y el cupo ganado ayudando no cambia');
+  assert.equal(A.pruneQuest(q, now), false); assert.equal(A.pruneQuest(null, now), false);
+});
+
+test('limpieza: una búsqueda que todavía se puede volver a dejar en pie recuerda a quiénes vio; y se puede preguntar sin tocar nada', () => {
+  const now = Date.parse('2026-11-15T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const lapsed = { id: 1, from: 'u1', need: 'un sommelier', at: ago(100), standing: { since: ago(100), until: ago(10), checkedAt: ago(11) }, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] };
+  assert.equal(A.standingOn(lapsed, now), false); assert.equal(A.pruneQuest(lapsed, now), false, 'venció hace poco: se puede renovar'); assert.deepEqual(lapsed.offers[0].cands, [5]);
+  const old = { ...lapsed, standing: { since: ago(200), until: ago(110), checkedAt: ago(111) }, at: ago(200), offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] };
+  assert.equal(A.pruneQuest(old, now, true), true, 'pasados los 180 días ya no'); assert.deepEqual(old.offers[0].cands, [5], 'preguntar no cambia nada');
+  assert.equal(A.pruneQuest(old, now), true); assert.ok(!('cands' in old.offers[0])); assert.equal(A.pruneQuest(old, now, true), false);
+  const closed = { ...lapsed, closed: true, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] }; assert.equal(A.pruneQuest(closed, now), true, 'cerrada: sí');
+  const yr = { id: 2, from: 'u1', need: 'x', at: ago(400), offers: [{ id: 1, holder: 'u2', state: 'fruto' }] }; assert.equal(A.pruneQuest(yr, now, true), true); assert.equal(yr.need, 'x');
+});
