@@ -234,8 +234,8 @@ function makeSealer(secret) {
   // queda su huella (th), para encontrarlo, y el link cifrado, para volver a mostrárselo a quien presenta.
   // El motivo que lee quien abre el link (en la red de agentes, lo que se buscó) va cifrado también.
   const sealOptin = (e) => {
-    if (!isPlainObject(e)) return e; const tok = typeof e.token === 'string' && e.token && !isSealed(e.token); const why = typeof e.why === 'string' && e.why && !isSealed(e.why);
-    return tok || why ? { ...e, ...(tok ? { th: tokenHash(e.token), token: seal(e.token) } : {}), ...(why ? { why: seal(e.why) } : {}) } : e;
+    if (!isPlainObject(e)) return e; const clear = (k) => typeof e[k] === 'string' && e[k] && !isSealed(e[k]); const tok = clear('token'); const text = ['why', 'note'].filter(clear); // note: lo que escribió la persona al contestar
+    return tok || text.length ? { ...e, ...(tok ? { th: tokenHash(e.token), token: seal(e.token) } : {}), ...Object.fromEntries(text.map((k) => [k, seal(e[k])])) } : e;
   };
   // Los campos sensibles de un objeto que va a la base. Devuelve el mismo objeto si no hay nada para cifrar.
   // kind: el tipo de registro, si se sabe (suma los campos de SEAL_BY_KIND y las opciones secretas).

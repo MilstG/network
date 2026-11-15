@@ -390,3 +390,14 @@ test('de una búsqueda que terminó se olvida quiénes encajaban y, al año, qu�
   assert.equal(A.helpedOf([q], 'u2') + A.helpedOf([q], 'u3'), helped, 'y el cupo ganado ayudando no cambia');
   assert.equal(A.pruneQuest(q, now), false); assert.equal(A.pruneQuest(null, now), false);
 });
+
+test('limpieza: una búsqueda que todavía se puede volver a dejar en pie recuerda a quiénes vio; y se puede preguntar sin tocar nada', () => {
+  const now = Date.parse('2026-11-15T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  const lapsed = { id: 1, from: 'u1', need: 'un sommelier', at: ago(100), standing: { since: ago(100), until: ago(10), checkedAt: ago(11) }, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] };
+  assert.equal(A.standingOn(lapsed, now), false); assert.equal(A.pruneQuest(lapsed, now), false, 'venció hace poco: se puede renovar'); assert.deepEqual(lapsed.offers[0].cands, [5]);
+  const old = { ...lapsed, standing: { since: ago(200), until: ago(110), checkedAt: ago(111) }, at: ago(200), offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] };
+  assert.equal(A.pruneQuest(old, now, true), true, 'pasados los 180 días ya no'); assert.deepEqual(old.offers[0].cands, [5], 'preguntar no cambia nada');
+  assert.equal(A.pruneQuest(old, now), true); assert.ok(!('cands' in old.offers[0])); assert.equal(A.pruneQuest(old, now, true), false);
+  const closed = { ...lapsed, closed: true, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] }; assert.equal(A.pruneQuest(closed, now), true, 'cerrada: sí');
+  const yr = { id: 2, from: 'u1', need: 'x', at: ago(400), offers: [{ id: 1, holder: 'u2', state: 'fruto' }] }; assert.equal(A.pruneQuest(yr, now, true), true); assert.equal(yr.need, 'x');
+});

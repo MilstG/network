@@ -224,7 +224,7 @@ test('cifrado: lo de la red de agentes, las claves y los links de una intro tamb
   assert.ok(enc(si.optin.b.token) && si.optin.b.th === lib.tokenHash('tok-de-prueba-1234567') && enc(si.optin.b.why) && si.optin.b.createdAt === 'x' && intro.optin.b.why === 'Busca: algo' && intro.optin.b.token === 'tok-de-prueba-1234567', 'sin tocar el objeto original');
   assert.deepEqual(s.openDeep(JSON.parse(JSON.stringify(si))).optin.b, { ...intro.optin.b, th: lib.tokenHash('tok-de-prueba-1234567') });
   assert.equal(s.sealData(si), si); assert.equal(s.sealOptin(si.optin.b), si.optin.b);
-  const e = s.sealOptin({ token: 'otro-token-de-prueba', answer: 'si' }); assert.ok(enc(e.token) && e.th === lib.tokenHash('otro-token-de-prueba') && e.answer === 'si');
+  const e = s.sealOptin({ token: 'otro-token-de-prueba', answer: 'si', note: 'mejor la semana que viene' }); assert.ok(enc(e.token) && e.th === lib.tokenHash('otro-token-de-prueba') && e.answer === 'si' && enc(e.note), 'y lo que escribió al contestar');
   assert.notEqual(lib.tokenHash('a'), lib.tokenHash('b')); assert.match(lib.tokenHash('a'), /^[0-9a-f]{64}$/);
   const off = lib.makeSealer(''); assert.equal(off.sealData(q, 'quest'), q); assert.equal(off.sealOptin(intro.optin.b), intro.optin.b, 'sin DATA_KEY no cambia nada');
 });

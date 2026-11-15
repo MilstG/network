@@ -53,7 +53,7 @@ button:disabled{opacity:.6}
   var idb = function (mode, fn) {
     return new Promise(function (res, rej) {
       var rq = indexedDB.open('red-claves', 1); rq.onupgradeneeded = function () { rq.result.createObjectStore('k'); }; rq.onerror = function () { rej(rq.error); };
-      rq.onsuccess = function () { var tx = rq.result.transaction('k', mode); var out = fn(tx.objectStore('k')); tx.oncomplete = function () { res(out && out.result); }; tx.onerror = tx.onabort = function () { rej(tx.error); }; };
+      rq.onsuccess = function () { var tx = rq.result.transaction('k', mode); var out = fn(tx.objectStore('k')); tx.oncomplete = function () { rq.result.close(); res(out && out.result); }; tx.onerror = tx.onabort = function () { rq.result.close(); rej(tx.error); }; };
     });
   };
   var ownKey = function () { return idb('readonly', function (st) { return st.get(token); }).catch(function () { return null; }); };

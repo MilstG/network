@@ -397,12 +397,17 @@ const inComm = (node, comm, P) => { const v = P.get(node); if (!v || !v.active |
 // Una búsqueda en pie no se toca: recuerda a quiénes ya vio para no volver a preguntar por las mismas personas.
 const PRUNE_CANDS_MS = 30 * 864e5, PRUNE_MS = 365 * 864e5;
 const ENDED = ['oculta', 'rechazada', 'vencida', 'fruto', 'sin_fruto'], OPEN = ['preguntando', 'disponible', 'elegida', 'aceptada'];
-// → true si cambió algo
-function pruneQuest(q, now = Date.now()) {
+// → true si cambió algo (dry: solo dice si cambiaría, sin tocar nada)
+function pruneQuest(q, now = Date.now(), dry = false) {
   if (!q || standingOn(q, now)) return false;
   const age = now - (Date.parse(q.at) || now); let ch = false; const offers = q.offers || [];
-  if (q.closed || age > PRUNE_CANDS_MS) offers.forEach((o) => { if (ENDED.includes(o.state) && ((o.cands || []).length || o.cand != null)) { delete o.cands; delete o.cand; ch = true; } });
-  if (!q.trimmed && age > PRUNE_MS && !offers.some((o) => OPEN.includes(o.state))) {
+  // una que estuvo en pie y todavía se puede renovar (hasta 180 días) sigue recordando a quiénes vio
+  const renewable = !q.closed && !!q.standing && (Date.parse(q.standing.since) || 0) + STAND_LIFE_MS > now && !offers.some((o) => DONE_STATES.includes(o.state));
+  const cands = (o) => ENDED.includes(o.state) && ((o.cands || []).length > 0 || o.cand != null);
+  const trim = !q.trimmed && age > PRUNE_MS && !offers.some((o) => OPEN.includes(o.state));
+  if (dry) return trim || ((q.closed || age > PRUNE_CANDS_MS) && !renewable && offers.some(cands));
+  if ((q.closed || age > PRUNE_CANDS_MS) && !renewable) offers.forEach((o) => { if (cands(o)) { delete o.cands; delete o.cand; ch = true; } });
+  if (trim) {
     q.need = ''; q.behalf = ''; delete q.shown; delete q.remotes; if (q.seeker) q.seeker = { key: q.seeker.key };
     offers.forEach((o) => { delete o.revealed; delete o.cands; delete o.cand; delete o.tkey; });
     q.closed = true; q.trimmed = true; ch = true;
@@ -635,7 +640,8 @@ module.exports = function makeAgents(d) {
   // Del lado de quien buscó: llega el recibo que firmó la instalación de quien presentó. Se guarda solo si lo firmó esa
   // instalación, nombra la clave de quien buscó, a quien buscó y a quien lo presentó (lo que acá se vio), y no es el de
   // otra presentación. Quien buscó lo contrafirma con su clave, y la contrafirma vuelve a la otra instalación.
-  async function adoptReceipt(q, o, res, link) {
+  const adoptReceipt = (q, o, res, link) => serial('adopt:' + q.id, () => adoptReceiptNow(q, o, res, link)); // de a uno por búsqueda: dos vueltas a la vez no lo guardan dos veces
+  async function adoptReceiptNow(q, o, res, link) {
     if (isRemote(q.from) || q.behalf || !res || typeof res.receipt !== 'string' || res.receipt.length > 8000) return false;
     const pem = await peerKey(link); if (!pem) return false;
     const sp = splitReceipt(res.receipt); const payload = verifyReceipt(pem, sp.text); if (!payload || payload.type !== RECEIPT_TYPE) return false;
@@ -644,9 +650,10 @@ module.exports = function makeAgents(d) {
     if (!key || (payload.issuer && normAud(payload.issuer) !== normAud(link.url))) return false;
     const sent = (q.remotes || []).find((x) => x.node === o.holder && x.qid === o.remote.q); // el nombre con el que salió ese pedido
     if (oneLine(payload.from, 80) !== oneLine((sent && sent.name) || P.get(q.from)?.name, 80) || (o.revealed && o.revealed.holder && oneLine(payload.connector, 80) !== o.revealed.holder)) return false;
-    let row = o.receipt ? await receiptById(o.receipt) : null;
+    const all = await rowsOf('receipt'); let row = (o.receipt && all.find((x) => x.id === o.receipt)) || all.find((x) => x.q === q.id && x.o === o.id && x.from) || null; // el que ya se guardó para este camino (quizás en otra vuelta)
+    if (row) o.receipt = row.id;
     if (!row) {
-      if ((await rowsOf('receipt')).some((x) => x.payload && x.payload.id === payload.id)) return false; // un recibo, una presentación
+      if (all.some((x) => x.payload && x.payload.id === payload.id)) return false; // un recibo, una presentación
       row = await create('receipt', { text: sp.text, payload, parties: [q.from], q: q.id, o: o.id, cs: { s: countersign(key, sp.text, 'seeker') }, from: normAud(link.url) }); o.receipt = row.id;
       // su credencial, firmada por la otra instalación: se guarda acá y se le muestra solo a esa instalación
       if (typeof res.cred === 'string' && res.cred.length < 4000) { const cp = verifyReceipt(pem, res.cred); if (cp && cp.type === CRED_TYPE && cp.role === 'seeker' && cp.holder === keyId(key.pub) && credFresh(cp)) await create('cred', { owner: q.from, text: res.cred, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); }
@@ -728,7 +735,7 @@ module.exports = function makeAgents(d) {
     // gente de confianza: a quien invitaste, o quien te invitó, uno por uno
     (me.friends || []).forEach((f) => { const k = U(f); if (f && k !== node && P.get(k)?.active && !out.includes(k)) out.push(k); });
     // sus vínculos con otras redes, y los de las comunidades de las que es parte (los conectó quien las organiza). Por una puerta entran pedidos, no salen
-    P.forEach((v, k) => { if (k[0] === 'r' && v.active && !v.link.guest && (v.link.comm != null ? inComm(node, v.link.comm, P) : +v.link.owner === uid)) out.push(k); });
+    P.forEach((v, k) => { if (k[0] === 'r' && v.active && !v.link.guest && (v.link.comm != null ? !!P.get(U(v.link.owner))?.active && inComm(node, v.link.comm, P) : +v.link.owner === uid)) out.push(k); }); // el de una comunidad vale mientras quien la conectó siga con su cuenta activa (es quien puede cortarlo)
     return out;
   }
   const notify = (node, payload) => { if (!isRemote(node)) runAs(uidOf(node), () => pushAll({ url: '/#/agentes', ...payload })).catch(() => {}); };
@@ -974,7 +981,7 @@ module.exports = function makeAgents(d) {
     const placeKeys = isRemote(asker) ? null : await runAs(uidOf(asker), async () => placeKeysOf((await pool.query(`SELECT data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows.map((r) => r.data)));
     // de la misma persona: por un vínculo pueden pedir varias (una comunidad, o alguien que pasa pedidos de otros)
     const sk = (opts.seeker && opts.seeker.key) || '';
-    const same = Q.filter((x) => x.from === asker && !x.closed && (x.behalf || '') === (opts.behalf || '') && (!isRemote(asker) || ((x.seeker && x.seeker.key) || '') === sk) && (standingOn(x) || Date.now() - Date.parse(x.at) < 30 * 864e5) && sameNeed(toks(x.need), tks, placeKeys))
+    const same = Q.filter((x) => x.from === asker && !x.closed && (x.anon ? !!opts.anon : !opts.anon && (x.behalf || '') === (opts.behalf || '')) && (!isRemote(asker) || ((x.seeker && x.seeker.key) || '') === sk) && (standingOn(x) || Date.now() - Date.parse(x.at) < 30 * 864e5) && sameNeed(toks(x.need), tks, placeKeys))
       .find((x) => standingOn(x) || (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos (ni en pie), decide cada agente (y su memoria de pedidos)
     if (same) return { ...same, existing: true };
     // credenciales: las que eligió mostrar quien pide (o las que llegaron, ya comprobadas, de otra instalación)
@@ -1338,7 +1345,7 @@ module.exports = function makeAgents(d) {
     for (const q of Q.filter((x) => standingDue(x) && ctx.P.get(x.from)?.active).sort((a, b) => Date.parse(a.standing.checkedAt) - Date.parse(b.standing.checkedAt)).slice(0, STAND_PER_TICK)) await recheck(q, { ...ctx, Q }).catch((e) => console.error('red de agentes: búsqueda en pie', e.message));
     // de lo que terminó: quiénes encajaban y, pasado un año, qué se buscó y a quién se presentó (ver pruneQuest). De a
     // una por búsqueda y sobre lo guardado, como cualquier otro cambio.
-    for (const q of Q.filter((x) => pruneQuest(structuredClone(x))).slice(0, 50)) await serial('q:' + q.id, async () => { const cur = (await quests()).find((x) => x.id === q.id); if (cur && pruneQuest(cur)) await save('quest', cur.id, cur); }).catch((e) => console.error('red de agentes: limpieza', e.message));
+    for (const q of Q.filter((x) => pruneQuest(x, Date.now(), true)).slice(0, 50)) await serial('q:' + q.id, async () => { const cur = (await quests()).find((x) => x.id === q.id); if (cur && pruneQuest(cur)) await save('quest', cur.id, cur); }).catch((e) => console.error('red de agentes: limpieza', e.message));
     await gq(`DELETE FROM items WHERE kind='questlog' AND created_at < now() - interval '60 days'`);
     await gq(`DELETE FROM items WHERE kind='fedlink' AND data->>'status' IN ('pendiente','confirmar','esperando') AND created_at < now() - interval '72 hours'`); // códigos que nadie usó y conexiones que nadie confirmó
     // lo que ya no sirve: preguntas, oportunidades y referencias viejas (una referencia vale 90 días) y viajes que pasaron
@@ -1529,7 +1536,7 @@ module.exports = function makeAgents(d) {
     const P = await people();
     const q = await askS('r' + link.id, b.need, { idem: /^[\w-]{8,64}$/.test(String(b.idem || '')) ? String(b.idem) : '', brief: b.brief, shown: (!behalf && !anon) || (seeker && direct) ? await shownFrom(link, b.creds) : null, behalf, seeker, anon,
       // a una comunidad se le pregunta a un salto: cada miembro decide lo suyo y nadie lo pasa más lejos
-      maxHop: comm ? 1 : direct ? 2 : 1, peers: comm ? [...P.keys()].filter((k) => inComm(k, link.comm, P)) : [U(link.owner)] });
+      maxHop: comm ? 1 : direct ? 2 : 1, peers: comm ? (P.get(U(link.owner))?.active ? [...P.keys()].filter((k) => inComm(k, link.comm, P)) : []) : [U(link.owner)] });
     return { qid: q.pid || q.id, offers: await wireOffers(q, { P, L: await ledger() }) };
   }
   // Lo que viaja de cada camino a otra instalación. Uno que dio fruto lleva además su recibo, con las contrafirmas que
