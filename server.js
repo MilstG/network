@@ -382,7 +382,9 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
       join: o.d.quest && !(me.joined) ? (await liveCommunity(uidNow()))?.name || '' : '',
       // la persona presentada también participó: si la presentación dio fruto, tiene su copia del recibo
-      receipt: o.d.quest && o.side === 'b' ? await agents.receiptFor(o.d.quest.q, o.d.quest.o) : '' });
+      receipt: o.d.quest && o.side === 'b' ? await agents.receiptFor(o.d.quest.q, o.d.quest.o) : '',
+      // y puede firmarlo con su propia clave (la que creó su navegador al decir que sí), si todavía no lo hizo
+      sign: !!o.d.quest && o.side === 'b' && o.d.optin[o.side].outcome === 'si' && (await agents.ownSigDue(o.d.quest.q, o.d.quest.o)) });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
@@ -394,6 +396,10 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
       // vale para todas las redes de esta instalación que la tienen con el mismo teléfono o mail, como /no-ofrecer
       const me = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]])).rows[0]?.data;
       if (me) await eachClaimMatch(claimHashes(me), { uid: uidNow(), id: +o.d[o.side] }, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });
+    }
+    if (req.body?.countersign != null) { // la persona presentada firma el recibo con su propia clave: solo si dijo que le sirvió
+      if (!o.d.quest || o.side !== 'b' || o.d.optin[o.side].outcome !== 'si') return res.status(409).json({ error: 'Esta presentación todavía no tiene recibo' });
+      return res.json(await agents.countersignOwn(o.d.quest.q, o.d.quest.o, String(req.body.countersign)));
     }
     if (['si', 'no'].includes(req.body?.outcome)) { // ¿le sirvió la presentación? (una vez hecha)
       if (!['hecha', 'dio_fruto'].includes(o.d.status)) return res.status(409).json({ error: 'Esta presentación todavía no se hizo' });
@@ -409,7 +415,10 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
     const note = String(req.body?.note || '').trim().slice(0, 500);
     const s = o.side; const today = localDate();
     const patch = { [s + 'Ok']: answer === 'si', [s + 'Asked']: true, [s + 'AskedAt']: o.d[s + 'AskedAt'] || today };
-    const entry = { ...o.d.optin[s], answer, note, answeredAt: new Date().toISOString() };
+    // por la red de agentes: al decir que sí, su navegador crea una clave que solo tiene ella y manda la parte pública.
+    // Con esa va a poder firmar el recibo, si la presentación da fruto.
+    const ownKey = o.d.quest && s === 'b' && answer === 'si' && /^[A-Za-z0-9_-]{43}$/.test(String(req.body?.key || '')) ? { key: String(req.body.key) } : {};
+    const entry = { ...o.d.optin[s], answer, note, answeredAt: new Date().toISOString(), ...ownKey };
     const { rows } = await pool.query(`UPDATE items SET data = jsonb_set(data || $2::jsonb, $3::text[], $4::jsonb), updated_at = now() WHERE id=$1 RETURNING data`, [o.id, patch, `{optin,${s}}`, entry]);
     const d = rows[0].data;
     const { rows: cs } = await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1)`, [[+d.a, +d.b]]); const nm = Object.fromEntries(cs.map((r) => [r.id, r.name]));
@@ -986,7 +995,8 @@ const fedAuth = (handler) => async (req, res) => {
 // El texto del error es para una persona; el código, para la otra instalación
 const FED_CODE = { 400: 'bad_request', 401: 'invalid_link', 403: 'network_off', 404: 'not_found', 409: 'wrong_state', 429: 'rate_limited', 500: 'error' };
 app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin', 20, 3600e3)) return res.status(429).json({ error: 'Probá más tarde' }); res.json(await runAs(0, () => agents.fedJoin(req.body || {}))); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error', code: FED_CODE[e.status || 500] || 'error' }); } });
-app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {})));
+app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {}, [rp(req).origin, `${req.protocol}://${req.get('host')}`])));
+app.post('/api/fed/quest/:id/countersign', fedAuth((link, req) => agents.fedCountersign(link, req.params.id, req.body || {}))); // quien buscó contrafirma el recibo que le mandamos
 app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
 app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
@@ -1833,7 +1843,9 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id),
+  // el nombre de una comunidad: la de quien administra (0: el de su último link de comunidad) o la que creó un miembro
+  commName: async (id) => (+id ? (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND id=$1 AND (data->>'community')::boolean IS TRUE`, [+id])).rows[0]?.name : (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner') ORDER BY id DESC LIMIT 1`)).rows[0]?.name) || (+id ? '' : await (async () => { const n = await adminSetting('myName'); return n ? 'Comunidad de ' + n : 'Comunidad'; })()), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
@@ -1902,8 +1914,8 @@ app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow
 app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
-app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
-app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId, req.body?.comm)));
+app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId, req.body?.comm)));
 // otros verbos: preguntarle a tu gente, pasar una oportunidad, pedir que alguien responda por vos
 app.post('/api/pro/signal', proOn, pro((req) => agents.sendSignal(uidNow(), req.body || {})));
 app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(uidNow(), req.params.id, req.body || {})));

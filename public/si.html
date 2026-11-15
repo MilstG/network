@@ -46,6 +46,38 @@ button:disabled{opacity:.6}
   var m = document.getElementById('m'); var token = location.pathname.split('/').filter(Boolean)[1] || '';
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
   var D = {};
+  // Tu propia clave para esta presentación. La crea tu navegador cuando decís que sí y queda guardada acá: la parte
+  // secreta no sale de este dispositivo ni se puede copiar (ni siquiera esta página la puede leer, solo usarla). Si la
+  // presentación da fruto, con ella firmás el recibo. Si el navegador no puede, todo sigue igual sin esa firma.
+  var b64u = function (buf) { var b = '', a = new Uint8Array(buf); for (var i = 0; i < a.length; i++) b += String.fromCharCode(a[i]); return btoa(b).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+  var idb = function (mode, fn) {
+    return new Promise(function (res, rej) {
+      var rq = indexedDB.open('red-claves', 1); rq.onupgradeneeded = function () { rq.result.createObjectStore('k'); }; rq.onerror = function () { rej(rq.error); };
+      rq.onsuccess = function () { var tx = rq.result.transaction('k', mode); var out = fn(tx.objectStore('k')); tx.oncomplete = function () { res(out && out.result); }; tx.onerror = tx.onabort = function () { rej(tx.error); }; };
+    });
+  };
+  var ownKey = function () { return idb('readonly', function (st) { return st.get(token); }).catch(function () { return null; }); };
+  // → la parte pública (para mandarla con el "sí"), o '' si no se pudo
+  var makeKey = function () {
+    if (!(window.crypto && crypto.subtle && window.indexedDB)) return Promise.resolve('');
+    return ownKey().then(function (k) {
+      if (k && k.pub) return k.pub;
+      return crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']).then(function (pair) {
+        return crypto.subtle.exportKey('raw', pair.publicKey).then(function (raw) { var pub = b64u(raw); return idb('readwrite', function (st) { return st.put({ priv: pair.privateKey, pub: pub }, token); }).then(function () { return pub; }); });
+      });
+    }).catch(function () { return ''; });
+  };
+  // Firmar el recibo con esa clave: "este recibo, como persona presentada, dio fruto"
+  var signReceipt = function (receipt) {
+    if (!receipt || !(window.crypto && crypto.subtle && window.indexedDB)) return Promise.resolve(false);
+    return ownKey().then(function (k) {
+      if (!k || !k.priv) return false;
+      var msg = new TextEncoder().encode(['wpp-countersign', String(receipt).split(';')[0], 'target', 'fruit'].join('|'));
+      return crypto.subtle.sign({ name: 'Ed25519' }, k.priv, msg).then(function (sig) {
+        return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ countersign: k.pub + '.' + b64u(sig) }) }).then(function (r) { return r.ok; });
+      });
+    }).catch(function () { return false; });
+  };
   // Te presentaron por la red de agentes y dijiste que sí: podés tener tu propio agente, en la misma comunidad
   function joinCard() {
     if (!D.join) return '';
@@ -79,9 +111,9 @@ button:disabled{opacity:.6}
     if (!d.open && d.done && d.agents) { // ya los presentaron: ¿sirvió?
       // dio fruto: la persona presentada también tiene su copia del recibo
       if (d.receipt) html += `<div class="card"><div class="who" style="font-size:17px">${__('Tu recibo de esta presentación')}</div><div class="why">${__('Prueba firmada de que esta presentación dio fruto. Solo la tienen quienes participaron; cualquiera la puede comprobar en {0}/recibo.', esc(location.origin))}</div><textarea readonly aria-label="${__('Recibo')}" style="min-height:70px;font-size:12px">${esc(d.receipt)}</textarea></div>`;
-      if (d.outcome) { m.innerHTML = html + `<p>${__('Ya nos contaste cómo te fue. Gracias.')}</p>`; return; }
+      if (d.outcome) { m.innerHTML = html + `<p>${__('Ya nos contaste cómo te fue. Gracias.')}</p>`; if (d.sign) signReceipt(d.receipt); return; }
       m.innerHTML = html + `<p>${__('<b>¿Te sirvió esta presentación?</b> Tu respuesta ayuda a que solo te lleguen las que valen la pena.')}</p><div class="btns"><button class="yes" data-o="si">${__('Sí, sirvió')}</button><button class="no" data-o="no">${__('No mucho')}</button></div><div id="msg" role="status" aria-live="polite"></div>`;
-      m.querySelectorAll('button[data-o]').forEach(function (b) { b.addEventListener('click', function () { m.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); post({ outcome: b.getAttribute('data-o') }).then(function () { m.innerHTML = `<div class="done"><h1>${__('Gracias')}</h1><p>${__('Anotado.')}</p></div>`; }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }); }); });
+      m.querySelectorAll('button[data-o]').forEach(function (b) { b.addEventListener('click', function () { m.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); post({ outcome: b.getAttribute('data-o') }).then(function () { m.innerHTML = `<div class="done"><h1>${__('Gracias')}</h1><p>${__('Anotado.')}</p></div>`; if (b.getAttribute('data-o') === 'si') fetch('/api/public/optin/' + encodeURIComponent(token)).then(function (r) { return r.json(); }).then(function (x) { if (x && x.sign) return signReceipt(x.receipt); }).catch(function () {}); }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }); }); });
       return;
     }
     if (!d.open) { m.innerHTML = html + `<p>${__('Esta intro ya está cerrada.')}</p>`; return; }
@@ -93,7 +125,9 @@ button:disabled{opacity:.6}
     m.querySelectorAll('button[data-a]').forEach(function (b) {
       b.addEventListener('click', function () {
         var answer = b.getAttribute('data-a'); m.querySelectorAll('button').forEach(function (x) { x.disabled = true; });
-        fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: answer, note: document.getElementById('note').value.trim(), never: !!(document.getElementById('never') && document.getElementById('never').checked) }) })
+        var note = document.getElementById('note').value.trim(), never = !!(document.getElementById('never') && document.getElementById('never').checked);
+        (answer === 'si' && d.agents ? makeKey() : Promise.resolve('')).then(function (key) {
+          return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(key ? { answer: answer, note: note, never: never, key: key } : { answer: answer, note: note, never: never }) }); })
           .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); })
           .then(function () { done(answer); })
           .catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); });

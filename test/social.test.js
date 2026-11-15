@@ -298,3 +298,47 @@ test('0.6: dos pedidos iguales en el mismo segundo llevan firmas distintas (ning
   assert.notEqual(a.signature, b.signature);
   for (const h of [a, b]) assert.ok(A.verifyRequest(k.pub, { method: 'GET', urls: ['https://b.example/api/fed/quest/7'], body: Buffer.alloc(0), headers: h }, now));
 });
+
+// ---------- 0.7: el pedido firmado por quien busca, la clave propia de la persona presentada, comunidades ----------
+test('quien busca firma su pedido: quien lo pasa no puede cambiarle el nombre, el pedido ni para quién era', () => {
+  const ana = agentOf(pair()), eva = agentOf(pair()); const now = Date.parse('2026-11-15T12:00:00Z');
+  const need = 'alguien que haya abierto operación en México';
+  const s = A.signAsk(ana, { need, name: 'Ana  Pérez', aud: 'https://B.ejemplo/' }, now);
+  assert.equal(s.name, 'Ana Pérez'); assert.equal(s.aud, 'https://b.ejemplo', 'la dirección va normalizada');
+  assert.deepEqual(A.verifyAsk(s, need, now + 60e3), s);
+  assert.deepEqual(A.verifyAsk(JSON.parse(JSON.stringify(s)), '  alguien que haya abierto   operación en México ', now), s, 'el pedido se compara normalizado');
+  assert.equal(A.verifyAsk(s, need + ' y Chile', now), null, 'otro pedido');
+  assert.equal(A.verifyAsk({ ...s, name: 'Otra Persona' }, need, now), null, 'otro nombre');
+  assert.equal(A.verifyAsk({ ...s, aud: 'https://c.ejemplo' }, need, now), null, 'no se puede hacer pasar por un pedido directo a otra instalación');
+  assert.equal(A.verifyAsk({ ...s, key: eva.pub }, need, now), null, 'otra clave');
+  assert.equal(A.verifyAsk({ ...s, nonce: 'otro-nonce-1234' }, need, now), null);
+  assert.equal(A.verifyAsk(s, need, now + (A.ASK_SIG_S + 5) * 1000), null, 'vence a los cinco minutos: no se puede guardar para después');
+  assert.equal(A.verifyAsk({ ...s, created: String(s.created) }, need, now), null);
+  for (const bad of [null, 'x', {}, { ...s, sig: 'corta' }, { ...s, name: '' }, { ...s, name: 'a\nb' }, { ...s, aud: 'https://B.ejemplo/' }]) assert.equal(A.verifyAsk(bad, need, now), null);
+  assert.notEqual(A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo' }, now).sig, s.sig, 'dos pedidos iguales no llevan la misma firma');
+  assert.ok(A.FEATURES.includes('signed-asks') && A.FEATURES.includes('remote-receipts') && A.FEATURES.includes('target-keys') && A.FEATURES.includes('communities'));
+});
+
+test('la persona presentada puede contrafirmar con su propia clave, y se dice con cuál firmó', () => {
+  const inst = pair(), seeker = A.newKeyPair(), made = A.newKeyPair(), own = A.newKeyPair(), otro = A.newKeyPair();
+  const payload = { type: A.RECEIPT_TYPE, v: 3, id: 'rc_z', from: 'Cami', connector: 'Dino', seekerKey: A.keyId(seeker.pub), targetKey: A.keyId(made.pub), targetOwnKey: A.keyId(own.pub) };
+  const text = A.signReceipt(inst.priv, payload); const s = A.countersign(seeker, text, 'seeker');
+  assert.deepEqual(A.countersigned(payload, text), { seeker: false, target: false, targetOwn: false });
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(made, text, 'target') })), { seeker: true, target: true, targetOwn: false }, 'con la clave que le hizo la instalación');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(own, text, 'target') })), { seeker: true, target: true, targetOwn: true }, 'con la suya');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(otro, text, 'target') })), { seeker: true, target: false, targetOwn: false }, 'otra clave no cuenta');
+  assert.deepEqual(A.countersigned(payload, A.withCountersigs(text, { s, t: A.countersign(own, text, 'seeker') })), { seeker: true, target: false, targetOwn: false }, 'ni la firma de otro papel');
+  const { targetOwnKey, ...sin } = payload;
+  assert.deepEqual(A.countersigned(sin, A.withCountersigs(text, { s, t: A.countersign(own, text, 'target') })), { seeker: true, target: false }, 'un recibo que no nombra esa clave no la acepta');
+  const solo = { type: A.RECEIPT_TYPE, v: 3, id: 'rc_w', targetOwnKey: A.keyId(own.pub) };
+  assert.deepEqual(A.countersigned(solo, A.withCountersigs('x.y', {})), { seeker: false, target: false, targetOwn: false });
+});
+
+test('quién es de una comunidad: la de quien administra, o la que creó un miembro', () => {
+  const P = new Map([['u0', { active: true }], ['u1', { active: true, community: true }], ['u2', { active: true, community: true, hosted: true, comms: [7] }], ['u3', { active: true, comms: [7, 9] }], ['u4', { active: false, community: true, comms: [7] }], ['r5', { active: true, comms: [7] }]]);
+  const of = (comm) => [...P.keys()].filter((k) => A.inComm(k, comm, P));
+  assert.deepEqual(of(0), ['u0', 'u1'], 'quien administra y quienes entraron con su link; no las cuentas de comunidades de miembros');
+  assert.deepEqual(of(7), ['u2', 'u3'], 'solo miembros activos de esta instalación');
+  assert.deepEqual(of(9), ['u3']); assert.deepEqual(of(8), []);
+  assert.equal(A.inComm('u9', 0, P), false);
+});

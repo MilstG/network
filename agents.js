@@ -278,7 +278,7 @@ function verifyReceipt(pubPem, text) {
 // agentes: solo llega quien recibió la dirección. Por ahí su agente puede pedir caminos con las mismas reglas que
 // cualquiera (respuestas gruesas, cupo, el dueño decide todo), y nada más. La tarjeta que describe la puerta va
 // firmada por la instalación, así quien la lee sabe que es de acá.
-const WPP_VERSION = '0.6'; const DOOR_MAX = 10;
+const WPP_VERSION = '0.7'; const DOOR_MAX = 10;
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 const rawPub = (pem) => crypto.createPublicKey(pem).export({ type: 'spki', format: 'der' }).subarray(-32); // los 32 bytes de una clave Ed25519
 const pemOfRaw = (raw) => crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(raw, 'base64url')]), format: 'der', type: 'spki' });
@@ -325,13 +325,15 @@ const RAW_KEY = /^[A-Za-z0-9_-]{43}$/, HANDLE = /^[A-Za-z0-9_-]{16,64}$/; // una
 const SINCE = { close: '0.4', unlink: '0.4', 'reason-codes': '0.4', idempotency: '0.4', withdraw: '0.5', confirm: '0.5' };
 const verNum = (v) => { const [a, b] = String(v || '').split('.').map((x) => parseInt(x, 10) || 0); return a * 1000 + b; };
 const supportsIn = (card, f) => !!card && ((Array.isArray(card.features) && card.features.includes(f)) || (!!SINCE[f] && Array.isArray(card.wpp) && card.wpp.some((v) => verNum(v) >= verNum(SINCE[f]))));
-const FEATURES = ['receipts', 'credentials', 'doors', 'brief', 'standing', 'reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'rotate', 'countersigned-receipts'];
+const FEATURES = ['receipts', 'credentials', 'doors', 'brief', 'standing', 'reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'rotate', 'countersigned-receipts', 'signed-asks', 'remote-receipts', 'target-keys', 'communities'];
 
 // ---------- recibos con contrafirma ----------
 // El recibo lo firma la instalación. Además lo firman quien buscó (con la clave de su agente) y la persona presentada
 // (con una clave que existe solo para esa presentación, así no dice quién es): cada uno firma "este recibo, mi papel,
 // dio fruto". Las contrafirmas van pegadas al recibo: recibo;s=clave.firma;t=clave.firma. El recibo dice de antemano
 // la huella de cada clave (seekerKey, targetKey), así nadie puede contrafirmar con otra.
+// Desde 0.7 la persona presentada puede tener además una clave propia, creada en su navegador al decir que sí
+// (targetOwnKey): esa no la tiene la instalación. Su contrafirma vale con cualquiera de las dos, y se dice con cuál.
 const csMsg = (text, role) => Buffer.from(['wpp-countersign', text, role, 'fruit'].join('|'));
 const countersign = (key, text, role) => key.pub + '.' + b64u(crypto.sign(null, csMsg(text, role), crypto.createPrivateKey(key.priv)));
 const withCountersigs = (text, cs) => text + (cs && cs.s ? ';s=' + cs.s : '') + (cs && cs.t ? ';t=' + cs.t : '');
@@ -342,10 +344,35 @@ function splitReceipt(full) {
 }
 // payload: el recibo ya comprobado → quién lo contrafirmó de verdad (null si es un recibo de antes, sin huellas)
 function countersigned(payload, full) {
-  if (!payload || payload.type !== RECEIPT_TYPE || !(payload.seekerKey || payload.targetKey)) return null;
+  if (!payload || payload.type !== RECEIPT_TYPE || !(payload.seekerKey || payload.targetKey || payload.targetOwnKey)) return null;
   const p = splitReceipt(full); const ok = (c, role, fp) => { try { return !!c && !!fp && keyId(c.pub) === fp && crypto.verify(null, csMsg(p.text, role), pemOfRaw(c.pub), Buffer.from(c.sig, 'base64url')); } catch (_) { return false; } };
-  return { seeker: ok(p.s, 'seeker', payload.seekerKey), target: ok(p.t, 'target', payload.targetKey) };
+  const own = ok(p.t, 'target', payload.targetOwnKey);
+  return { seeker: ok(p.s, 'seeker', payload.seekerKey), target: own || ok(p.t, 'target', payload.targetKey), ...(payload.targetOwnKey ? { targetOwn: own } : {}) };
 }
+// ---------- el pedido firmado por quien busca ----------
+// Quien busca firma su pedido con la clave de su agente: qué pide, con qué nombre, para qué instalación (aud) y cuándo.
+// Así quien lo pasa a otra red no puede cambiarle el nombre ni el pedido, ni hacerlo pasar por un pedido directo: si
+// `aud` no es quien lo recibe, llegó pasado por alguien y no se pasa más lejos. La clave queda anotada en el pedido:
+// con ella se sabe después de quién es la contrafirma del recibo.
+const ASK_SIG_S = 300;
+const normNeed = (s) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 300);
+const askMsg = (s, need) => Buffer.from('wpp-ask\n' + canonical({ aud: s.aud, created: s.created, name: s.name, need: normNeed(need), nonce: s.nonce }));
+function signAsk(agent, { need, name, aud }, now = Date.now()) {
+  const s = { key: agent.pub, name: oneLine(name, 80), aud: normAud(aud), nonce: b64u(crypto.randomBytes(12)), created: Math.floor(now / 1000) };
+  return { ...s, sig: b64u(crypto.sign(null, askMsg(s, need), crypto.createPrivateKey(agent.priv))) };
+}
+// → lo firmado ({ key, name, aud, nonce, created, sig }) si la firma vale y es reciente; si no, null
+function verifyAsk(s, need, now = Date.now()) {
+  try {
+    if (!s || typeof s !== 'object' || !RAW_KEY.test(String(s.key || '')) || typeof s.name !== 'string' || !s.name || s.name !== oneLine(s.name, 80)) return null;
+    if (typeof s.aud !== 'string' || !s.aud || s.aud.length > 200 || s.aud !== normAud(s.aud) || !/^[A-Za-z0-9_-]{8,64}$/.test(String(s.nonce || '')) || !/^[A-Za-z0-9_-]{86}$/.test(String(s.sig || ''))) return null;
+    if (!Number.isInteger(s.created) || Math.abs(now / 1000 - s.created) > ASK_SIG_S) return null;
+    if (!crypto.verify(null, askMsg(s, need), pemOfRaw(s.key), Buffer.from(s.sig, 'base64url'))) return null;
+    return { key: s.key, name: s.name, aud: s.aud, nonce: s.nonce, created: s.created, sig: s.sig };
+  } catch (_) { return null; }
+}
+// ¿Es de esa comunidad? comm 0: la de quien administra (él y quienes entraron con su link); si no, la que creó un miembro
+const inComm = (node, comm, P) => { const v = P.get(node); if (!v || !v.active || String(node)[0] !== 'u') return false; return +comm === 0 ? node === 'u0' || (!!v.community && !v.hosted) : (v.comms || []).includes(+comm); };
 const newKeyPair = () => { const k = crypto.generateKeyPairSync('ed25519'); return { pub: b64u(rawPub(k.publicKey.export({ type: 'spki', format: 'pem' }))), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }) }; };
 
 // Lo que puede hacer un agente de afuera (los nombres de la propuesta §13.7 del protocolo). Va en inglés: del otro
@@ -513,37 +540,99 @@ module.exports = function makeAgents(d) {
   // para los avisos que no son indispensables (cerrar, cortar): si no se pudo leer su tarjeta, se intenta igual
   const supports = async (link, f) => { const card = await peerCard(link); return !card || supportsIn(card, f); };
   const cardKey = (card) => (card && card.keys && card.keys.requests && RAW_KEY.test(String(card.keys.requests.key || '')) ? card.keys.requests.key : '');
-  // La persona presentada contrafirma el recibo cuando dice que le sirvió (antes o después que quien buscó)
+  // Un recibo, por su id; y cambiarle las contrafirmas de a una por recibo y siempre sobre lo guardado (llegan por
+  // caminos distintos: quien buscó, la persona presentada, la otra instalación). fn(row) → true si cambió algo.
+  const receiptById = async (id) => { const r = (await gq(`SELECT id, data FROM items WHERE kind='receipt' AND id=$1`, [+id || 0])).rows[0]; return r ? { id: r.id, ...r.data } : null; };
+  const csSet = (id, fn) => serial('rc:' + +id, async () => { const row = await receiptById(id); if (!row) return null; if (await fn(row)) await save('receipt', row.id, row); return row; });
+  // La persona presentada contrafirma el recibo cuando dice que le sirvió (antes o después que quien buscó). Esta es la
+  // firma con la clave que le hizo la instalación; si después firma con la suya (countersignOwn), queda esa.
   async function countersignTarget(o) {
     if (!o.receipt || o.targetSaid !== 'si' || !o.tkey || !o.tkey.priv) return false;
-    const r = (await rowsOf('receipt')).find((x) => x.id === o.receipt); if (!r || (r.cs && r.cs.t)) return false;
-    r.cs = { ...(r.cs || {}), t: countersign(o.tkey, r.text, 'target') }; await save('receipt', r.id, r);
+    const r = await csSet(o.receipt, (row) => { if (row.cs && row.cs.t) return false; row.cs = { ...(row.cs || {}), t: countersign(o.tkey, row.text, 'target') }; return true; });
+    if (!r) return false;
     delete o.tkey.priv; return true; // la clave era para esto: ya no hace falta
   }
+  // La persona presentada firma con su propia clave, la que creó su navegador al decir que sí (la instalación nunca la
+  // tuvo). t: clave.firma. Reemplaza a la firma hecha con la clave de la instalación, si había.
+  async function countersignOwn(qid, oid, t) {
+    const found = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); if (!found || !found.payload.targetOwnKey) throw fail('No existe', 404);
+    if (typeof t !== 'string' || t.length > 200) throw fail('Pedido inválido.');
+    await csSet(found.id, (row) => { const c = countersigned(row.payload, row.text + ';t=' + t); if (!c || !c.targetOwn) throw fail('Esa firma no es de la clave de esta presentación.', 409); if (row.cs && row.cs.t === t) return false; row.cs = { ...(row.cs || {}), t, own: true }; return true; });
+    return { ok: true };
+  }
+  // ¿Falta la firma propia de la persona presentada? (el recibo nombra su clave y todavía no firmó con ella)
+  const ownSigDue = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return !!r && !!r.payload.targetOwnKey && !(r.cs && r.cs.own); };
+  // El recibo lo firma la instalación de quien presenta, que es la que sabe a quién presentó. Si quien buscó es de otra
+  // instalación (y firmó su pedido), el recibo nombra la huella de su clave y de qué instalación es (seekerAt): la
+  // contrafirma la hace allá, donde está esa clave, y vuelve por /countersign.
   async function issueReceipt(q, o, ctx) {
-    if (o.remote || isRemote(q.from) || o.receipt) return;
+    if (o.remote || o.receipt) return;
+    const far = isRemote(q.from); const link = far ? ctx.P.get(q.from)?.link : null;
+    if (far && (!link || link.guest)) return; // por una puerta no hay recibo: quien pide no tiene clave
     const nm = (n) => ctx.P.get(n)?.name || ''; const k = await receiptKey();
-    // quién va a poder contrafirmar: quien buscó (la clave de su agente) y la persona presentada (una clave solo para esta presentación)
-    const seeker = q.behalf ? null : await agentKey(q.from); if (!o.self && !o.tkey) o.tkey = newKeyPair();
-    const payload = { type: RECEIPT_TYPE, v: 2, ...(seeker ? { seekerKey: keyId(seeker.pub) } : {}), ...(o.tkey ? { targetKey: keyId(o.tkey.pub) } : {}), id: 'rc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '',
-      from: q.behalf || nm(q.from), connector: nm(o.holder), via: (o.via || []).map(nm).filter(Boolean), ...(o.self ? { direct: true } : {}), topic: o.topic || '', // sin el nombre de la persona presentada: aceptó una presentación, no un comprobante con su nombre
+    // quién va a poder contrafirmar: quien buscó (la clave de su agente) y la persona presentada (una clave hecha acá solo
+    // para esta presentación y, si su navegador creó una al decir que sí, también esa, que es solo suya)
+    const seeker = far ? null : await agentKey(q.from); const seekerPub = far ? (q.seeker && q.seeker.key) || '' : seeker.pub;
+    let own = '';
+    if (!o.self && o.intro) { const it = await runAs(uidOf(o.holder), async () => (await pool.query(`SELECT data->'optin'->'b'->>'key' AS key FROM items WHERE id=$1 AND kind='intro'`, [o.intro])).rows[0]); if (it && RAW_KEY.test(String(it.key || ''))) own = it.key; }
+    if (!o.self && !o.tkey) o.tkey = newKeyPair();
+    const payload = { type: RECEIPT_TYPE, v: 3, ...(seekerPub ? { seekerKey: keyId(seekerPub) } : {}), ...(o.tkey ? { targetKey: keyId(o.tkey.pub) } : {}), ...(own ? { targetOwnKey: keyId(own) } : {}), id: 'rc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '',
+      ...(far ? { seekerAt: normAud(link.url) } : {}),
+      // quien pasó el pedido desde la otra red (la persona del vínculo) figura como quien respondió por quien busca; una comunidad no responde por nadie
+      from: q.behalf || (q.seeker && q.seeker.name) || nm(q.from), connector: nm(o.holder), via: [...(far && q.behalf && !link.peerComm ? [nm(q.from)] : []), ...(o.via || []).map(nm)].filter(Boolean), ...(o.self ? { direct: true } : {}), topic: o.topic || '', // sin el nombre de la persona presentada: aceptó una presentación, no un comprobante con su nombre
       introducedOn: String(o.doneAt || '').slice(0, 10), confirmedOn: localDate(), outcome: 'dio fruto' };
     const text = signReceipt(k.priv, payload);
-    const r = await create('receipt', { text, payload, parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {} });
+    const cred = (role, pub) => signReceipt(k.priv, { type: CRED_TYPE, v: 1, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: keyId(pub) });
+    const r = await create('receipt', { text, payload, parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {},
+      ...(far && seekerPub ? { scred: cred('seeker', seekerPub) } : {}) }); // scred: la credencial de quien buscó, que se guarda allá
     o.receipt = r.id; await countersignTarget(o); // si la persona ya había dicho que le sirvió, su firma va desde el principio
     // y a cada uno de acá que participó, su credencial: lo mismo sin nombres, atada a la clave de su agente
-    const roles = [[q.from, q.behalf ? '' : 'seeker'], [o.holder, 'connector'], ...(o.via || []).map((n) => [n, 'voucher'])];
+    const roles = [[q.from, 'seeker'], [o.holder, 'connector'], ...(o.via || []).map((n) => [n, 'voucher'])];
     for (const [node, role] of roles) {
-      if (!role || isRemote(node) || !ctx.P.has(node)) continue;
-      const cp = { type: CRED_TYPE, v: 1, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: keyId((await agentKey(node)).pub) };
-      await create('cred', { owner: node, text: signReceipt(k.priv, cp), payload: cp, q: q.id, o: o.id });
+      if (isRemote(node) || !ctx.P.has(node)) continue;
+      const text = cred(role, (await agentKey(node)).pub);
+      await create('cred', { owner: node, text, payload: verifyReceipt(k.pub, text), q: q.id, o: o.id });
     }
   }
-  const credsOf = async (node) => (await gq(`SELECT id, data FROM items WHERE kind='cred' AND data->>'owner'=$1 ORDER BY id DESC LIMIT 50`, [node])).rows.map((r) => ({ id: r.id, text: r.data.text, ...r.data.payload })).filter((c) => credFresh(c));
+  // Lo que se le devuelve a la otra instalación cuando su persona dice cómo le fue: el recibo y su credencial
+  const receiptOut = async (o) => { const r = o.receipt ? await receiptById(o.receipt) : null; return r ? { receipt: withCountersigs(r.text, r.cs), ...(r.scred ? { cred: r.scred } : {}) } : {}; };
+  // Del lado de quien buscó: llega el recibo que firmó la instalación de quien presentó. Se guarda solo si lo firmó esa
+  // instalación, nombra la clave de quien buscó, a quien buscó y a quien lo presentó (lo que acá se vio), y no es el de
+  // otra presentación. Quien buscó lo contrafirma con su clave, y la contrafirma vuelve a la otra instalación.
+  async function adoptReceipt(q, o, res, link) {
+    if (isRemote(q.from) || q.behalf || !res || typeof res.receipt !== 'string' || res.receipt.length > 8000) return false;
+    const pem = await peerKey(link); if (!pem) return false;
+    const sp = splitReceipt(res.receipt); const payload = verifyReceipt(pem, sp.text); if (!payload || payload.type !== RECEIPT_TYPE) return false;
+    const key = await agentKey(q.from); const P = await people();
+    if (payload.seekerKey !== keyId(key.pub) || (payload.issuer && normAud(payload.issuer) !== normAud(link.url))) return false;
+    if (oneLine(payload.from, 80) !== oneLine(P.get(q.from)?.name, 80) || (o.revealed && o.revealed.holder && oneLine(payload.connector, 80) !== o.revealed.holder)) return false;
+    let row = o.receipt ? await receiptById(o.receipt) : null;
+    if (!row) {
+      if ((await rowsOf('receipt')).some((x) => x.payload && x.payload.id === payload.id)) return false; // un recibo, una presentación
+      row = await create('receipt', { text: sp.text, payload, parties: [q.from], q: q.id, o: o.id, cs: { s: countersign(key, sp.text, 'seeker') }, from: normAud(link.url) }); o.receipt = row.id;
+      // su credencial, firmada por la otra instalación: se guarda acá y se le muestra solo a esa instalación
+      if (typeof res.cred === 'string' && res.cred.length < 4000) { const cp = verifyReceipt(pem, res.cred); if (cp && cp.type === CRED_TYPE && cp.role === 'seeker' && cp.holder === keyId(key.pub) && credFresh(cp)) await create('cred', { owner: q.from, text: res.cred, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); }
+    }
+    await mergeTargetCs(o, res.receipt);
+    await sendCountersig(o, link, row);
+    return true;
+  }
+  const sendCountersig = async (o, link, row) => { try { await fed(link, 'POST', `/quest/${o.remote.q}/countersign`, { o: o.remote.o, s: row.cs.s }); o.csAck = true; } catch (e) { console.error('red de agentes: contrafirma', e.message); } };
+  // La contrafirma de la persona presentada llega con el estado del camino: se suma si vale para este recibo (y la de
+  // su propia clave reemplaza a la que hizo la instalación)
+  async function mergeTargetCs(o, full) {
+    if (!o.receipt || typeof full !== 'string' || full.length > 8000) return false; const sp = splitReceipt(full); if (!sp.t) return false;
+    const t = sp.t.pub + '.' + sp.t.sig; let changed = false;
+    await csSet(o.receipt, (row) => { if (sp.text !== row.text || (row.cs && row.cs.t === t)) return false; const c = countersigned(row.payload, row.text + ';t=' + t); if (!c || !c.target || (row.cs && row.cs.t && !c.targetOwn)) return false; row.cs = { ...(row.cs || {}), t, ...(c.targetOwn ? { own: true } : {}) }; changed = true; return true; });
+    return changed;
+  }
+  // foreign: la firmó otra instalación (de qué dirección): vale solo para mostrársela a esa
+  const credsOf = async (node) => (await gq(`SELECT id, data FROM items WHERE kind='cred' AND data->>'owner'=$1 ORDER BY id DESC LIMIT 50`, [node])).rows.map((r) => ({ id: r.id, text: r.data.text, ...r.data.payload, ...(r.data.foreign ? { foreign: r.data.foreign } : {}) })).filter((c) => credFresh(c));
   // Lo que muestra quien pide, si eligió mostrarlo: a los de acá se les dice cuántas y de qué temas (la base ya sabe que
   // son suyas); a otra instalación viajan firmadas para ella.
-  const shownBy = async (node) => { if (isRemote(node) || !(await prefs(node)).creds) return null; const s = shownOf(await credsOf(node)); return { ...s, own: s.n }; };
-  const presentTo = async (node, aud) => { const k = await agentKey(node); return (await credsOf(node)).slice(0, CRED_SHOW).map((c) => present(k, c.text, normAud(aud))); };
+  const shownBy = async (node) => { if (isRemote(node) || !(await prefs(node)).creds) return null; const s = shownOf((await credsOf(node)).filter((c) => !c.foreign)); return { ...s, own: s.n }; };
+  // a otra instalación: primero las que firmó ella (son las que le abren los dos saltos), después las de acá
+  const presentTo = async (node, aud) => { const k = await agentKey(node); const to = normAud(aud); const all = (await credsOf(node)).filter((c) => !c.foreign || c.foreign === to); return [...all.filter((c) => c.foreign), ...all.filter((c) => !c.foreign)].slice(0, CRED_SHOW).map((c) => present(k, c.text, to)); };
   // La clave con la que firma otra instalación (se pide una vez por hora, como mucho)
   const peerKeys = new Map();
   async function peerKey(link) {
@@ -563,7 +652,7 @@ module.exports = function makeAgents(d) {
     for (const t of list.slice(0, CRED_SHOW)) { if (typeof t !== 'string' || t.length > 4000) continue; const mine = checkPresentation(ours, t, me); const p = mine || (theirs && checkPresentation(theirs, t, me)); if (p && !seen.has(p.id)) { seen.add(p.id); ok.push(p); if (mine) checkedOurs.add(p.id); } }
     return ok.length ? { ...shownOf(ok), own: ok.filter((p) => checkedOurs.has(p.id)).length } : null;
   }
-  const receiptsOf = async (node) => (await rowsOf('receipt')).filter((r) => (r.parties || []).includes(node)).sort((a, b) => b.id - a.id).map((r) => { const text = withCountersigs(r.text, r.cs); const signed = countersigned(r.payload, text); return { id: r.id, ...r.payload, text, ...(signed ? { signed } : {}) }; });
+  const receiptsOf = async (node) => (await rowsOf('receipt')).filter((r) => (r.parties || []).includes(node)).sort((a, b) => b.id - a.id).map((r) => { const text = withCountersigs(r.text, r.cs); const signed = countersigned(r.payload, text); return { id: r.id, ...r.payload, text, ...(signed ? { signed } : {}), ...(r.from ? { foreign: r.from } : {}) }; }); // foreign: lo firmó otra instalación (la de quien presentó)
 
   // --- lo común a todas las redes ---
   const rowsOf = async (kind) => (await gq(`SELECT id, data, created_at FROM items WHERE kind=$1 ORDER BY id`, [kind])).rows.map((r) => ({ id: r.id, ...r.data }));
@@ -598,7 +687,8 @@ module.exports = function makeAgents(d) {
     if (uid !== 0 && mine.size) P.forEach((v, k) => { if (k[0] === 'u' && k !== 'u0' && k !== node && v.active && !out.includes(k) && (v.comms || []).some((c) => mine.has(c))) out.push(k); });
     // gente de confianza: a quien invitaste, o quien te invitó, uno por uno
     (me.friends || []).forEach((f) => { const k = U(f); if (f && k !== node && P.get(k)?.active && !out.includes(k)) out.push(k); });
-    P.forEach((v, k) => { if (k[0] === 'r' && v.active && +v.link.owner === uid && !v.link.guest) out.push(k); }); // por una puerta entran pedidos, no salen
+    // sus vínculos con otras redes, y los de las comunidades de las que es parte (los conectó quien las organiza). Por una puerta entran pedidos, no salen
+    P.forEach((v, k) => { if (k[0] === 'r' && v.active && !v.link.guest && (v.link.comm != null ? inComm(node, v.link.comm, P) : +v.link.owner === uid)) out.push(k); });
     return out;
   }
   const notify = (node, payload) => { if (!isRemote(node)) runAs(uidOf(node), () => pushAll({ url: '/#/agentes', ...payload })).catch(() => {}); };
@@ -776,8 +866,12 @@ module.exports = function makeAgents(d) {
     const slots = [];
     const remoteAsk = async (node, via, hop) => {
       const l = ctx.P.get(node).link;
-      try { const r = await fed(l, 'POST', '/ask', { idem: crypto.randomBytes(12).toString('base64url'), need, hop, behalf: via.length || opts.behalf ? askerName : '', brief: ctx.brief, ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && Number.isInteger(r.qid)) return { remote: { node, via, qid: r.qid }, offers: (Array.isArray(r.offers) ? r.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS).map((ro) => fromRemote(node, via, r.qid, ro)) }; }
-      catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
+      try {
+        // quien busca firma su pedido para esa red; el de alguien de otra red sigue viaje con la firma con la que llegó.
+        // Por un vínculo de comunidad no pide "la persona del otro lado": siempre va el nombre de quien busca.
+        const seeker = !isRemote(asker) && !opts.behalf && askerName ? signAsk(await agentKey(asker), { need, name: askerName, aud: l.url }) : opts.seeker || null;
+        const r = await fed(l, 'POST', '/ask', { idem: crypto.randomBytes(12).toString('base64url'), need, hop, behalf: via.length || opts.behalf || l.comm != null ? askerName : '', brief: ctx.brief, ...(seeker ? { seeker } : {}), ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && Number.isInteger(r.qid)) return { remote: { node, via, qid: r.qid }, offers: (Array.isArray(r.offers) ? r.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS).map((ro) => fromRemote(node, via, r.qid, ro)) };
+      } catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
       return null;
     };
     const local = (o) => { if (o) slots.push({ offers: [o] }); };
@@ -795,7 +889,8 @@ module.exports = function makeAgents(d) {
       if (trustOf(ctx.L.get(p + '>' + asker), { prior: await priorIn(p, asker, ctx) }) < FORWARD_MIN) continue; // solo pasa pedidos de gente por la que responde
       for (const q of peersOf(p, ctx.P)) {
         if (q === asker || direct.has(q)) continue;
-        if (isRemote(q)) { if (!ctx.standing) slots.push(remoteAsk(q, [p], 2)); } else local(await ask(q, asker, need, tks, [p], ctx));
+        // por el vínculo de una comunidad piden solo sus miembros: nadie de afuera llega a la otra comunidad pasando por uno
+        if (isRemote(q)) { if (!ctx.standing && ctx.P.get(q).link.comm == null) slots.push(remoteAsk(q, [p], 2)); } else local(await ask(q, asker, need, tks, [p], ctx));
       }
     }
     // lo que busca encaja con alguien mismo (con lo que contó de sí, si lo prendió): se le pregunta antes de decir nada
@@ -818,7 +913,7 @@ module.exports = function makeAgents(d) {
   // opts.behalf: nombre de la persona real cuando el pedido llega de otra instalación en nombre de alguien;
   // opts.maxHop: hasta cuántos saltos; opts.peers: a quién preguntarle (por defecto, la gente de quien busca)
   async function createQuest(asker, need0, opts = {}) {
-    const need = String(need0 || '').trim().replace(/\s+/g, ' ').slice(0, 300); const tks = toks(need);
+    const need = normNeed(need0); const tks = toks(need);
     if (need.length < 8 || !tks.length) throw fail('Contá un poco más qué estás buscando.');
     // la memoria de pedidos: solo los de quien busca, del último mes (es lo único que mira ask)
     const brief = briefOf(need, opts.brief);
@@ -840,7 +935,7 @@ module.exports = function makeAgents(d) {
     const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !!(shown && shown.own)); // quien muestra una credencial firmada acá llega a dos saltos por cualquiera
     const quest = await create('quest', { from: asker, behalf: opts.behalf || '', need, brief, ...(shown && shown.n ? { shown: { n: shown.n, topics: shown.topics } } : {}), at: new Date().toISOString(), date: localDate(), offers: (() => { const used = new Set(); return offers.map((o) => ({ id: newId(used), ...o })); })(), remotes,
       // pid: el número con el que otra instalación nombra este pedido. Al azar: el id de la fila diría cuánto se usa esta Red
-      ...(isRemote(asker) ? { pid: crypto.randomInt(2 ** 32, 2 ** 47), ...(opts.idem ? { idem: opts.idem } : {}) } : {}) });
+      ...(isRemote(asker) ? { pid: crypto.randomInt(2 ** 32, 2 ** 47), ...(opts.idem ? { idem: opts.idem } : {}), ...(opts.seeker ? { seeker: { key: opts.seeker.key, name: opts.seeker.name } } : {}) } : {}) }); // seeker: la clave y el nombre con los que quien busca firmó el pedido
     quest.offers.filter((o) => o.state === 'preguntando' && !isRemote(o.holder)).forEach((o) => askDecision(o.holder, quest, o, 'pre'));
     return quest;
   }
@@ -899,12 +994,15 @@ module.exports = function makeAgents(d) {
   async function inboxOf(uid, Q, ctx) {
     const me = U(uid); const out = []; const sec = await noiseSecret();
     for (const q of Q) for (const o of q.offers || []) {
-      const hop2 = (o.via || []).length > 0; const askerName = q.behalf || ctx.P.get(q.from)?.name || 'Alguien'; const voucher = hop2 ? ctx.P.get(o.via[0])?.name : q.behalf ? ctx.P.get(q.from)?.name : '';
-      const base = { q: q.id, o: o.id, need: q.need, brief: briefOf(q.need, q.brief), ...(q.shown && q.shown.n ? { shown: q.shown } : {}), hops: hop2 ? 2 : 1, deadline: o.deadline || null };
+      const hop2 = (o.via || []).length > 0; const askerName = q.behalf || ctx.P.get(q.from)?.name || 'Alguien';
+      // llega por una comunidad conectada: no responde nadie por quien busca, se dice de qué comunidad es
+      const pc = !hop2 && !!q.behalf && isRemote(q.from) && !!ctx.P.get(q.from)?.link?.peerComm;
+      const voucher = hop2 ? ctx.P.get(o.via[0])?.name : q.behalf && !pc ? ctx.P.get(q.from)?.name : '';
+      const base = { ...(pc ? { comm: ctx.P.get(q.from).name } : {}), q: q.id, o: o.id, need: q.need, brief: briefOf(q.need, q.brief), ...(q.shown && q.shown.n ? { shown: q.shown } : {}), hops: hop2 ? 2 : 1, deadline: o.deadline || null };
       const link = (k) => '/ok/' + signDecision(sec, { u: uid, q: q.id, o: o.id, k }); // el mismo link de un toque que va en el aviso
       const near = hop2 ? o.via[o.via.length - 1] : q.from;
       const why = async (n) => reasonOf(ctx.L.get(me + '>' + n), ctx.P.get(n)?.name, { history: await historyWith(uid, n, ctx.P), topic: o.topic });
-      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, link: o.blind ? '' : link('pre'), kind: 'pre', ...(o.blind ? { blind: true } : {}), ...(o.self ? { self: true } : {}), who: hop2 ? tx('Un contacto de {0}', voucher) : askerName, voucher: hop2 ? voucher : q.behalf ? voucher : '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
+      if (o.holder === me && o.state === 'preguntando') out.push({ ...base, link: o.blind ? '' : link('pre'), kind: 'pre', ...(o.blind ? { blind: true } : {}), ...(o.self ? { self: true } : {}), who: hop2 ? tx('Un contacto de {0}', voucher) : askerName, voucher: voucher || '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
       else if (o.state === 'elegida' && hop2 && o.via[0] === me && !(o.vouch || {})[me]) out.push({ ...base, link: link('vouch'), kind: 'vouch', who: askerName, reason: await why(q.from) });
       else if (o.state === 'elegida' && o.holder === me && (!hop2 || (o.vouch || {})[o.via[0]])) out.push({ ...base, link: link('hold'), kind: 'hold', ...(o.self ? { self: true } : {}), who: askerName, voucher: voucher || '', reason: await why(near), candidates: await candidateCards(uid, o.cands || []) });
     }
@@ -920,7 +1018,7 @@ module.exports = function makeAgents(d) {
     const pf = await prefs(me); let peers = []; const all = peersOf(me, ctx.P);
     // en una comunidad grande se muestran primero con quienes ya pasó algo
     const seen = (p) => events(ctx.L.get(me + '>' + p)) + events(ctx.L.get(p + '>' + me));
-    for (const p of all.slice().sort((a, b) => seen(b) - seen(a)).slice(0, 25)) { const row = ctx.L.get(me + '>' + p); peers.push({ node: p, name: ctx.P.get(p).name, remote: isRemote(p), trust: Math.round(100 * trustOf(row, { prior: await priorOf(me, p, ctx.P) })), reason: reasonOf(row, ctx.P.get(p).name, { history: isRemote(p) ? 0 : await historyWith(uid, p, ctx.P) }) }); }
+    for (const p of all.slice().sort((a, b) => seen(b) - seen(a)).slice(0, 25)) { const row = ctx.L.get(me + '>' + p); peers.push({ node: p, name: ctx.P.get(p).name, remote: isRemote(p), ...(isRemote(p) && ctx.P.get(p).link.peerComm ? { comm: true } : {}), trust: Math.round(100 * trustOf(row, { prior: await priorOf(me, p, ctx.P) })), reason: reasonOf(row, ctx.P.get(p).name, { history: isRemote(p) ? 0 : await historyWith(uid, p, ctx.P) }) }); }
     const noOffer = await runAs(uid, async () => (await pool.query(`SELECT count(*) FILTER (WHERE (data->>'noOffer')::boolean IS TRUE)::int AS no, count(*) FILTER (WHERE (data->>'private')::boolean IS TRUE)::int AS priv FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`)).rows[0]);
     return {
       ...(uid === 0 ? { pulse: pulse(Q) } : {}),
@@ -934,9 +1032,10 @@ module.exports = function makeAgents(d) {
       quests: Q.filter((q) => q.from === me && !q.closed).sort((a, b) => b.id - a.id).slice(0, 30).map((q) => ({ id: q.id, need: q.need, brief: briefOf(q.need, q.brief), date: q.date, standing: standingOn(q) ? { until: q.standing.until.slice(0, 10) } : null, offers: (q.offers || []).filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx)).sort((a, b) => b.rank - a.rank || (b.strength === 'cercano') - (a.strength === 'cercano') || a.hops - b.hops).map(({ rank, ...o }, i, all) => ({ ...o, best: i === 0 && all.filter((x) => x.state === 'disponible').length > 1 && o.state === 'disponible' })) })),
       sigs: await sigInbox(uid, SG, ctx.P), signals: signalsOf(me, SG, ctx.P), verbMonth: Object.fromEntries(VERBS.map((v) => [v, { used: SG.filter((s) => s.from === me && s.verb === v && String(s.date || '').slice(0, 7) === localDate().slice(0, 7)).length, max: VERB_MONTH[v] }])), around: await around(uid, ctx.P),
       week: await weekFor(uid, { ...ctx, Q, SG }),
-      receipts: await receiptsOf(me), creds: (await credsOf(me)).map(({ id, text, role, topic, month }) => ({ id, text, role, topic, month })), creds_on: pf.creds,
+      receipts: await receiptsOf(me), creds: (await credsOf(me)).map(({ id, text, role, topic, month, foreign }) => ({ id, text, role, topic, month, ...(foreign ? { foreign } : {}) })), creds_on: pf.creds,
       doors: (await links()).filter((l) => +l.owner === uid && l.guest).map((l) => ({ id: l.id, name: l.name || '', lastUsed: String(l.lastUsed || '').slice(0, 10) })), doorMax: DOOR_MAX,
-      links: (await links()).filter((l) => +l.owner === uid && !l.guest).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '' })),
+      // comm: el vínculo es de una comunidad suya (su nombre); peerComm: del otro lado hay una comunidad
+      links: (await links()).filter((l) => +l.owner === uid && !l.guest).map((l) => ({ id: l.id, name: l.name || '', status: l.status, url: l.url || '', code: l.status === 'pendiente' ? l.code : '', ...(l.comm != null ? { comm: l.commName || 'Comunidad' } : {}), ...(l.peerComm ? { peerComm: true } : {}) })),
     };
   }
   // Tu agente esta semana (ver weekDigest). ctx: lo que stateFor ya leyó, para no leerlo dos veces.
@@ -1102,15 +1201,23 @@ module.exports = function makeAgents(d) {
     for (const r of q.remotes || []) {
       if (r.at && Date.now() - r.at < SYNC_MS) continue; r.at = Date.now(); dirty = true;
       const l = ctx.P.get(r.node)?.link; if (!l || l.status !== 'activo') continue;
-      due.push([r, fed(l, 'GET', `/quest/${r.qid}`).catch((e) => { console.error('red de agentes: no pude traer el estado de otra red:', e.message); return null; })]);
+      due.push([r, fed(l, 'GET', `/quest/${r.qid}`).catch((e) => { console.error('red de agentes: no pude traer el estado de otra red:', e.message); return null; }), l]);
     }
-    for (const [r, pending] of due) {
+    for (const [r, pending, l] of due) {
       const res = await pending; if (!res) continue;
       try {
         for (const ro of (Array.isArray(res.offers) ? res.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS)) {
           const cur = q.offers.find((o) => o.remote && o.holder === r.node && o.remote.q === r.qid && o.remote.o === ro.id); const n = fromRemote(r.node, r.via, r.qid, ro);
           if (!cur) { if (q.offers.filter((o) => o.remote && o.holder === r.node).length >= REMOTE_OFFERS) continue; q.offers.push({ id: newId(new Set(q.offers.map((o) => o.id))), ...n }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
-          if (['fruto', 'sin_fruto'].includes(cur.state)) continue;
+          if (['fruto', 'sin_fruto'].includes(cur.state)) {
+            // lo que quedó pendiente con esa red: el aviso de cómo fue (si no llegó), la contrafirma de quien buscó, y la de la persona presentada
+            if (!cur.outcomeAck && cur.outcomeAt && (cur.outcomeTries || 0) < OUTCOME_TRIES && Date.now() - Date.parse(cur.outcomeAt) < OUTCOME_RETRY_MS) { await tellOutcome(q, cur, l); dirty = true; }
+            else if (cur.receipt) {
+              if (typeof ro.receipt === 'string') await mergeTargetCs(cur, ro.receipt);
+              if (!cur.csAck && (cur.csTries || 0) < OUTCOME_TRIES) { cur.csTries = (cur.csTries || 0) + 1; const row = await receiptById(cur.receipt); if (row && row.cs && row.cs.s) await sendCountersig(cur, l, row); dirty = true; }
+            }
+            continue;
+          }
           const was = cur.state; Object.assign(cur, { state: n.state, deadline: n.deadline, revealed: n.revealed || cur.revealed || null, why: n.why, whyCode: n.whyCode });
           // "hecha" cuenta (y suma confianza) solo para un camino que quien busca eligió: la otra red no se la da sola
           if (was !== 'hecha' && ro.state === 'hecha') { cur.doneAt = new Date().toISOString(); if (cur.pickedAt) { await bump(ctx.L, q.from, firstOf(cur), 'kept'); notify(q.from, { title: tx('Ya están presentados'), body: tx('{0} te presentó a {1}.', n.revealed?.holder || '', n.revealed?.target || '') }); } }
@@ -1125,14 +1232,23 @@ module.exports = function makeAgents(d) {
   // --- ¿sirvió? ---
   async function outcome(asker, qid, oid, ok) {
     const q = (await quests()).find((x) => x.id === +qid && x.from === asker); const o = q && q.offers.find((x) => x.id === +oid);
+    // otra instalación repite el aviso si no le llegó la respuesta: se le contesta lo mismo, con el recibo
+    if (o && isRemote(asker) && o.state === (ok ? 'fruto' : 'sin_fruto')) return { ok: true, state: o.state, ...(await receiptOut(o)) };
     if (!o || o.state !== 'hecha') throw fail('Esa presentación todavía no está hecha.', 409);
     const ctx = { P: await people(), L: await ledger() }; const f = ok ? 'fruit' : 'nofruit';
     o.state = ok ? 'fruto' : 'sin_fruto'; o.outcomeAt = new Date().toISOString();
     await bump(ctx.L, asker, firstOf(o), f, o.topic); if (firstOf(o) !== o.holder && !o.remote) await bump(ctx.L, asker, o.holder, f, o.topic);
-    if (o.remote) await fed(ctx.P.get(o.holder).link, 'POST', `/quest/${o.remote.q}/outcome`, { o: o.remote.o, ok: !!ok }).catch((e) => console.error('red de agentes:', e.message));
+    if (o.remote) await tellOutcome(q, o, ctx.P.get(o.holder).link); // si no llega, se repite al poner al día la búsqueda
     else if (ok) await bump(ctx.L, o.holder, (o.via || []).length ? o.via[o.via.length - 1] : asker, 'kept', o.topic); // sus pedidos valen la pena
     if (ok) await issueReceipt(q, o, ctx).catch((e) => console.error('red de agentes: recibo', e.message));
-    await save('quest', q.id, q); return { ok: true, state: o.state };
+    await save('quest', q.id, q); return { ok: true, state: o.state, ...(isRemote(asker) ? await receiptOut(o) : {}) };
+  }
+  // Avisarle a la otra instalación cómo le fue a quien buscó. Si dio fruto, contesta con el recibo.
+  const OUTCOME_TRIES = 5, OUTCOME_RETRY_MS = 7 * 864e5;
+  async function tellOutcome(q, o, link) {
+    o.outcomeTries = (o.outcomeTries || 0) + 1;
+    try { const r = await fed(link, 'POST', `/quest/${o.remote.q}/outcome`, { o: o.remote.o, ok: o.state === 'fruto' }); o.outcomeAck = true; if (o.state === 'fruto') await adoptReceipt(q, o, r, link); }
+    catch (e) { console.error('red de agentes:', e.message); }
   }
   async function closeQuest(asker, qid) {
     const q = (await quests()).find((x) => x.id === +qid && x.from === asker); if (!q) throw fail('No existe', 404);
@@ -1267,22 +1383,31 @@ module.exports = function makeAgents(d) {
     if (link && !viaNew) viaPrev.add(link);
     return link;
   }
-  async function newLink(uid, origin, contactId) {
+  // Un vínculo puede ser de una persona o de una comunidad: la de quien administra (comm 0) o una que creó un miembro
+  // (su id). Lo conecta quien la organiza, y por ahí preguntan y contestan sus miembros, cada uno con sus reglas.
+  async function commOf(uid, comm) {
+    if (comm == null || comm === false || comm === '') return null;
+    const id = uid === 0 ? 0 : +comm; if (uid !== 0 && !(id > 0 && d.commsOwned && (await d.commsOwned(uid)).includes(id))) throw fail('Esa comunidad no es tuya', 404);
+    return { id, name: oneLine(d.commName ? await d.commName(id) : '', 80) || 'Comunidad' };
+  }
+  async function newLink(uid, origin, contactId, comm) {
+    const cm = await commOf(uid, comm);
     if ((await links()).filter((l) => +l.owner === uid && l.status === 'pendiente').length >= 10) throw fail('Tenés 10 códigos sin usar. Desconectá alguno para generar otro.', 409);
     const token = crypto.randomBytes(18).toString('base64url'); const code = Buffer.from(JSON.stringify({ u: origin, t: token })).toString('base64url');
-    const l = await create('fedlink', { owner: uid, status: 'pendiente', tokenHash: sha256(token), code, contactId: +contactId || null, createdAt: new Date().toISOString() });
+    const l = await create('fedlink', { owner: uid, status: 'pendiente', tokenHash: sha256(token), code, contactId: +contactId || null, createdAt: new Date().toISOString(), ...(cm ? { comm: cm.id, commName: cm.name } : {}) });
     return { id: l.id, code };
   }
-  async function joinLink(uid, origin, code, contactId) {
+  async function joinLink(uid, origin, code, contactId, comm) {
+    const cm = await commOf(uid, comm);
     let c; try { c = JSON.parse(Buffer.from(String(code || '').trim(), 'base64url').toString('utf8')); } catch (_) { throw fail('Ese código no es válido.'); }
     if (!c || typeof c.u !== 'string' || typeof c.t !== 'string') throw fail('Ese código no es válido.');
     if (c.u.replace(/\/+$/, '') === origin.replace(/\/+$/, '')) throw fail('Ese código es de esta misma instalación: acá ya están conectados.');
     if (process.env.FED_ALLOW_LOCAL !== '1') await d.assertPublicUrl(c.u).catch(() => { throw fail('No puedo llegar a esa dirección.'); });
-    const mine = crypto.randomBytes(24).toString('hex'); const myName = await runAs(uid, () => getSetting('myName')) || (uid === 0 ? await hostName() : (await allUsers()).find((u) => u.id === uid)?.name) || 'Alguien';
-    let r; try { r = await call(c.u.replace(/\/+$/, '') + '/api/fed/join', { method: 'POST', headers: { 'content-type': 'application/json', 'wpp-version': WPP_VERSION }, body: JSON.stringify({ token: c.t, url: origin, secret: mine, name: myName }), timeout: 8000 }); } catch (_) { throw fail('No pude conectar con la otra red.'); }
+    const mine = crypto.randomBytes(24).toString('hex'); const myName = cm ? cm.name : await runAs(uid, () => getSetting('myName')) || (uid === 0 ? await hostName() : (await allUsers()).find((u) => u.id === uid)?.name) || 'Alguien';
+    let r; try { r = await call(c.u.replace(/\/+$/, '') + '/api/fed/join', { method: 'POST', headers: { 'content-type': 'application/json', 'wpp-version': WPP_VERSION }, body: JSON.stringify({ token: c.t, url: origin, secret: mine, name: myName, kind: cm ? 'community' : 'person' }), timeout: 8000 }); } catch (_) { throw fail('No pude conectar con la otra red.'); }
     const j = await r.json().catch(() => ({})); if (!r.ok || !j.secret) throw fail(j.error || 'La otra red no aceptó el código.');
     // del otro lado falta que quien generó el código confirme: hasta entonces este vínculo espera (y no se le pregunta nada)
-    const l = await create('fedlink', { owner: uid, status: j.pending === true ? 'esperando' : 'activo', url: c.u, out: String(j.secret), inHash: sha256(mine), name: String(j.name || '').slice(0, 80), contactId: +contactId || null, createdAt: new Date().toISOString() });
+    const l = await create('fedlink', { owner: uid, status: j.pending === true ? 'esperando' : 'activo', url: c.u, out: String(j.secret), inHash: sha256(mine), name: String(j.name || '').slice(0, 80), contactId: +contactId || null, createdAt: new Date().toISOString(), ...(cm ? { comm: cm.id, commName: cm.name } : {}), ...(j.kind === 'community' ? { peerComm: true } : {}) });
     return { id: l.id, name: l.name, pending: l.status === 'esperando' };
   }
   // del otro lado: llega quien pegó el código
@@ -1296,11 +1421,11 @@ module.exports = function makeAgents(d) {
     const mine = crypto.randomBytes(24).toString('hex');
     // Queda por confirmar: el nombre lo dice quien pegó el código y el código pudo llegarle a otra persona. Hasta que su
     // dueño confirme (viendo el nombre y la dirección), este vínculo no contesta ni pregunta nada.
-    Object.assign(l, { status: 'confirmar', url: url.origin, out: String(b.secret || '').slice(0, 200), inHash: sha256(mine), name: oneLine(b.name, 80), tokenHash: null, code: null });
+    Object.assign(l, { status: 'confirmar', url: url.origin, out: String(b.secret || '').slice(0, 200), inHash: sha256(mine), name: oneLine(b.name, 80), tokenHash: null, code: null, ...(b.kind === 'community' ? { peerComm: true } : {}) });
     await save('fedlink', l.id, l);
     notify(U(l.owner), { title: tx('Quieren conectar otra red'), body: tx('{0} quiere conectar su Red con la tuya. Confirmalo en la red de agentes.', l.name) });
-    const owner = +l.owner; const name = (await runAs(owner, () => getSetting('myName'))) || (owner === 0 ? await hostName() : (await allUsers()).find((u) => u.id === owner)?.name) || '';
-    return { secret: mine, name, pending: true };
+    const owner = +l.owner; const name = l.comm != null ? l.commName || '' : (await runAs(owner, () => getSetting('myName'))) || (owner === 0 ? await hostName() : (await allUsers()).find((u) => u.id === owner)?.name) || '';
+    return { secret: mine, name, pending: true, kind: l.comm != null ? 'community' : 'person' };
   }
   // quien generó el código confirma (o rechaza) a quien lo pegó
   async function confirmLink(uid, id, ok) {
@@ -1328,17 +1453,44 @@ module.exports = function makeAgents(d) {
   // el pedido de otra instalación, por el número con el que ella lo conoce (pid; los de antes, el id de la fila)
   async function questOf(link, qid) { const q = (await quests()).find((x) => x.from === 'r' + link.id && (x.pid ? x.pid === +qid : x.id === +qid)); if (!q) throw fail('No existe', 404); return q; }
   // pedidos que llegan de otra instalación
-  async function fedAsk(link, b) {
+  // origins: las direcciones por las que esta instalación se conoce (para saber si un pedido firmado era para ella)
+  async function fedAsk(link, b, origins = []) {
     if (!(await enabled())) throw fail('PRO apagado', 403);
-    const behalf = link.guest ? '' : String(b.behalf || '').slice(0, 80); // por una puerta pide una sola persona: no hay "en nombre de"
-    const q = await askS('r' + link.id, b.need, { idem: /^[\w-]{8,64}$/.test(String(b.idem || '')) ? String(b.idem) : '', brief: b.brief, shown: behalf ? null : await shownFrom(link, b.creds), behalf, maxHop: +b.hop === 1 ? 2 : 1, peers: [U(link.owner)] });
-    const ctx = { P: await people(), L: await ledger() };
-    return { qid: q.pid || q.id, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
+    const comm = !link.guest && link.comm != null; // el vínculo es de una comunidad de acá: se les pregunta a sus miembros
+    // El pedido puede venir firmado por quien busca. Una firma que no vale se rechaza; sin firma (una instalación de
+    // antes) se sigue como siempre. Si lo firmó para otra instalación, llegó pasado por alguien: de acá no sigue viaje,
+    // diga lo que diga `hop`. Y el nombre que vale es el firmado, no el que diga quien lo pasa.
+    let seeker = null; if (!link.guest && b.seeker != null) { seeker = verifyAsk(b.seeker, b.need); if (!seeker) throw fail('La firma de quien busca no es válida.'); }
+    // la dirección propia es la configurada; la del pedido que llega vale solo si no hay ninguna (la elige quien llama)
+    const known = [process.env.APP_ORIGIN, await adminSetting('origin')].filter(Boolean); const mine = new Set((known.length ? known : origins).filter(Boolean).map(normAud));
+    const direct = +b.hop === 1 && (!seeker || mine.has(seeker.aud));
+    // por una puerta pide una sola persona: no hay "en nombre de"
+    const behalf = link.guest ? '' : oneLine(seeker && (!direct || b.behalf) ? seeker.name : b.behalf, 80);
+    const P = await people();
+    const q = await askS('r' + link.id, b.need, { idem: /^[\w-]{8,64}$/.test(String(b.idem || '')) ? String(b.idem) : '', brief: b.brief, shown: !behalf || (seeker && direct) ? await shownFrom(link, b.creds) : null, behalf, seeker,
+      // a una comunidad se le pregunta a un salto: cada miembro decide lo suyo y nadie lo pasa más lejos
+      maxHop: comm ? 1 : direct ? 2 : 1, peers: comm ? [...P.keys()].filter((k) => inComm(k, link.comm, P)) : [U(link.owner)] });
+    return { qid: q.pid || q.id, offers: await wireOffers(q, { P, L: await ledger() }) };
+  }
+  // Lo que viaja de cada camino a otra instalación. Uno que dio fruto lleva además su recibo, con las contrafirmas que
+  // tenga: así quien buscó se entera cuando la persona presentada contrafirma.
+  async function wireOffers(q, ctx) {
+    const out = [];
+    for (const o of q.offers.filter((x) => VISIBLE.has(x.state))) { const w = publicOffer(o, q, ctx, true); if (o.state === 'fruto' && o.receipt) { const r = await receiptById(o.receipt); if (r) w.receipt = withCountersigs(r.text, r.cs); } out.push(w); }
+    return out;
   }
   async function fedQuest(link, qid) {
     const q = await questOf(link, qid);
     const ctx = { P: await people(), L: await ledger() }; await sync(q, ctx);
-    return { offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) };
+    return { offers: await wireOffers(q, ctx) };
+  }
+  // del otro lado: quien buscó contrafirma el recibo que le mandó esta instalación
+  async function fedCountersign(link, qid, b) {
+    const q = await questOf(link, qid); const o = q.offers.find((x) => x.id === +(b || {}).o); if (!o || !o.receipt) throw fail('No existe', 404);
+    const s = String((b || {}).s || ''); if (s.length > 200) throw fail('Pedido inválido.');
+    const r = await csSet(o.receipt, (row) => { const c = countersigned(row.payload, row.text + ';s=' + s); if (!c || !c.seeker) throw fail('Esa firma no es de quien buscó.', 409); if (row.cs && row.cs.s) return false; row.cs = { ...(row.cs || {}), s }; return true; });
+    if (!r) throw fail('No existe', 404);
+    return { ok: true, receipt: withCountersigs(r.text, r.cs) };
   }
 
   // --- otros verbos ---
@@ -1540,15 +1692,24 @@ module.exports = function makeAgents(d) {
   const receiptPublicKey = async () => (await receiptKey()).pub;
   // → el contenido si lo firmó esta instalación (y, si es un recibo, quién lo contrafirmó); o null
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, splitReceipt(text).text);
-  const checkReceiptFull = async (text) => { const receipt = await checkReceipt(text); if (!receipt) return null; const cs = countersigned(receipt, text); return { receipt, ...(cs ? { countersigned: cs } : {}) }; };
+  // Un recibo que firmó otra instalación se comprueba con la clave que publica esa dirección, si es una con la que hay un vínculo
+  const checkReceiptFull = async (text) => {
+    const sp = splitReceipt(text); let receipt = verifyReceipt((await receiptKey()).pub, sp.text); let issuedBy = '';
+    if (!receipt) {
+      let issuer = ''; try { issuer = normAud(JSON.parse(Buffer.from(sp.text.split('.')[0], 'base64url').toString('utf8')).issuer); } catch (_) { /* no es un recibo */ }
+      const l = issuer && (await links()).find((x) => x.status === 'activo' && !x.guest && normAud(x.url) === issuer); const pem = l ? await peerKey(l) : null;
+      receipt = pem ? verifyReceipt(pem, sp.text) : null; if (receipt) issuedBy = issuer;
+    }
+    if (!receipt) return null; const cs = countersigned(receipt, text); return { receipt, ...(cs ? { countersigned: cs } : {}), ...(issuedBy ? { issuedBy } : {}) };
+  };
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? withCountersigs(r.text, r.cs) : ''; };
   return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
-    newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedPick: async (link, q, o) => pickS('r' + link.id, (await questOf(link, q)).id, o), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
+    newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o) => pickS('r' + link.id, (await questOf(link, q)).id, o), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),
     fedClose: async (link, q) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => closeQuest('r' + link.id, id)); }, fedUnlink };
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { signRequest, verifyRequest, digestOf, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

@@ -1007,7 +1007,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const accB = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: mex.id });
         const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
-        await apiB('PUT', '/api/intro/' + itB.id, { ...itB, bOk: true, status: 'hecha' }); mine = await proOf(); const rd = mine.quests[0].offers.find((o) => o.id === ro.id);
+        // la persona presentada dice que sí desde su link, en un navegador: ahí se crea su propia clave, que la instalación no tiene
+        const tc = await browser.newContext({ locale: 'es-AR' }); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('si: ' + e.message));
+        await tp.goto(UB + 'si/' + itB.optin.b.token); await tp.waitForTimeout(700); await tp.click('button[data-a=si]'); await tp.waitForTimeout(900);
+        const itB2 = (await apiB('GET', '/api/all')).body.intros.find((i) => i.id === itB.id);
+        ok(itB2.optin.b.answer === 'si' && /^[\w-]{43}$/.test(itB2.optin.b.key || '') && !/priv/i.test(JSON.stringify(itB2.optin.b)), 'al decir que sí, el navegador de la persona presentada crea su clave y manda solo la parte pública');
+        await apiB('PUT', '/api/intro/' + itB.id, { ...itB2, bOk: true, status: 'hecha' }); mine = await proOf(); const rd = mine.quests[0].offers.find((o) => o.id === ro.id);
         ok(rd.state === 'hecha' && rd.revealed.target === 'Mario México' && rd.revealed.holder === 'Berta Remota', 'y al final se revela la persona, también entre instalaciones');
         { // los pedidos entre las dos instalaciones van firmados: ninguna guarda ya un secreto para llamar a la otra
           const rows = async (url) => { const c = new Client({ connectionString: url }); await c.connect(); try { return (await c.query(`SELECT data FROM items WHERE kind='fedlink' AND NOT (data ? 'guest')`)).rows.map((r) => r.data); } finally { await c.end(); } };
@@ -1021,6 +1026,26 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           ok(rot.status === 200 && lb.sig.peerKey !== before && lb.sig.peerKey === wa.keys.requests.key && wa.keys.requests.kid === rot.body.kid, 'al renovar la clave, la otra instalación se entera sola y sigue todo andando'); }
         await post(`/api/pro/quest/${mine.quests[0].id}/outcome`, { o: ro.id, ok: true }); mine = await proOf();
         ok(mine.quests[0].offers.find((o) => o.id === ro.id).state === 'fruto' && /dio fruto/.test(mine.peers.find((x) => x.remote).reason) && /intro/.test((await apiB('GET', '/api/pro')).body.peers[0].reason), 'la confianza se anota de los dos lados');
+        { // recibos entre instalaciones: lo firma la de quien presentó, y quien buscó lo contrafirma desde la suya
+          const verify = async (base, receipt) => (await fetch(base + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt }) })).json();
+          const one = async (url, sql) => { const c = new Client({ connectionString: url }); await c.connect(); try { return (await c.query(sql)).rows.map((r) => r.data); } finally { await c.end(); } };
+          const rA = mine.receipts.find((r) => r.foreign); let prB = (await apiB('GET', '/api/pro')).body; let rB = prB.receipts[0];
+          ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
+          ok(!!rB && rB.text.split(';')[0] === rA.text.split(';')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
+          const qB = (await one(dbB, `SELECT data FROM items WHERE kind='quest' ORDER BY id DESC LIMIT 1`))[0];
+          ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
+          ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
+          const vA = await verify(U, rA.text), vB = await verify(UB, rA.text);
+          ok(vA.valid === true && vA.issuedBy === UB.slice(0, -1) && vA.countersigned.seeker === true && vB.valid === true && !vB.issuedBy && (await verify(U, rA.text.replace(/^(.{30})./, (m0, a) => a + (m0[30] === 'A' ? 'B' : 'A')))).valid === false, 'el recibo se comprueba en cualquiera de las dos instalaciones');
+          // la persona presentada cuenta que le sirvió, desde el mismo navegador: firma con su clave
+          await tp.goto(UB + 'si/' + itB.optin.b.token); await tp.waitForTimeout(800); await tp.click('button[data-o=si]'); await tp.waitForTimeout(1500);
+          prB = (await apiB('GET', '/api/pro')).body; rB = prB.receipts[0]; mine = await proOf(); mine = await proOf(); const rA2 = mine.receipts.find((r) => r.foreign);
+          const full = await verify(UB, rB.text);
+          ok(rB.signed.targetOwn === true && rB.signed.target === true && !!rB.targetOwnKey && full.countersigned.targetOwn === true && full.countersigned.seeker === true, 'la persona presentada firma el recibo con su propia clave, la que quedó en su navegador');
+          ok(!!rA2 && rA2.signed.targetOwn === true && rA2.text === rB.text, 'y esa firma le llega también a quien buscó, en la otra instalación');
+          const stored = JSON.stringify(await one(dbB, `SELECT data FROM items WHERE kind IN ('quest','receipt','intro')`));
+          ok(/"tkey":\{/.test(stored) && !/"tkey":\{[^}]*"priv"/.test(stored), 'la instalación no se queda con ninguna clave privada de esa presentación');
+          await tc.close(); }
       } finally { srvB.kill(); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
@@ -1357,7 +1382,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
         ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba');
         // contrafirmas: quien buscó firma al decir que dio fruto; la persona presentada, cuando dice que le sirvió
-        ok(rc[0].v === 2 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
+        ok(rc[0].v === 3 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
         await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
         const rc2 = (await cami.get('/api/pro')).body.receipts; const full = rc2[0].text;
         const v3 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: full }) })).json();
@@ -1462,6 +1487,40 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await os('POST', '/api/comms', { name: 'Cuatro', max: 5, days: 1 })).status === 200 && (await os('POST', `/api/comms/${ex.id}/link`)).status === 409, 'con 3 abiertas no se reabre otra');
       await os('DELETE', `/api/comms/${c3.body.id}/link`); const again = await os('POST', `/api/comms/${ex.id}/link`);
       ok(again.status === 200 && (await fetch(U + again.body.path.slice(1))).status === 200, 'un link nuevo vuelve a abrir la comunidad');
+      console.log('Red PRO: comunidades conectadas entre instalaciones');
+      { const PB = PORT + 2, UB = `http://localhost:${PB}/`; const dbB = process.env.DATABASE_URL.replace(/\/[^/?]+(\?|$)/, '/red_e2e_b$1');
+        { const cb = new Client({ connectionString: dbB }); await cb.connect(); await cb.query('DROP TABLE IF EXISTS items'); for (const r of (await cb.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await cb.query(`DROP SCHEMA "${r.nspname}" CASCADE`); await cb.end(); }
+        const srvB = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, DATABASE_URL: dbB, PORT: String(PB), APP_PASSWORD: PW, ANTHROPIC_API_KEY: '', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+        let logB = ''; srvB.stdout.on('data', (x) => (logB += x)); srvB.stderr.on('data', (x) => (logB += x));
+        try {
+          for (let i = 0; i < 100 && !/escuchando/.test(logB); i++) await new Promise((r) => setTimeout(r, 100));
+          let ck = ''; const apiB = async (method, url, body) => { const r = await fetch(UB + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; return { status: r.status, body: await r.json().catch(() => null) }; };
+          await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Carla Comunidad' }); await apiB('PUT', '/api/admin/settings', { pro: true });
+          await apiB('POST', '/api/contact', { name: 'Nora Naval', closeness: 4, canHelp: 'derecho marítimo y seguros navales', rubros: [{ name: 'Derecho marítimo', role: 'abogada' }] });
+          await apiB('POST', '/api/contact', { name: 'Nico Naviero', closeness: 4, canHelp: 'derecho marítimo para navieras', rubros: [{ name: 'Derecho marítimo', role: 'socio' }] });
+          // solo quien organiza una comunidad la puede conectar
+          ok((await J(pepe.cookie, 'POST', '/api/pro/links', { comm: ex.id })).status === 404, 'conectar una comunidad con otra red es de quien la organiza');
+          const code = (await os('POST', '/api/pro/links', { comm: ex.id })).body.code;
+          const join = await apiB('POST', '/api/pro/links/join', { code, comm: 'adm' }); let ol = (await og('/api/pro')).body.links.find((l) => l.status === 'confirmar');
+          ok(join.status === 200 && join.body.pending === true && join.body.name === 'Ex Compañeros' && !!ol && ol.comm === 'Ex Compañeros' && ol.peerComm === true && ol.name === 'Comunidad de Carla Comunidad', 'dos comunidades se conectan con el mismo código de un solo uso: cada lado ve el nombre de la otra, y que es una comunidad');
+          await os('POST', `/api/pro/links/${ol.id}/confirm`, { ok: true });
+          let pp = (await J(pepe.cookie, 'GET', '/api/pro')).body;
+          ok(pp.peers.some((x) => x.remote && x.comm && x.name === 'Comunidad de Carla Comunidad') && pp.links.length === 0 && !(await api('GET', '/api/pro')).peers.some((x) => x.remote && x.comm), 'el agente de cada miembro habla con la otra comunidad; el vínculo lo maneja solo quien organiza, y quien no es de la comunidad no lo tiene');
+          // un miembro (que no es quien conectó) busca: le llega a la otra comunidad con su nombre, firmado por él
+          const pq = await J(pepe.cookie, 'POST', '/api/pro/quest', { need: 'alguien que sepa de derecho marítimo' });
+          const preB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /marítimo/.test(x.need));
+          ok(pq.status === 200 && !!preB && preB.who === 'Pepe Nuevo' && preB.comm === 'Ex Compañeros' && !preB.voucher && preB.hops === 1, 'el pedido de un miembro le llega a la otra comunidad con su nombre y de qué comunidad es');
+          await apiB('POST', '/api/pro/answer', { q: preB.q, o: preB.o, ok: true }); pp = (await J(pepe.cookie, 'GET', '/api/pro')).body;
+          const po = pp.quests.find((q) => /marítimo/.test(q.need)).offers.find((o) => o.by === 'Comunidad de Carla Comunidad');
+          ok(!!po && po.state === 'disponible' && po.hops === 1 && !JSON.stringify(pp.quests).includes('Nora'), 'y vuelve un camino, sin nombres');
+          // y al revés: quien pide desde la otra comunidad les llega a los miembros de esta, cada uno con sus reglas
+          const bq = await apiB('POST', '/api/pro/quest', { need: 'especialista en precios de transferencia para una filial' });
+          const pin = (await J(pepe.cookie, 'GET', '/api/pro')).body.inbox.find((x) => x.kind === 'pre' && /filial/.test(x.need));
+          ok(bq.status === 200 && !!pin && pin.who === 'Carla Comunidad' && pin.comm === 'Comunidad de Carla Comunidad' && pin.candidates.some((c) => c.name === 'Tina Tributos') && !(await api('GET', '/api/pro')).inbox.some((x) => /filial/.test(x.need)), 'un pedido de la otra comunidad le llega a cada miembro que tiene a alguien, y lo decide él; a nadie de afuera de la comunidad');
+          await J(pepe.cookie, 'POST', '/api/pro/answer', { q: pin.q, o: pin.o, ok: true });
+          const bo = (await apiB('GET', '/api/pro')).body.quests.find((q) => /filial/.test(q.need)).offers;
+          ok(bo.length === 1 && bo[0].by === 'Ex Compañeros' && bo[0].state === 'disponible' && bo[0].hops === 1, 'y del otro lado ven un camino por la comunidad, no por una persona');
+        } finally { srvB.kill(); await new Promise((r) => setTimeout(r, 300)); } }
       await api('PUT', '/api/admin/settings', { openComms: false });
       ok((await fetch(U + 'crear')).status === 404, 'al apagarla, la página pública deja de existir');
       await oc.close(); }
