@@ -101,7 +101,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Árbol de presentaciones:** quién te presentó a quién, quién te abrió más puertas (Dinámicas y #/arbol) y, en cada ficha, a cuántos conociste a través de esa persona.
 - **Quién te lo presentó:** al cargarlo (en el formulario o contando un encuentro), esas dos personas quedan vinculadas en la red automáticamente.
 - **Edición rápida:** tocá qué ofrece, qué busca, qué le interesa o las notas y se editan ahí mismo.
-- **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Ajustes → Tus datos → Papelera con sus vínculos e intros.
+- **Papelera:** borrar un contacto se puede deshacer; queda 30 días en Ajustes → Tus datos → Papelera con sus vínculos e intros. **Recuperar todos** los devuelve de una vez.
 - **Elegir varios** en Buscar: agregar a una lista, cambiar la cercanía, marcar como privados o borrar.
 
 **Intros paso a paso**
@@ -120,7 +120,8 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Foto:** una tarjeta personal, una nota a mano o una captura; Claude arma el contacto, los pendientes y lo demás para que lo revises.
 - **Novedades de vida:** cambios de trabajo, mudanzas, hijos… Claude las detecta en lo que contás y te las propone como excusa para escribir.
 - **Link para pedidos:** un link público para que cualquiera te pida una intro; el pedido cae en Conectar (Ajustes → Atajos y conexiones).
-- **Importar:** archivos vCard (.vcf) o CSV de Google Contacts, iCloud, Outlook o LinkedIn, y en Android la agenda del teléfono. Los posibles repetidos quedan destildados.
+- **Importar:** archivos vCard (.vcf) o CSV de Google Contacts, iCloud, Outlook o LinkedIn, y en Android la agenda del teléfono. Elegís a quién traer: con más de 25 contactos arrancan todos sin marcar (con 25 o menos, o lo que elegiste en el teléfono, van marcados). Arriba los que parecen gente de verdad (favoritos, con cumpleaños, notas o más de un dato), al fondo lo que parece un servicio o un número suelto; **Marcar sugeridos** marca a los primeros, el buscador filtra por nombre, empresa, mail o teléfono, y la cuenta y el botón de importar quedan a mano mientras recorrés la lista. Los posibles repetidos quedan destildados.
+- **Borrar contactos importados:** en Ajustes → Tus datos, todos los importados (o, si importaste más de una vez, los de un día). Los que cargaste a mano, por voz o con tu QR no se tocan. Hay que escribir BORRAR para confirmar; van a la papelera con un **Deshacer** a mano, y en la papelera **Recuperar todos** los devuelve de una vez.
 - **Duplicados:** detecta contactos con el mismo nombre, teléfono o email y los une, con su historial completo. También los de **nombre parecido** ("Juan Pérez" y "Juan M. Pérez", "Pancho" y "Francisco", un error de tipeo), con el % de certeza; Martín y Martina no cuentan como la misma persona.
 - **Backups:** uno automático por semana (se guardan los últimos 8, comprimidos, y por mail si configurás SMTP), uno manual cuando quieras, y **restaurar** desde un backup guardado o un archivo. Antes de restaurar se guarda una copia de lo actual.
 - **Face ID:** entrá con Face ID o huella (passkeys) en vez de la contraseña (Ajustes → Tu cuenta).
