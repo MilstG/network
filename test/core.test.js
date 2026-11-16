@@ -720,3 +720,13 @@ test('pistas: a qué se dedica alguien que solo tiene nombre y teléfono, por c�
   assert.equal(K.whoDoes('necesito un plomero', cs).hace[0].hits[0].f, 'pista');
   assert.equal(cs[0].rubros, undefined, 'el contacto no cambia');
 });
+
+test('medio preferido: entiende el texto libre y lo cruza con los medios cargados', () => {
+  assert.equal(K.prefType('WhatsApp, después de las 18'), 'whatsapp'); assert.equal(K.prefType('por mail'), 'email');
+  assert.equal(K.prefType('Llamada'), 'phone'); assert.equal(K.prefType('LinkedIn'), 'linkedin'); assert.equal(K.prefType('Signal'), ''); assert.equal(K.prefType(''), '');
+  const c = { contactPref: 'WhatsApp', methods: [{ type: 'email', value: 'a@b.com' }, { type: 'phone', value: '+54 11 5555 5555' }] };
+  assert.equal(K.prefMethod(c).type, 'phone', 'sin WhatsApp cargado, vale el teléfono');
+  assert.equal(K.prefMethod({ contactPref: 'Telegram', methods: c.methods }), null);
+  assert.match(K.buildVcard({ name: 'Ana Paz', contactPref: 'Mail; de tarde' }), /\r\nNOTE:.*Mail\\\; de tarde/);
+  assert.doesNotMatch(K.buildVcard({ name: 'Ana Paz' }), /NOTE:/);
+});

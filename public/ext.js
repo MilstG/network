@@ -319,6 +319,7 @@ function hostCardForm(A) {
     <div class="grid2">${f('email', __('Mail'), h.email, __('Ej: vos@mail.com'), 'inputmode="email"')}${f('phone', __('Teléfono'), h.phone, __('Ej: +54 9 11 …'), 'inputmode="tel"')}</div>
     <div class="grid2">${f('rubro', __('Rubro'), h.rubro, __('Ej: Inversiones'))}${f('role', __('Rol'), h.role, __('Ej: socio'))}</div>
     <div class="grid2">${f('company', __('Empresa'), h.company, __('Ej: Mi empresa'))}${f('city', __('Ciudad'), h.city, __('Ej: Buenos Aires'))}</div>
+    ${f('contactPref', __('Por dónde preferís que te escriban'), h.contactPref, __('Ej: WhatsApp, mail, LinkedIn'), 'maxlength="80" list="hc-prefs"')}<datalist id="hc-prefs">${K.PREF_OPTIONS.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>
     <div class="tiny muted" style="line-height:1.45">${__('Si lo cambiás, se completa en las fichas que ya tienen, sin pisar lo que cada uno haya cambiado. Lo que ya compartiste no se borra de sus redes.')}</div>
     <button class="btn sm primary" data-act="xhostcard">${__('Guardar')}</button></div>`;
 }
@@ -505,7 +506,7 @@ document.addEventListener('click', async (e) => {
         toast(r.created ? __('Sumaste {0} a tu red', plural(r.created, __('persona'), __('personas'))) : __('Listo, no se vuelven a sugerir')); return reload(true).then(render); }
       case 'xhostcard': { const v = (k) => (document.getElementById('hc-' + k)?.value || '').trim(); const nm = v('name'); if (!nm) { document.getElementById('hc-name')?.focus(); return toast(__('Tu nombre es lo mínimo: así entienden que sos vos')); }
         if (nm !== myName()) { await api('PUT', '/api/settings', { myName: nm }); S.data.settings = { ...(S.data.settings || {}), myName: nm }; }
-        const r = await api('PUT', '/api/admin/settings', { hostCard: { email: v('email'), phone: v('phone'), rubro: v('rubro'), role: v('role'), company: v('company'), city: v('city') } });
+        const r = await api('PUT', '/api/admin/settings', { hostCard: { email: v('email'), phone: v('phone'), rubro: v('rubro'), role: v('role'), company: v('company'), city: v('city'), contactPref: v('contactPref') } });
         if (r && r.error) return toast(r.error); toast(__('Guardado: así te ven tus invitados')); return loadAdmin(); }
       case 'xhostgo': { const cid = cpVal('xh-c')[0]; const h = hostFicha(); if (!cid) return toast(__('Elegí su ficha')); if (h && cid === h.id) return toast(__('Ya es esa ficha'));
         const merge = document.getElementById('xh-merge') ? document.getElementById('xh-merge').checked : true;

@@ -81,7 +81,7 @@ function mergeContactData(keep, drop) {
     closeness: Math.max(+keep.closeness || 0, +drop.closeness || 0) || 2,
     canHelp: txt(keep.canHelp, drop.canHelp), seeks: txt(keep.seeks, drop.seeks), interests: txt(keep.interests, drop.interests),
     notes: [...new Set(notes)].join('\n'),
-    birthday: keep.birthday || drop.birthday || '',
+    birthday: keep.birthday || drop.birthday || '', contactPref: keep.contactPref || drop.contactPref || '',
     company: keep.company || drop.company || '', pastCompanies: txt(txt(keep.pastCompanies, drop.pastCompanies), keep.company && drop.company && core.norm(keep.company) !== core.norm(drop.company) ? drop.company : ''),
     ...(keep.city || keep.country ? { city: keep.city || '', country: keep.country || '' } : { city: drop.city || '', country: drop.country || '' }), // el lugar va junto: ciudad y país del mismo
     cadence: keep.cadence || drop.cadence || null,
@@ -260,8 +260,9 @@ function makeSealer(secret) {
 // La persona escribe qué ofrece, qué busca y qué le interesa desde su link (/ficha/…). Eso pisa lo que tenía anotado
 // quien la agendó, pero lo anterior queda en self.prev para volver atrás. "Ahora busca" se aplica aunque venga vacío:
 // dejarlo en blanco es decir "no busco nada"; lo demás solo si escribió algo.
-const SELF_FIELDS = ['canHelp', 'seeks', 'interests', 'city', 'country', 'company', 'role'];
-const SELF_MAX = { canHelp: 300, seeks: 300, interests: 300, city: 80, country: 80, company: 120, role: 120 };
+// contactPref: por dónde prefiere que le escriban ("WhatsApp", "mail, después de las 18"), para cuando la presentan
+const SELF_FIELDS = ['canHelp', 'seeks', 'interests', 'city', 'country', 'company', 'role', 'contactPref'];
+const SELF_MAX = { canHelp: 300, seeks: 300, interests: 300, city: 80, country: 80, company: 120, role: 120, contactPref: 80 };
 function cleanSelf(b) {
   const out = {}; for (const k of SELF_FIELDS) out[k] = String((b && b[k]) || '').replace(/\s+/g, ' ').trim().slice(0, SELF_MAX[k]);
   out.noOffer = !!(b && b.noOffer); return out;

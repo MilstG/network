@@ -572,12 +572,12 @@ const proEnabled = async () => (await adminSetting('pro')) !== false;
 const HOST_GENERIC = 'Quien te invitó';
 const hostName = async () => (await adminSetting('myName')) || HOST_GENERIC;
 // La ficha de quien administra en la red de cada invitado. Siempre con su nombre, para que se entienda que es él; y, si
-// quiere, con lo que eligió compartir en Administración (mail, teléfono, rubro, empresa, ciudad). Vacío = no se comparte.
-const HOST_CARD = { email: 160, phone: 40, rubro: 80, role: 80, company: 120, city: 80 };
+// quiere, con lo que eligió compartir en Administración (mail, teléfono, rubro, empresa, ciudad, por dónde prefiere que le escriban). Vacío = no se comparte.
+const HOST_CARD = { email: 160, phone: 40, rubro: 80, role: 80, company: 120, city: 80, contactPref: 80 };
 async function hostContactData() {
   const name = await hostName(); const card = (await adminSetting('hostCard')) || {};
   const methods = [card.email && { type: 'email', value: card.email }, card.phone && { type: 'phone', value: card.phone }].filter(Boolean);
-  return { name, hostAs: name, methods, ...core.legacyFields(methods), rubros: card.rubro ? [{ name: card.rubro, role: card.role || '' }] : [], company: card.company || '', city: card.city || '' };
+  return { name, hostAs: name, methods, ...core.legacyFields(methods), rubros: card.rubro ? [{ name: card.rubro, role: card.role || '' }] : [], company: card.company || '', city: card.city || '', contactPref: card.contactPref || '' };
 }
 // Al cambiar tu nombre o lo que compartís: se completa la ficha tuya que ya tiene cada invitado, sin pisar lo que haya
 // cambiado él. El nombre se actualiza solo si sigue siendo el que puso Red (no si lo renombró). prev: tu nombre anterior.
@@ -593,6 +593,7 @@ async function syncHostCards(prev = '') {
     if (!(c.rubros || []).some((r) => r && r.name) && d.rubros.length) out.rubros = d.rubros;
     if (!c.company && d.company) out.company = d.company;
     if (!c.city && d.city) out.city = d.city;
+    if (!c.contactPref && d.contactPref) out.contactPref = d.contactPref;
     if (JSON.stringify(out) !== JSON.stringify(c)) await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1`, [rows[0].id, out]);
   });
 }
@@ -2476,6 +2477,7 @@ function profile(c, names) {
   if (offers) parts.push('ofrece: ' + offers);
   if (seeks) parts.push('busca: ' + seeks);
   if (ints) parts.push('le interesa: ' + ints);
+  if (c.contactPref) parts.push('prefiere que le escriban por: ' + c.contactPref);
   if (c.introducedBy && names[c.introducedBy]) parts.push('te lo presentó ' + names[c.introducedBy]);
   if ((c.tags || []).length) parts.push('listas: ' + c.tags.join(', '));
   const ev = (c.events || []).slice(-2); if (ev.length) parts.push('novedades: ' + ev.map((e) => `${e.text}${e.date ? ' (' + e.date + ')' : ''}`).join('; '));

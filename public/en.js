@@ -3386,5 +3386,15 @@
   "Borrar contactos importados…": "Delete imported contacts…",
   "Borrar contactos importados": "Delete imported contacts",
   "Solo los que trajiste al importar tu agenda: los que cargaste a mano, por voz o con tu QR no se tocan. Van a la papelera y los recuperás durante 30 días, de a uno o todos juntos.": "Only the ones that came in when you imported your address book: people you added by hand, by voice or with your QR aren't touched. They go to the trash and you can recover them for 30 days, one by one or all at once.",
+  "Llamada": "Phone call",
+  "Prefiere que le escriban por: {0}": "Preferred contact method: {0}",
+  "Por dónde preferís que te escriban": "Preferred contact method",
+  "Ej: WhatsApp, mail, LinkedIn": "E.g. WhatsApp, email, LinkedIn",
+  "¿Por dónde preferís que te escriban? (opcional)": "What's your preferred contact method? (optional)",
+  "Así, cuando te presenten a alguien, sabe cuál es la mejor forma de contactarte.": "So when you're introduced to someone, they know the best way to reach you.",
+  "Prefiere que le escriban por": "Preferred contact method",
+  "· no lo tenés cargado": "· you don't have it saved",
+  "preferido": "preferred",
+  "A {0} le queda mejor que le escriban por {1}.": "The best way to reach {0} is {1}.",
 };
 });
