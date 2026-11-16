@@ -275,7 +275,7 @@ function createPeer(opts = {}) {
   function adoptTarget(o, full) { const sp = W.splitReceipt(full); if (!sp.t || sp.text !== o.receipt || o.cs.t === sp.t.raw) return; const c = W.countersigned(o.payload, W.withCountersigs(o.receipt, { t: sp.t.raw })); if (c && c.target && (!o.cs.t || c.targetOwn)) o.cs.t = sp.t.raw; }
 
   // ---------- the HTTP binding (§5) ----------
-  const card = () => ({ wpp: ['1.0'], installation: me.origin, features: ['reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'signed-asks', 'remote-receipts', 'countersigned-receipts', 'late-name', 'neutral-wire', 'receipts', 'credentials'],
+  const card = () => ({ wpp: ['1.0'], installation: me.origin, features: ['reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'signed-asks', 'remote-receipts', 'countersigned-receipts', 'late-name', 'neutral-wire', 'jose', 'receipts', 'credentials'],
     limits: { hops: 1, asksPerMonth: LINK_MONTH, pairAsksPer30Days: PAIR_CAP, needChars: [8, 300] },
     keys: { requests: { alg: 'Ed25519', key: st.keys.req.pub, kid: W.keyId(st.keys.req.pub), jwk: W.jwkOf(st.keys.req.pub) }, receipts: { alg: 'Ed25519', key: st.keys.doc.pub, pem: pemOf(st.keys.doc.pub), jwk: W.jwkOf(st.keys.doc.pub), thumbprint: W.thumbprint(st.keys.doc.pub) }, jwks: me.origin + '/.well-known/jwks.json' }, verify: me.origin + '/api/public/receipts/verify' });
   async function linkFor(req, rawBody) {

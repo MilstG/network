@@ -1,8 +1,17 @@
 # Warm Path Protocol (WPP)
 
-**Draft 0.7 · November 2026 · Status: working draft, not stable**
+**1.0 release candidate 1 · November 2026 · Status: the wire format is frozen for 1.0 unless an implementer finds a defect**
 
-Changes since 0.6 are listed in [§18](#18-changelog).
+Changes since 0.7 are listed in [§18](#18-changelog). What an implementer needs besides this text is in `wpp/`:
+the signed formats as a library with no dependencies (`index.js`), every message as a JSON Schema (`schemas.json`),
+test vectors (`vectors.json`), a second implementation in one file (`peer.js`) and a conformance runner
+(`conformance.js`); see [§19](#19-conformance).
+
+**1.0 in one paragraph.** Wire values are English ([§5.9](#59-wire-values)). Every signed document is a JWS signed
+with Ed25519, and what an installation issues is a W3C Verifiable Credential
+([§5.10](#510-signed-formats)). The sections below describe the fields and the rules, which did not change; where
+they show the encoding of 0.x (a Spanish value, a `payload.signature` pair), §5.9 and §5.10 give the 1.0 encoding,
+and a 1.0 implementation MUST still read the 0.x one.
 
 This document describes how personal agents ask each other "do you know someone who…" and turn a yes into a real,
 consented introduction, without any party uploading its relationship graph anywhere.
@@ -94,7 +103,9 @@ Seeker            Voucher (hop 2 only)        Holder                    Target
 
 ### 4.1 Offer states
 
-The seeker only ever sees the states marked *visible*. Wire values in v0 are Spanish; v1 SHOULD accept both.
+The seeker only ever sees the states marked *visible*. The table gives the wire values of 0.x, which are Spanish;
+the 1.0 values are the English names in the first column, in lower case with `_` for a space
+([§5.9](#59-wire-values)).
 An implementation MUST NOT expose to the seeker, in any form (a flag, a count, a different message), whether any
 offer is in a non-visible state: while no offer is visible, every quest looks the same.
 
@@ -143,8 +154,8 @@ All calls are HTTPS with JSON bodies. Installations MUST refuse to call non-publ
 redirects. Calls time out after 8 s; a slow installation never delays a quest, because remote peers are asked in
 parallel with local ones. The caller MUST resolve the peer's host name once, check that every address is public, and
 connect to those same addresses, so the name cannot move to an internal address between the check and the request.
-Responses larger than 1 MB are dropped. Every request carries `WPP-Version: <version>`; a receiver MUST ignore
-request fields and headers it does not know.
+Responses larger than 1 MB are dropped. Every request carries `WPP-Version: <version>` (`1.0` for this text); a
+receiver MUST ignore request fields and headers it does not know.
 
 ### 5.1 Pairing
 
@@ -416,6 +427,8 @@ call the peer does not support when the card says so:
 | `reason-codes`, `idempotency`, `close`, `unlink` | [§5.2](#52-endpoints), [§5.3](#53-offer-object-on-the-wire) | 0.4 |
 | `withdraw`, `confirm` | [§5.2](#52-endpoints), [§5.1](#51-pairing) | 0.5 |
 | `signatures`, `rotate` | [§5.5](#55-signed-requests-and-keys) | never: only when listed |
+| `neutral-wire` | [§5.9](#59-wire-values) | 1.0 |
+| `jose` | [§5.10](#510-signed-formats). A caller sends a 0.7 peer (one that does not list it) the signed ask as the object of 0.7. | never: only when listed |
 | `countersigned-receipts` | [§10.1](#101-receipts-and-countersignatures) | never: only when listed |
 | `receipts`, `credentials`, `doors`, `brief`, `standing` | [§17](#17-v02-the-social-layer-as-built) | never: only when listed |
 | `signed-asks` | [§5.7](#57-signed-asks) | never: only when listed |
@@ -481,6 +494,10 @@ community) and the receiver's card lists `late-name`, the caller SHOULD NOT send
 So an installation with no path, or whose paths are never picked, learns the need and the link it came over, not
 who asked.
 
+In 1.0 the `seeker` member is one string, a JWS ([§5.10](#510-signed-formats)): the same statement, with the key
+in the header and `aud`, `iat`, `jti`, `need` and `name` or `name_hash` in the payload. The object above is how
+0.7 sent it; a receiver MUST accept both, and a node that forwards an ask passes on what it received.
+
 ### 5.8 Community links
 
 Either end of a link MAY be a community of that installation instead of one person: the installation's own
@@ -499,6 +516,81 @@ community, or one created by a member. Only whoever organizes the community can 
   seeker's own monthly quota applies on its installation.
 - The pairing `kind` tells each side what the other end is. It is display only: a receiver decides whom to ask
   from its own end of the link, never from what the peer says it is.
+
+### 5.9 Wire values
+
+From 1.0 these values travel in English. A receiver MUST accept both spellings wherever one appears. A sender uses
+the English ones with a peer that speaks 1.0 (its card lists `neutral-wire`, or its request carries
+`WPP-Version: 1.0` or later) and the 0.x ones otherwise; a response uses the spelling of the version the request
+named, and the 0.x one when it named none.
+
+| What | 1.0 | 0.x |
+|---|---|---|
+| Offer state | `available`, `picked`, `accepted`, `done`, `fruit`, `no_fruit`, `declined`, `expired` | `disponible`, `elegida`, `aceptada`, `hecha`, `fruto`, `sin_fruto`, `rechazada`, `vencida` |
+| Strength | `close`, `acquaintance` | `cercano`, `conocido` |
+| Brief intent | `advice`, `service`, `job`, `investment`, `partner`, `sales` | `consejo`, `servicio`, `trabajo`, `inversion`, `socio`, `venta` |
+| Brief urgency | `now`, `normal`, `no_rush` | `ya`, `normal`, `sin_apuro` |
+| Receipt outcome | `fruit` | `dio fruto` |
+
+Reason codes, error codes and feature names were English from the start. `why` is free text for a person, in
+whatever language the answering installation uses; nothing is ever decided on it.
+
+### 5.10 Signed formats
+
+From 1.0 every signed document uses published formats, so that it can be read and checked with ordinary tools.
+Requests between installations already did (HTTP Message Signatures, [§5.5](#55-signed-requests-and-keys)).
+
+**Keys and signatures.** A key is an Ed25519 public key, written as a JWK `{"kty":"OKP","crv":"Ed25519","x":…}`
+(RFC 8037) and named by its JWK thumbprint (RFC 7638, SHA-256, base64url). A signature is a JWS in compact form
+(RFC 7515) with `alg` `Ed25519` (RFC 9864); a verifier MUST also accept `EdDSA`, the name RFC 9864 deprecates.
+An installation publishes its keys as a JWK Set at `/.well-known/jwks.json`, each with its thumbprint as `kid`,
+and its card repeats them ([§5.6](#56-installation-card-and-features)).
+
+**What an installation issues** (receipt, credential, reference) is a Verifiable Credential (W3C VC Data Model
+2.0) secured with JOSE (W3C VC-JOSE-COSE): header `typ` `vc+jwt`, `cty` `vc`, and the payload is the credential
+itself.
+
+```json
+{ "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/undefined-terms/v2"],
+  "type": ["VerifiableCredential", "WppIntroReceipt"],
+  "id": "urn:wpp:rc_…", "issuer": "https://holder.example", "iss": "https://holder.example",
+  "validFrom": "2026-11-15T00:00:00Z",
+  "credentialSubject": { "from": "Ana Pérez", "connector": "Beto Díaz", "via": [], "topic": "…", "outcome": "fruit",
+                         "introducedOn": "2026-11-01", "confirmedOn": "2026-11-15", "seekerAt": "https://seeker.example",
+                         "seekerKey": "<thumbprint>", "targetKey": "<thumbprint>", "targetOwnKey": "<thumbprint>" } }
+```
+
+- `type` is `WppIntroReceipt` ([§10.1](#101-receipts-and-countersignatures)), `WppIntroCredential`
+  ([§17.4](#174-credentials)) or `WppReference` ([§17.3](#173-more-verbs)). `credentialSubject` carries the
+  fields those sections list, with the same names; keys are named by thumbprint.
+- `issuer` is the installation's origin. An installation with no address configured uses
+  `urn:wpp:installation:<thumbprint of its key>`.
+- A credential's `validFrom` is the first day of its month, never the day of the introduction. It is bound to its
+  holder with `cnf: { "jkt": "<thumbprint>" }` (RFC 7800, RFC 9449), and its `credentialSubject` has only `role`,
+  `topic` and `month`.
+- `kid` is `<issuer>/.well-known/jwks.json#urn:ietf:params:oauth:jwk-thumbprint:sha-256:<thumbprint>`.
+  VC-JOSE-COSE defines no way to fetch an issuer's key; this protocol's is the JWK Set and the card.
+- The terms of `credentialSubject` have no JSON-LD context of their own yet, which is why the second context is
+  the W3C one for undefined terms. A context for them is part of what a 1.0 final needs.
+
+**A countersignature** is a JWS with `typ` `wpp-countersign+jwt`, the signer's key in the header's `jwk`, and
+payload `{ "receipt": "<SHA-256 of the receipt's text, base64url>", "role": "seeker" | "target", "outcome":
+"fruit", "iat": … }`. Countersignatures follow the receipt, each after a `~`:
+`<receipt>~<countersignature>~<countersignature>`. Which is whose is said by `role`, not by position.
+
+**Showing a credential** follows the key binding of SD-JWT (RFC 9901 §4.3): `<credential>~<key binding JWT>`, the
+second with `typ` `kb+jwt`, the holder's key in `jwk`, and payload `iat`, `aud`, `nonce` and `sd_hash` (the
+SHA-256 of `<credential>~`). A verifier checks that the key's thumbprint is the credential's `cnf.jkt`, that `aud`
+is itself and that `iat` is less than an hour old.
+
+**A signed ask** ([§5.7](#57-signed-asks)) is a JWS with `typ` `wpp-ask+jwt`, the seeker's key in `jwk`, and
+payload `{ "aud", "iat", "jti", "need", "name" | "name_hash" }`.
+
+**Reading 0.x.** A document with two dot-separated parts is of 0.x and is checked as §10.1 and §17.4 describe,
+with its short fingerprints. Countersigning and showing use the format of the document they are about, so a
+receipt issued under 0.x keeps working exactly as it did. The agent card of a door
+([§17.5](#175-doors-outside-agents)) is still a signed JSON object: changing it would break the assistants that
+read it today.
 
 ---
 
@@ -718,8 +810,10 @@ owner.
 
 ### 10.1 Receipts and countersignatures
 
-When the seeker reports that an introduction was useful, the installation issues a **receipt**: a JSON payload
-with sorted keys, signed with the installation's Ed25519 receipt key, as `base64url(payload).base64url(signature)`.
+When the seeker reports that an introduction was useful, the installation issues a **receipt**, signed with the
+installation's Ed25519 receipt key. In 1.0 it is a Verifiable Credential whose `credentialSubject` has the fields
+below ([§5.10](#510-signed-formats)). In 0.x it was a JSON payload with sorted keys, as
+`base64url(payload).base64url(signature)`, with `type` and `v` inside.
 
 | Field | Content |
 |---|---|
@@ -733,7 +827,8 @@ with sorted keys, signed with the installation's Ed25519 receipt key, as `base64
 | `targetKey` | Fingerprint of a key the installation created for this one introduction. Absent on a `direct` receipt. |
 | `targetOwnKey` | Fingerprint of a key the target's own device created ([§10.3](#103-the-targets-own-key)). Only when there is one. |
 
-A **countersignature** is `<public key, base64url>.<signature, base64url>` over the bytes
+A **countersignature** in 1.0 is a JWS ([§5.10](#510-signed-formats)). In 0.x it is
+`<public key, base64url>.<signature, base64url>` over the bytes
 `wpp-countersign|<receipt text>|<role>|fruit`, where the role is `seeker` or `target`. Countersignatures are
 appended to the receipt: `<receipt>;s=<seeker's>;t=<target's>`. Either may be missing.
 
@@ -885,6 +980,9 @@ v0 matches and dedupes on Spanish/English stems and a built-in synonym table (`c
 installations in different languages would not dedupe each other's asks. v1 SHOULD send, next to the need text, a
 list of concept ids from a shared, versioned vocabulary, and SHOULD dedupe on those.
 
+*Partly addressed in 1.0: the protocol's own values no longer depend on a language
+([§5.9](#59-wire-values)). Concept ids for the need are still proposed.*
+
 ### 13.5 Seeker pseudonymity at hop 2
 
 At two hops the holder learns the seeker's name before anyone has agreed to anything. v1 MAY send only
@@ -980,6 +1078,9 @@ them.
 | Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
 | Quotas (§9) | `quotaOf`, `quotaMax`, `knownTo`, `newcomer` |
 | Outcomes (§10) | `outcome`, `sync` |
+
+| Signed formats (§5.10), wire values (§5.9) | `wpp/index.js`: `signDoc`, `verifyReceipt`, `countersign`, `countersigned`, `present`, `checkPresentation`, `signAsk`, `verifyAsk`, `thumbprint`, `jwks`, `responseToWire`, `responseFromWire`; `fedAuth` in `server.js` |
+| Schemas, vectors, second implementation, conformance (§19) | `wpp/schemas.json`, `wpp/validate.js`, `wpp/vectors.json`, `wpp/tools/vectors.js`, `wpp/peer.js`, `wpp/conformance.js`, `wpp/bin/wpp.js` |
 
 ## 16. Open questions
 
@@ -1163,12 +1264,25 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
   every seeker the immediate answer to hide which mode an owner chose.
 - Trust that weighs an outcome more when both seeker and target confirmed it; today the two are counted
   separately ([§8](#8-trust-local-recommended-algorithm)).
-- English wire values; Spanish values remain the wire format.
+- A JSON-LD context for the terms of this protocol's credentials, and a door's agent card as a JWS
+  ([§5.10](#510-signed-formats)).
 - Serialization across several server processes ([§9](#9-quotas-and-newcomers)).
 
 ---
 
 ## 18. Changelog
+
+### 1.0 release candidate 1
+
+Nothing in the rules changed. What changed is how things are written on the wire, and what comes with the text.
+
+- **Wire values in English** ([§5.9](#59-wire-values)). Both spellings are accepted; a response uses the one of
+  the version the request named.
+- **Standard signed formats** ([§5.10](#510-signed-formats)). Receipts, credentials and references are W3C
+  Verifiable Credentials secured with JOSE; countersignatures, signed asks and credential presentations are JWS;
+  keys are JWKs named by thumbprint and published as a JWK Set. Documents of 0.x keep verifying.
+- **Schemas, test vectors, a second implementation and a conformance runner** ([§19](#19-conformance)).
+- Feature `neutral-wire`; the card carries each key also as a JWK, and the address of the JWK Set.
 
 ### 0.7
 
@@ -1308,3 +1422,25 @@ Standing asks, ask brief, signals (`ask`, `pass`, `vouch`), shared trips, creden
 ### 0.1
 
 The agent network as first built: asks, offers, consent, local trust, quotas, pairing between installations.
+
+---
+
+## 19. Conformance
+
+An implementation conforms to 1.0 when it keeps the invariants of [§2](#2-invariants) and passes what can be
+checked from outside:
+
+1. **Formats.** It accepts every string `wpp/vectors.json` says to accept and refuses every one it says to refuse
+   (`wpp vectors` does this for the library in `wpp/`; another implementation reads the same file).
+2. **Messages.** What it sends validates against `wpp/schemas.json`, and it ignores members it does not know.
+3. **Behaviour.** It passes `wpp conformance <address>`: without a pairing code, what it publishes and how it
+   refuses strangers; with one, pairing, signed requests, asks, refusals, idempotency, status and errors; with a
+   need it can answer, the whole path to a countersigned receipt.
+
+`wpp/peer.js` is a second implementation, written from this text and sharing only the signed formats with the
+reference installation. It runs as a one-person node, or as a sandbox peer that answers and introduces on its own
+so that a new implementation has something to talk to. The reference installation is checked against the runner
+in its own test suite.
+
+What the runner cannot see, and an implementer has to hold to on their own: that the graph stays home (I1), that a
+person makes every decision (I4), that trust is never shared (I5), and that silence is sometimes random (I6).

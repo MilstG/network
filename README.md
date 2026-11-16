@@ -329,6 +329,12 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Comunidades conectadas:** quien organiza una comunidad (quien administra, la suya; un miembro, las que creó) puede conectarla con otra red eligiendo *Qué conectás* antes de generar o pegar el código. Desde ahí, cualquier miembro puede pedirle caminos a la otra red, con su nombre, y los pedidos que llegan de ella les llegan a los miembros (a los 8 con más chance, como siempre). Cada uno decide con sus reglas, a un salto: nadie pasa esos pedidos más lejos ni llega a la otra comunidad pasando por un miembro. La confianza de cada uno es en la otra comunidad como un todo, y el vínculo tiene el mismo cupo que cualquier otro (30 pedidos por mes). Lo corta quien lo conectó.
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
+**El protocolo, aparte de la app (`wpp/`)**
+- Lo que hace falta para hablar el protocolo sin esta app está en `wpp/` (en inglés, para quien quiera implementarlo): las firmas y los formatos como biblioteca sin dependencias, cada mensaje como JSON Schema, vectores de prueba, un nodo mínimo de una persona (que también sirve de par de pruebas) y un corredor de conformidad. Ver `wpp/README.md`.
+- **Formatos estándar (1.0):** lo que emite la instalación (recibo, credencial, referencia) es una credencial verificable del W3C firmada con JOSE; las contrafirmas, el pedido firmado y la muestra de una credencial son JWS; las claves se publican como JWK en `/.well-known/jwks.json`. Los recibos de antes se siguen comprobando igual, en `/recibo` y con `node wpp/bin/wpp.js verify`.
+- **Valores neutros:** entre instalaciones los estados y demás valores viajan en inglés; se aceptan los dos, y a una instalación de antes se le contesta como antes.
+- **Conformidad:** `node wpp/bin/wpp.js conformance https://tu-red` revisa una instalación desde afuera. La prueba de punta a punta corre ese mismo corredor contra Red.
+
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
 
 Lo que hay que saber antes de abrirlo a gente: guardar y ofrecer datos de terceros tiene requisitos legales que cambian según el país; esto no reemplaza esa revisión.
