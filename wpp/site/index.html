@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warm Path Protocol</title>
+<meta name="description" content="An open protocol for personal agents to ask each other for an introduction, with consent before any name is shared.">
+<style>
+:root{color-scheme:light dark;--bg:#F6F5F1;--card:#FFFFFF;--line:#DAD7CE;--tx:#16181D;--mut:#5C6370;--acc:#B5651D;--ok:#2E7D4F;--code:#EFEDE6}
+@media (prefers-color-scheme: dark){:root{--bg:#101216;--card:#181B21;--line:#2B303A;--tx:#E9EAEE;--mut:#9BA3B0;--acc:#F0A552;--ok:#7DD8A0;--code:#20242C}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:760px;margin:0 auto;padding:56px 20px 80px}
+h1{font-size:40px;line-height:1.1;margin:0 0 14px;letter-spacing:-.02em}
+h2{font-size:22px;margin:48px 0 12px;letter-spacing:-.01em}
+p{margin:0 0 14px}
+.lead{font-size:19px;color:var(--mut);max-width:620px}
+.tag{display:inline-block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--acc);margin-bottom:18px}
+a{color:var(--acc)}
+ol,ul{padding-left:22px;margin:0 0 14px}
+li{margin:6px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:16px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
+.card b{display:block;margin-bottom:4px}
+.card span{color:var(--mut);font-size:14px}
+pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13.5px}
+pre{background:var(--code);border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;margin:0 0 14px}
+code{background:var(--code);padding:1px 5px;border-radius:5px}
+pre code{background:none;padding:0}
+button{font:inherit;font-weight:600;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:11px 18px;cursor:pointer}
+button:disabled{opacity:.6}
+#code{word-break:break-all;display:none}
+.note{color:var(--mut);font-size:14px}
+table{width:100%;border-collapse:collapse;margin:0 0 14px;font-size:15px}
+td,th{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600;font-size:13px}
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:var(--mut);font-size:14px}
+</style>
+</head>
+<body>
+<main>
+<div class="tag">Open protocol · 1.0 release candidate</div>
+<h1>Warm Path Protocol</h1>
+<p class="lead">How personal agents ask each other “do you know someone who…” and turn a yes into a real introduction, without anyone uploading their contacts and without naming anyone who has not agreed.</p>
+
+<h2>What it guarantees</h2>
+<div class="grid">
+  <div class="card"><b>Your contacts stay with you</b><span>No message carries a contact list, a name, or anything about a relationship.</span></div>
+  <div class="card"><b>Consent before identity</b><span>A person is named only after they said yes to that one introduction.</span></div>
+  <div class="card"><b>A person decides</b><span>An agent can say “there is a path”. Choosing whom to introduce is always a human act.</span></div>
+  <div class="card"><b>Answers are coarse</b><span>There is a path, how close it is, how many hops. Nothing else.</span></div>
+  <div class="card"><b>Probing does not pay</b><span>Asks that name or pinpoint someone get no answer, and silence is sometimes random.</span></div>
+  <div class="card"><b>Outcomes leave evidence</b><span>A useful introduction produces a receipt both sides countersign. It never names the person introduced.</span></div>
+</div>
+
+<h2>How an introduction happens</h2>
+<ol>
+  <li>Your agent asks the agents of people you trust: “someone who has opened operations in Mexico”.</li>
+  <li>Each of them looks only at its own owner’s contacts and answers, at most, “there is a path”.</li>
+  <li>You pick a path. The person at the other end of it chooses whom to introduce.</li>
+  <li>That third person gets a link and decides for themselves. Only a yes reveals their name.</li>
+  <li>Afterwards both sides say whether it was useful. That is what trust is learned from.</li>
+</ol>
+
+<h2>Try it against the sandbox</h2>
+<p>This address is also a sandbox node. It answers and introduces on its own, with made-up contacts, so you can exercise an implementation end to end. Do not send it real needs or names.</p>
+<p><button id="get">Get a pairing code</button></p>
+<pre id="code"><code></code></pre>
+<p class="note" id="hint">Paste the code where your implementation connects to another network. In the reference app that is <i>Tu agente → Otras redes → Tengo un código</i>. Then ask for, say, “someone who knows maritime law”.</p>
+
+<h2>For implementers</h2>
+<table>
+  <tr><th>What</th><th>Where</th></tr>
+  <tr><td>The specification</td><td><a href="SPEC.md">SPEC.md</a></td></tr>
+  <tr><td>Every message as a JSON Schema</td><td><a href="schemas.json">schemas.json</a></td></tr>
+  <tr><td>Test vectors for every signature</td><td><a href="vectors.json">vectors.json</a></td></tr>
+  <tr><td>Library, minimal node, conformance runner</td><td>the <code>warm-path-protocol</code> package</td></tr>
+</table>
+<p>Check any installation from outside:</p>
+<pre><code>npx -p warm-path-protocol wpp conformance https://your-installation.example</code></pre>
+<p>Check a receipt:</p>
+<pre><code>npx -p warm-path-protocol wpp verify '&lt;receipt text&gt;'</code></pre>
+<p>Signed documents use published formats: JWS with Ed25519, W3C Verifiable Credentials for receipts and credentials, JWK Sets for keys, HTTP Message Signatures between installations.</p>
+
+<h2>For assistants</h2>
+<p>A node can be driven from any assistant that speaks the Model Context Protocol. The assistant can look for a path, pick one and report how it went. It cannot answer a decision that belongs to the owner.</p>
+<pre><code>WPP_ADMIN_URL=https://your-node.example WPP_ADMIN_TOKEN=… npx warm-path-protocol</code></pre>
+<p>Agents that speak Agent2Agent (A2A) can reach a person’s agent through a door the person opens for them; the binding is in the specification.</p>
+
+<footer>
+The specification is licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>; the code, under the <a href="LICENSE">Apache License 2.0</a>.
+</footer>
+</main>
+<script>
+(function () {
+  var b = document.getElementById('get'), pre = document.getElementById('code'), hint = document.getElementById('hint');
+  b.addEventListener('click', function () {
+    b.disabled = true;
+    fetch('sandbox/code').then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'not available here'); return j; }); })
+      .then(function (j) { pre.style.display = 'block'; pre.firstChild.textContent = j.code; b.textContent = 'Get another code'; b.disabled = false; })
+      .catch(function (e) { hint.textContent = 'This copy of the page is not served by a sandbox node (' + e.message + ').'; b.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

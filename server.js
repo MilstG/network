@@ -70,7 +70,13 @@ async function tclient() {
 // cifrados; al leer, lo cifrado vuelve en claro. El resto del código nunca ve texto cifrado. Las filas de usuarios no
 // se tocan: el mail de la cuenta se busca en SQL.
 const sealer = lib.makeSealer(process.env.DATA_KEY);
-const sealParams = (sql, params) => (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql) ? params : params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(p) : p)));
+// De qué tipo es el registro que se escribe: lo dice el SQL (kind='quest') o, si el tipo va como parámetro, ese parámetro
+const kindOf = (sql, params) => { const m = /\bkind\s*=\s*'([a-z]+)'/i.exec(sql) || /VALUES\s*\(\s*'([a-z]+)'/i.exec(sql); return m ? m[1] : params.find((p) => typeof p === 'string' && lib.SEAL_KINDS.has(p)) || ''; };
+const sealParams = (sql, params) => {
+  if (!Array.isArray(params) || !/^\s*(INSERT|UPDATE)\b/i.test(sql) || /'user'/.test(sql)) return params;
+  const kind = kindOf(sql, params); const optin = params.some((p) => typeof p === 'string' && /^\{optin,[ab]\}$/.test(p)); // un lado de una intro, escrito con jsonb_set
+  return params.map((p) => (lib.isPlainObject(p) ? sealer.sealData(optin ? sealer.sealOptin(p) : p, kind) : p));
+};
 const openResult = (r) => { if (r && Array.isArray(r.rows)) for (const row of r.rows) for (const k in row) { const v = row[k]; if (typeof v === 'string' ? sealer.isSealed(v) : v && typeof v === 'object') row[k] = sealer.openDeep(v); } return r; };
 function sealClient(c) {
   if (c.__raw) return; const raw = c.query.bind(c); c.__raw = raw; // __raw: sin cifrar ni abrir (para migrar y verificar la clave)
@@ -362,7 +368,8 @@ app.post('/api/hook/email', uploadMail.any(), express.urlencoded({ extended: fal
 async function requestLink() { return (await getSetting('requestLink')) || null; }
 async function optinByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{16,40}$/.test(token)) return null;
-  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND (data->'optin'->'a'->>'token' = $1 OR data->'optin'->'b'->>'token' = $1)`, [token]);
+  // por la huella del link (así se guarda cuando la base va cifrada) o, para los que quedaron en claro, por el link mismo
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND (data->'optin'->'a'->>'th' = $2 OR data->'optin'->'b'->>'th' = $2 OR data->'optin'->'a'->>'token' = $1 OR data->'optin'->'b'->>'token' = $1)`, [token, lib.tokenHash(token)]);
   if (!rows[0]) return null; const d = rows[0].data; const side = d.optin.a?.token === token ? 'a' : 'b';
   if (Date.now() - Date.parse(d.optin[side].createdAt || 0) > 45 * 864e5) return null; // los links duran 45 días
   return { id: rows[0].id, d, side, other: side === 'a' ? 'b' : 'a' };
@@ -382,7 +389,9 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
       // a quien presentan por la red de agentes se le ofrece tener su propio agente, en la comunidad (si hay una con lugar)
       join: o.d.quest && !(me.joined) ? (await liveCommunity(uidNow()))?.name || '' : '',
       // la persona presentada también participó: si la presentación dio fruto, tiene su copia del recibo
-      receipt: o.d.quest && o.side === 'b' ? await agents.receiptFor(o.d.quest.q, o.d.quest.o) : '' });
+      receipt: o.d.quest && o.side === 'b' ? await agents.receiptFor(o.d.quest.q, o.d.quest.o) : '',
+      // y puede firmarlo con su propia clave (la que creó su navegador al decir que sí), si todavía no lo hizo
+      sign: !!o.d.quest && o.side === 'b' && o.d.optin[o.side].outcome === 'si' && (await agents.ownSigDue(o.d.quest.q, o.d.quest.o)) });
   } catch (e) { next(e); }
 }));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
@@ -394,6 +403,10 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
       // vale para todas las redes de esta instalación que la tienen con el mismo teléfono o mail, como /no-ofrecer
       const me = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]])).rows[0]?.data;
       if (me) await eachClaimMatch(claimHashes(me), { uid: uidNow(), id: +o.d[o.side] }, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });
+    }
+    if (req.body?.countersign != null) { // la persona presentada firma el recibo con su propia clave: solo si dijo que le sirvió
+      if (!o.d.quest || o.side !== 'b' || o.d.optin[o.side].outcome !== 'si') return res.status(409).json({ error: 'Esta presentación todavía no tiene recibo' });
+      return res.json(await agents.countersignOwn(o.d.quest.q, o.d.quest.o, String(req.body.countersign)));
     }
     if (['si', 'no'].includes(req.body?.outcome)) { // ¿le sirvió la presentación? (una vez hecha)
       if (!['hecha', 'dio_fruto'].includes(o.d.status)) return res.status(409).json({ error: 'Esta presentación todavía no se hizo' });
@@ -409,7 +422,10 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
     const note = String(req.body?.note || '').trim().slice(0, 500);
     const s = o.side; const today = localDate();
     const patch = { [s + 'Ok']: answer === 'si', [s + 'Asked']: true, [s + 'AskedAt']: o.d[s + 'AskedAt'] || today };
-    const entry = { ...o.d.optin[s], answer, note, answeredAt: new Date().toISOString() };
+    // por la red de agentes: al decir que sí, su navegador crea una clave que solo tiene ella y manda la parte pública.
+    // Con esa va a poder firmar el recibo, si la presentación da fruto.
+    const ownKey = o.d.quest && s === 'b' && answer === 'si' && /^[A-Za-z0-9_-]{43}$/.test(String(req.body?.key || '')) ? { key: String(req.body.key) } : {};
+    const entry = { ...o.d.optin[s], answer, note, answeredAt: new Date().toISOString(), ...ownKey };
     const { rows } = await pool.query(`UPDATE items SET data = jsonb_set(data || $2::jsonb, $3::text[], $4::jsonb), updated_at = now() WHERE id=$1 RETURNING data`, [o.id, patch, `{optin,${s}}`, entry]);
     const d = rows[0].data;
     const { rows: cs } = await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1)`, [[+d.a, +d.b]]); const nm = Object.fromEntries(cs.map((r) => [r.id, r.name]));
@@ -980,15 +996,19 @@ const fedAuth = (handler) => async (req, res) => {
     req.fedSigned = signed;
     if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
-    res.json(await runAs(0, () => handler(link, req)));
+    // a quien habla 1.0 se le contesta con los valores del protocolo (en inglés); a una instalación de antes, y a una
+    // puerta que no dice versión, como siempre
+    const out = await runAs(0, () => handler(link, req));
+    res.json(makeAgents.wpp.speaksNeutral(req.headers['wpp-version']) ? makeAgents.wpp.responseToWire(out) : out);
   } catch (e) { const st = e.status || 500; if (st === 429) res.set('Retry-After', '3600'); res.status(st).json({ error: e.status ? e.message : 'Error', code: FED_CODE[st] || 'error' }); if (!e.status) console.error('fed', e); }
 };
 // El texto del error es para una persona; el código, para la otra instalación
 const FED_CODE = { 400: 'bad_request', 401: 'invalid_link', 403: 'network_off', 404: 'not_found', 409: 'wrong_state', 429: 'rate_limited', 500: 'error' };
 app.post('/api/fed/join', async (req, res) => { try { if (limited(req, 'fedjoin', 20, 3600e3)) return res.status(429).json({ error: 'Probá más tarde' }); res.json(await runAs(0, () => agents.fedJoin(req.body || {}))); } catch (e) { res.status(e.status || 500).json({ error: e.status ? e.message : 'Error', code: FED_CODE[e.status || 500] || 'error' }); } });
-app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {})));
+app.post('/api/fed/ask', fedAuth((link, req) => agents.fedAsk(link, req.body || {}, [rp(req).origin, `${req.protocol}://${req.get('host')}`])));
+app.post('/api/fed/quest/:id/countersign', fedAuth((link, req) => agents.fedCountersign(link, req.params.id, req.body || {}))); // quien buscó contrafirma el recibo que le mandamos
 app.get('/api/fed/quest/:id', fedAuth((link, req) => agents.fedQuest(link, req.params.id)));
-app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o)));
+app.post('/api/fed/quest/:id/pick', fedAuth((link, req) => agents.fedPick(link, req.params.id, req.body?.o, req.body?.seeker))); // seeker: el nombre de quien busca, si con el pedido fue solo su huella
 app.post('/api/fed/quest/:id/outcome', fedAuth((link, req) => agents.fedOutcome(link, req.params.id, req.body?.o, !!req.body?.ok)));
 app.post('/api/fed/quest/:id/withdraw', fedAuth((link, req) => agents.fedWithdraw(link, req.params.id, req.body?.o))); // quien buscaba retiró el camino que había elegido
 app.post('/api/fed/confirm', fedAuth(() => ({ ok: true })));
@@ -1176,6 +1196,19 @@ app.post('/puerta/:token', async (req, res) => { try {
   res.json(batch ? out : out[0]);
 } catch (e) { console.error('puerta', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
+// La misma puerta para un agente que habla A2A (Agent2Agent 1.0): su tarjeta, y un punto de entrada JSON-RPC donde un
+// pedido es una tarea. Las reglas son las mismas que por MCP: nada decide por el dueño.
+const doorBase = (req) => rp(req).origin + '/puerta/' + req.params.token;
+app.get('/puerta/:token/.well-known/agent-card.json', async (req, res, next) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json({ error: 'Too many requests' });
+  const link = await doorOf(req); if (!link) return res.status(404).json({ error: 'This door is closed.' });
+  res.set('cache-control', 'no-store').set('referrer-policy', 'no-referrer').json(await runAs(0, () => agents.doorA2ACard(link, doorBase(req))));
+} catch (e) { next(e); } });
+app.post('/puerta/:token/a2a', async (req, res) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Too many requests'));
+  const link = await doorOf(req); if (!link) return res.status(404).json(rpcErr(null, -32001, 'This door is closed.'));
+  res.set('cache-control', 'no-store').set('A2A-Version', makeAgents.A2A_VERSION).json(await runAs(0, () => agents.doorA2A(link, req.body, req.headers['a2a-version'] || req.query['A2A-Version'])));
+} catch (e) { console.error('puerta a2a', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceiptFull(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, ...p } : { valid: false }); } catch (e) { next(e); } });
@@ -1487,7 +1520,7 @@ app.get('/api/account', async (req, res, next) => {
   try {
     if (isAdmin()) return res.json({ admin: true });
     const u = als.getStore().user; const net = await memberNetwork(u.id);
-    res.json({ admin: false, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, hosted: !!u.hosted, netShare: sharesNet(u) });
+    res.json({ admin: false, sealed: sealer.on, name: u.name, email: u.email, host: await hostName(), shared: net.people.length, privates: net.privates, shareOthers: !!(await adminSetting('shareOthers')), acceptedAt: u.acceptedAt, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), community: !!u.community, hosted: !!u.hosted, netShare: sharesNet(u) });
   } catch (e) { next(e); }
 });// Quien entró con el link de la comunidad: mostrarle o no su red a quien organiza (empresa, rubro, qué ofrece, ciudad y
 // cercanía de cada contacto; sin nombres, teléfonos, mails ni notas)
@@ -1833,7 +1866,9 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
+agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id),
+  // el nombre de una comunidad: la de quien administra (0: el de su último link de comunidad) o la que creó un miembro
+  commName: async (id) => (+id ? (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND id=$1 AND (data->>'community')::boolean IS TRUE`, [+id])).rows[0]?.name : (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner') ORDER BY id DESC LIMIT 1`)).rows[0]?.name) || (+id ? '' : await (async () => { const n = await adminSetting('myName'); return n ? 'Comunidad de ' + n : 'Comunidad'; })()), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
@@ -1902,8 +1937,8 @@ app.post('/api/pro/quest/:id/outcome', proOn, pro((req) => agents.outcome(uidNow
 app.post('/api/pro/quest/:id/standing', proOn, pro((req) => agents.setStanding(uidNow(), req.params.id, req.body?.on !== false)));
 app.post('/api/pro/quest/:id/close', proOn, pro((req) => agents.closeQuest(uidNow(), req.params.id)));
 app.post('/api/pro/answer', proOn, pro((req) => agents.answer(uidNow(), req.body?.q, req.body?.o, req.body || {})));
-app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId)));
-app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId)));
+app.post('/api/pro/links', proOn, pro((req) => agents.newLink(uidNow(), rp(req).origin, req.body?.contactId, req.body?.comm)));
+app.post('/api/pro/links/join', proOn, pro((req) => agents.joinLink(uidNow(), rp(req).origin, req.body?.code, req.body?.contactId, req.body?.comm)));
 // otros verbos: preguntarle a tu gente, pasar una oportunidad, pedir que alguien responda por vos
 app.post('/api/pro/signal', proOn, pro((req) => agents.sendSignal(uidNow(), req.body || {})));
 app.post('/api/pro/signal/:id/answer', proOn, pro((req) => agents.answerSignal(uidNow(), req.params.id, req.body || {})));
@@ -3277,6 +3312,7 @@ app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POS
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
 // Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
 app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(w); /* sin guardar: de acá se lee la clave vigente cuando se renueva */ } catch (e) { next(e); } });
+app.get('/.well-known/jwks.json', async (req, res, next) => { try { const k = await runAs(0, () => agents.jwkSet()); if (!k) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(k); } catch (e) { next(e); } }); // las claves con las que firma esta instalación (JWK Set, RFC 7517)
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------
@@ -3313,8 +3349,8 @@ async function sealStored() {
     const c = await tclient();
     try {
       for (let last = 0; ;) {
-        const { rows } = await c.__raw(`SELECT id, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
-        for (const r of rows) { const d = sealer.sealData(r.data); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
+        const { rows } = await c.__raw(`SELECT id, kind, data FROM items WHERE id > $1 AND kind <> 'user' ORDER BY id LIMIT 200`, [last]); if (!rows.length) break;
+        for (const r of rows) { const d = sealer.sealData(r.data, r.kind); if (d !== r.data) { await c.__raw('UPDATE items SET data=$1 WHERE id=$2', [d, r.id]); n++; } }
         last = rows[rows.length - 1].id;
       }
     } finally { c.release(); }
@@ -3325,7 +3361,7 @@ async function sealStored() {
 migrate().then(async () => {
   for (const u of await allUsers()) await ensureSchema(u.id);
   await sealStored();
-  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails y notas se guardan sin cifrar.');
+  if (!sealer.on) console.warn('ATENCIÓN: DATA_KEY no está definida; teléfonos, mails, notas, pedidos y claves se guardan sin cifrar.');
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
   setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
   for (const uid of await tenantIds()) runAs(uid, scheduleTagging);
