@@ -1057,6 +1057,27 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
             ok(/fintech en México/.test(stored) && /PRIVATE KEY/.test(stored) && raw.includes(itB.optin.b.token) === false && stored.includes(itB.optin.b.token) && !/fintech en México|PRIVATE KEY|"connector"|"holder":"u0"/.test(raw) && /"th":"[0-9a-f]{64}"/.test(raw), 'en la base van cifrados lo que se buscó, quién encajó, los nombres del recibo, las claves y el link de la persona presentada (del que queda solo la huella)'); }
           await tc.close(); }
       } finally { srvB.kill(); }
+      console.log('Red PRO: otra implementación del protocolo le habla a esta instalación y la revisa');
+      { // El corredor de conformidad (wpp/conformance.js) se conecta como un nodo mínimo, hecho aparte de esta app, y
+        // recorre el protocolo entero. Del lado de Red hay una persona: confirma la conexión, dice que hay un camino,
+        // elige a quién presentar; y la persona presentada dice que sí.
+        const { runConformance } = require('../../wpp/conformance.js');
+        await api('POST', '/api/contact', { name: 'Clara Conformidad', closeness: 4, canHelp: 'auditorías de conformidad de protocolos entre agentes', rubros: [{ name: 'Auditoría de protocolos', role: 'auditora' }] });
+        await api('POST', '/api/contact', { name: 'Ciro Conforme', closeness: 4, canHelp: 'auditorías de conformidad de protocolos', rubros: [{ name: 'Auditoría de protocolos', role: 'socio' }] });
+        const code = (await post('/api/pro/links', {})).body.code; let done = false; const steps = [];
+        const drive = (async () => { while (!done) { try {
+          const st = await proOf();
+          for (const l of st.links.filter((x) => x.status === 'confirmar' && x.name === 'WPP conformance runner')) await post(`/api/pro/links/${l.id}/confirm`, { ok: true });
+          for (const x of st.inbox.filter((i) => /auditor/.test(i.need))) {
+            if (x.kind === 'pre') await post('/api/pro/answer', { q: x.q, o: x.o, ok: true });
+            if (x.kind === 'hold') { const acc = await post('/api/pro/answer', { q: x.q, o: x.o, ok: true, candidate: x.candidates[0].id }); const it = (await api('GET', '/api/all')).intros.find((i) => i.id === acc.body.intro);
+              await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: 'si' }) });
+              await api('PUT', '/api/intro/' + it.id, { ...(await api('GET', '/api/all')).intros.find((i) => i.id === it.id), bOk: true, status: 'hecha' }); }
+          } } catch (_) { /* se vuelve a intentar */ } await wait(300); } })();
+        const r = await runConformance({ target: U.slice(0, -1), code, allowLocal: true, waitMs: 40000, full: { need: 'alguien que haga auditorías de conformidad de protocolos' }, onStep: (x) => steps.push(x) });
+        done = true; await drive;
+        ok(r.failed === 0 && r.passed >= 24 && r.results.some((x) => x.id === 'full-receipt' && x.status === 'pass'), 'Red pasa el corredor de conformidad, de la tarjeta al recibo contrafirmado' + (r.failed ? ': ' + r.results.filter((x) => x.status === 'fail').map((x) => x.id + ' (' + x.detail + ')').join('; ') : ''));
+        ok(!(await proOf()).links.some((l) => l.name === 'WPP conformance runner'), 'y al terminar, el corredor corta el vínculo'); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
       ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
@@ -1381,7 +1402,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
       // recibos: la presentación dio fruto, y los que participaron tienen su recibo firmado
       { const rc = (await cami.get('/api/pro')).body.receipts || []; const rd = (await dino.get('/api/pro')).body.receipts || [];
-        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && !('to' in rc[0]) && !Buffer.from(rc[0].text.split('.')[0], 'base64url').toString('utf8').includes('Fer Fiscal') && rc[0].from === 'Cami Busca' && rc[0].outcome === 'dio fruto' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
+        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && !('to' in rc[0]) && !Buffer.from(rc[0].text.split('.')[1], 'base64url').toString('utf8').includes('Fer Fiscal') && Buffer.from(rc[0].text.split('.')[1], 'base64url').toString('utf8').includes('VerifiableCredential') && rc[0].from === 'Cami Busca' && rc[0].outcome === 'fruit' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
         ok(!((await api('GET', '/api/pro')).receipts || []).some((r) => r.id === rc[0].id) && !((await (await fetch(U + 'api/public/receipts/key')).json()).list), 'quien no participó no lo ve: no hay directorio');
         const v = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: rc[0].text }) })).json();
         const t = rc[0].text; const bad = t.slice(0, 30) + (t[30] === 'A' ? 'B' : 'A') + t.slice(31);
@@ -1396,8 +1417,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
         const rc2 = (await cami.get('/api/pro')).body.receipts; const full = rc2[0].text;
         const v3 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: full }) })).json();
-        ok(rc2[0].signed.target === true && /;s=.+;t=/.test(full) && v3.valid === true && v3.countersigned.seeker === true && v3.countersigned.target === true && !JSON.stringify(v3).includes('Fer Fiscal'), 'cuando la persona presentada dice que le sirvió, también lo firma, sin que el recibo diga quién es');
-        const swap = full.replace(/;t=[^;]+/, (m) => ';t=' + rc2[0].text.match(/;s=([^;]+)/)[1]); // la firma de otro en el lugar de la persona presentada
+        ok(rc2[0].signed.target === true && full.split('~').length === 3 && v3.valid === true && v3.countersigned.seeker === true && v3.countersigned.target === true && !JSON.stringify(v3).includes('Fer Fiscal'), 'cuando la persona presentada dice que le sirvió, también lo firma, sin que el recibo diga quién es');
+        const swap = [full.split('~')[0], full.split('~')[1], full.split('~')[1]].join('~'); // la firma de otro en el lugar de la persona presentada
         const v4 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: swap }) })).json();
         ok(v4.valid === true && v4.countersigned.seeker === true && v4.countersigned.target === false, 'una contrafirma que no es de quien el recibo dice no cuenta'); }
       // que me encuentren a mí: el pedido encaja con la persona misma, por lo que contó de sí (nunca por sus contactos)
