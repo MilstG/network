@@ -88,9 +88,6 @@ const mock = http.createServer((req, res) => {
   });
 });
 
-const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
-const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
-
 // Esperas: la prueba no duerme tiempos fijos, espera a que pase lo que tiene que pasar.
 // IDLE_PROBE se inyecta en cada página antes que la app y lleva la cuenta de lo que la tiene ocupada: pedidos en vuelo
 // (hasta que llega el cuerpo), timers cortos (≤ 1 s: los largos son avisos que se van solos o sondeos), trabajos de Claude
@@ -138,6 +135,8 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
   const t0 = Date.now();
   for (;;) { const v = await fn(); if (v || Date.now() - t0 > max) return v; await sleep(every); }
 };
+const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
+const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
 (async () => {
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
@@ -162,9 +161,10 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
   await api('POST', '/api/intro', { a: beto.id, b: caro.id, type: 'negocio', date: days(-10), status: 'dio_fruto' });
   await api('POST', '/api/request', { fromId: beto.id, need: 'un contador', status: 'abierto', date: days(-30) });
 
-  const browser = await chromium.launch();
-  const newCtx = async (o) => { const c = await browser.newContext(o); await c.addInitScript(IDLE_PROBE); return c; }; const errs = [];
-  const ctx = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
+  const browser = await chromium.launch(); const errs = [];
+  // Cada página lleva IDLE_PROBE, para que las esperas terminen apenas se aquieta
+  const newContext = browser.newContext.bind(browser); browser.newContext = async (o) => { const c = await newContext(o); await c.addInitScript(IDLE_PROBE); return c; };
+  const ctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
   p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => d.accept());
   p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
   const allReqs = []; p.on('request', (r) => { if (r.url().includes('/api/all')) allReqs.push(r.url()); });
@@ -306,7 +306,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
     await p.click('[data-act=optinlink][data-side=a]'); await idle();
     const link = ((await p.inputValue('#ia-a')).match(/https?:\/\/\S+\/si\/[\w-]+/) || [])[0];
     ok(!!link, 'el mensaje lleva el link para responder');
-    const pub = await (await newCtx({ locale: 'es-AR' })).newPage(); await pub.goto(link); await settle(pub);
+    const pub = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await pub.goto(link); await settle(pub);
     ok((await pub.textContent('main')).includes('Gus te quiere presentar a alguien') && (await pub.textContent('main')).includes('Edu Busca'), 'la página pública muestra quién y por qué (sin entrar a la app)');
     await pub.fill('#note', 'dale, la semana que viene'); await pub.click('button.yes'); await settle(pub);
     ok((await pub.textContent('main')).includes('Genial'), 'responder sí desde el link');
@@ -441,7 +441,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       // lo automático va por lotes
       const nb = calls.filter((c) => c.kind === 'batch').length;
       const lote = await api('POST', '/api/contact', { name: 'Lola Lote', closeness: 2, canHelp: 'etiquetas' });
-      const tagged = await until(async () => { const c = (await data()).contacts.find((x) => x.id === lote.id); return (c.ai?.offers || [])[0] === 'por lote' && c; }) || (await data()).contacts.find((c) => c.id === lote.id); // el lote se manda y se cobra en el servidor
+      let tagged; for (let t = Date.now(); Date.now() - t < 12000; await sleep(300)) { tagged = (await data()).contacts.find((c) => c.id === lote.id); if ((tagged.ai?.offers || []).length) break; } // el servidor etiqueta por su cuenta a los 4 s, por lotes
       ok(calls.filter((c) => c.kind === 'batch').length > nb && calls.some((c) => c.kind === 'results') && (tagged.ai?.offers || [])[0] === 'por lote', 'el etiquetado automático va por lotes y las etiquetas llegan solas');
       { const r = (await api('GET', '/api/admin')).usage.routes.find((x) => x.route === 'etiquetado'); ok(!!r && r.cost > 0, 'lo pedido por lotes queda en el registro de gasto'); }
       await api('DELETE', `/api/contact/${lote.id}?hard=1`);
@@ -641,7 +641,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
     const inviteUrl = await p.locator('#xi-out [data-act=copy]').getAttribute('data-v').catch(() => '');
     ok(/\/sumate\/[\w-]{20,}$/.test(inviteUrl || ''), 'crea el link de invitación desde la ficha');
     await p.click('[data-act=close]'); await idle();
-    const mctx = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
+    const mctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
     mp.on('pageerror', (e) => errs.push('invitada: ' + e.message)); mp.on('dialog', (dg) => dg.accept());
     await mp.goto(inviteUrl); await settle(mp);
     ok(await mp.locator('text=ve tu red').count() >= 1 && await mp.inputValue('#name') === 'Laura Invitada', 'la invitación muestra el aviso y su nombre');
@@ -1066,7 +1066,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
         const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
         // la persona presentada dice que sí desde su link, en un navegador: ahí se crea su propia clave, que la instalación no tiene
-        const tc = await newCtx({ locale: 'es-AR' }); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('si: ' + e.message));
+        const tc = await browser.newContext({ locale: 'es-AR' }); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('si: ' + e.message));
         await tp.goto(UB + 'si/' + itB.optin.b.token); await settle(tp); await tp.click('button[data-a=si]'); await settle(tp);
         const itB2 = (await apiB('GET', '/api/all')).body.intros.find((i) => i.id === itB.id);
         ok(itB2.optin.b.answer === 'si' && /^[\w-]{43}$/.test(itB2.optin.b.key || '') && !/priv/i.test(JSON.stringify(itB2.optin.b)), 'al decir que sí, el navegador de la persona presentada crea su clave y manda solo la parte pública');
@@ -1137,7 +1137,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
     ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');
     await api('PUT', '/api/admin/users/' + lm.member, { status: 'active' });
     ok((await mget('/api/all')).status === 200, 'al devolverle el acceso vuelve a entrar');
-    const lg = await (await newCtx({ locale: 'es-AR' })).newPage(); await lg.goto(U); await settle(lg);
+    const lg = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lg.goto(U); await settle(lg);
     const st1 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'mala' }) }).then((r) => r.status));
     const st2 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'clave-larga-1' }) }).then((r) => r.status));
     const who = await lg.evaluate(() => fetch('/api/me').then((r) => r.json()));
@@ -1323,14 +1323,14 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       const ev = await api('POST', '/api/gathering', { title: 'Meetup QR', date: days(0), attendees: [], met: [] });
       await p.goto(U + '#/hoy'); await p.reload(); await idle(); await p.goto(U + '#/qr'); await idle();
       ok(await p.locator('#meet-qr svg path').count() === 1 && await p.locator('.chip.on:has-text("Meetup QR")').count() === 1 && (await p.textContent('.sheet code')).includes(`/conoceme/${ml.token}?e=${ev.id}`), 'el QR se abre con el evento de hoy elegido');
-      const vc = await newCtx({ locale: 'es-AR', viewport: { width: 390, height: 844 } }); const vp = await vc.newPage(); vp.on('pageerror', (e) => errs.push('conoceme: ' + e.message));
+      const vc = await browser.newContext({ locale: 'es-AR', viewport: { width: 390, height: 844 } }); const vp = await vc.newPage(); vp.on('pageerror', (e) => errs.push('conoceme: ' + e.message));
       await vp.goto(U + `conoceme/${ml.token}?e=${ev.id}`); await settle(vp);
       ok(/Nos conocimos en Meetup QR/.test(await vp.textContent('#lead')), 'quien lo escanea ve en qué evento se conocieron');
       await vp.fill('#name', 'Pía Escaneó'); await vp.click('button[type=submit]'); await settle(vp);
       ok(/teléfono o un mail/.test(await vp.textContent('#msg')), 'pide un teléfono o un mail');
       await vp.fill('#phone', '+54 9 11 4444 1234'); await vp.fill('#role', 'abogada laboral'); await vp.fill('#seeks', 'clientes pyme'); await vp.click('button[type=submit]'); await settle(vp);
       ok(/tus datos/.test(await vp.textContent('main')), 'al mandar le confirma');
-      await shows(p, '#meet-got:has-text("Pía Escaneó te dejó sus datos")', 8000); // la pantalla del QR consulta cada 5 s
+      await p.waitForSelector('#meet-got:has-text("Pía Escaneó")', { timeout: 9000 }).catch(() => {});
       ok(await p.locator('#meet-got:has-text("Pía Escaneó te dejó sus datos")').count() === 1, 'mientras mostrás el QR ves quién te dejó sus datos');
       await p.click('.sheet [data-act=close]'); await idle();
       { const dd = await data(); const pia = dd.contacts.find((c) => c.name === 'Pía Escaneó'); const g = dd.gatherings.find((x) => x.id === ev.id);
@@ -1350,8 +1350,41 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       await vc.close();
     }
 
+    console.log('Importar eligiendo a quiénes, y borrar contactos');
+    { const vc = (n, extra = '') => `BEGIN:VCARD\nVERSION:3.0\nFN:${n}\nTEL:+54 9 11 6000 ${String(1000 + n.length * 37 + n.charCodeAt(1)).slice(-4)}\n${extra}END:VCARD\n`;
+      const people = Array.from({ length: 36 }, (_, i) => vc(`Agenda Persona ${String.fromCharCode(65 + (i % 26))}${i}`));
+      const vcf = [vc('Zeta Favorita', 'BDAY:1990-05-04\nNOTE:amiga del club\n'), vc('Plomero Juan'), vc('Yami Notas', 'NOTE:la conocí en el viaje\nEMAIL:yami@notas-e2e.com\n'), ...people].join('');
+      await p.goto(U + '#/importar'); await idle();
+      await p.setInputFiles('#imp-file', { name: 'agenda-grande.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await idle();
+      ok(await p.locator('.imp-on').count() === 39 && await p.locator('.imp-on:checked').count() === 0 && await p.locator('[data-act=impsave][disabled]').count() === 1, 'agenda grande: arrancan todos sin marcar y no se puede importar sin elegir');
+      ok(/Zeta Favorita/.test(await p.locator('.imp-on').first().locator('xpath=..').innerText()) && /Plomero Juan/.test(await p.locator('.imp-on').last().locator('xpath=..').innerText()), 'arriba los que parecen gente de verdad, al fondo lo que parece un servicio');
+      await p.click('[data-act=impsel][data-v=sug]'); await idle();
+      ok(await p.locator('.imp-on:checked').count() === 2 && /Importar 2 contactos/.test(await p.textContent('[data-act=impsave]')), '"Marcar sugeridos" marca a los que tienen cumpleaños, notas o más de un dato');
+      await p.fill('#imp-q', 'persona f5'); await idle();
+      ok(await p.locator('.imp-on').count() === 1, 'el buscador filtra la lista');
+      await p.check('.imp-on'); await p.fill('#imp-q', ''); await idle();
+      ok(/39 encontrados · 3 para importar/.test(await p.textContent('#imp-head')) && await p.locator('.imp-on:checked').count() === 3, 'lo marcado se mantiene al buscar');
+      const before = (await data()).contacts.length;
+      await p.click('[data-act=impsave]'); await idle();
+      const d1 = await data(); const got = d1.contacts.filter((c) => ['Zeta Favorita', 'Yami Notas', 'Agenda Persona F5'].includes(c.name));
+      ok(d1.contacts.length === before + 3 && got.length === 3, 'importa solo a los 3 elegidos');
+      // borrar: los de la importación de hoy (con la confirmación escrita) y deshacer
+      await p.goto(U + '#/ajustes/datos'); await idle();
+      ok(await p.locator('[data-act=wipe]:has-text("Borrar contactos importados")').count() === 1, 'Tus datos tiene "Borrar contactos importados…"'); await p.click('[data-act=wipe]'); await idle();
+      const imported = d1.contacts.filter((c) => c.source === 'import' && !c.host).map((c) => c.id);
+      ok(await p.locator('[data-act=wipepick]').count() === 1 && /Todos los importados/.test(await p.textContent('[data-act=wipepick][data-v=imp]')), 'ofrece borrar los importados, nunca a todos tus contactos');
+      await p.click('[data-act=wipepick][data-v=imp]'); await idle();
+      ok(await p.locator('[data-act=wipego][disabled]').count() === 1, 'hasta escribir BORRAR no se puede borrar');
+      await p.fill('#wipe-ok', 'borrar'); await idle(); await p.click('[data-act=wipego]'); await idle();
+      { const d2 = await data(); ok(imported.length >= 3 && imported.every((id) => !d2.contacts.some((c) => c.id === id) && d2.trash.some((c) => c.id === id)) && d2.contacts.some((c) => c.id === ana.id) && d2.contacts.length === d1.contacts.length - imported.length, 'borra solo los importados (los cargados a mano quedan) y van a la papelera'); }
+      await p.click('#toast button'); await idle();
+      { const d3 = await data(); ok(imported.every((id) => d3.contacts.some((c) => c.id === id)), '"Deshacer" los recupera a todos'); }
+      for (const c of got) await api('DELETE', `/api/contact/${c.id}?hard=1`);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle(); // Ajustes guarda el estado de las conexiones hasta recargar
+    }
+
     console.log('Idioma');
-    { const open = async (locale) => { const c = await newCtx({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await settle(q); return q; };
+    { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await settle(q); return q; };
       const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);
       const es = await open('es-MX'); ok(await es.evaluate(() => document.documentElement.lang) === 'es' && /Contraseña/.test(await html(es)), 'con el sistema en español (de cualquier país) la app está en español');
       const fr = await open('fr-FR'); ok(await fr.evaluate(() => document.documentElement.lang) === 'en' && /Password/.test(await html(fr)) && !/Contraseña/.test(await html(fr)), 'con el sistema en otro idioma (francés) la app está en inglés');
@@ -1452,7 +1485,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       ok(adm.invites.every((i) => !/Cohorte/.test(i.name)), 'el link de la comunidad no se mezcla con las invitaciones personales');
       // dos personas se suman con el mismo link
       const join = async (name, email) => {
-        const c = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
+        const c = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
         await pg.goto(comUrl); await settle(pg);
         const notice = await pg.locator('main').innerText();
         await pg.check('#ok'); await pg.fill('#name', name); await pg.fill('#email', email); await pg.fill('#pw', 'clave-larga-1'); await pg.click('button[type=submit]'); await pg.waitForURL(U, { timeout: 8000 }).catch(() => {}); await settle(pg);
@@ -1490,7 +1523,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
       ok(!!pre && /^\/ok\/[\w-]+\.[\w-]{22}$/.test(pre.link) && pre.candidates.some((c) => c.name === 'Fer Fiscal') && !pre.candidates.some((c) => c.name === 'Gala Privada'), 'a quien conoce le llega el pedido con su link de un toque');
-      const anon = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
+      const anon = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
       await ap.goto(U + pre.link.slice(1)); await settle(ap);
       ok(await ap.locator('h1:has-text("Tu agente necesita tu OK")').count() === 1 && /abogado tributario/.test(await ap.innerText('main')) && /Fer Fiscal/.test(await ap.innerText('main')), 'el link abre la decisión sin entrar a la app');
       await ap.click('button[data-c=yes]'); await settle(ap);
@@ -1554,7 +1587,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
         await cami.send('POST', '/api/pro/quest', { need: 'alguien de marketing de crecimiento' });
         const pre = (await dino.get('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.self);
         ok(!!pre && !(await cami.get('/api/pro')).body.quests[0].offers.some((o) => o.self), 'a quien contó que hace eso le llega primero, y quien busca no sabe nada todavía');
-        const spc = await newCtx({ locale: 'es-AR' }); const sp = await spc.newPage(); await sp.goto(U + pre.link.slice(1)); await settle(sp);
+        const spc = await browser.newContext({ locale: 'es-AR' }); const sp = await spc.newPage(); await sp.goto(U + pre.link.slice(1)); await settle(sp);
         ok(await sp.locator('h1:has-text("Alguien busca a alguien como vos")').count() === 1 && await sp.locator('text=Fer Fiscal').count() === 0, 'decide con un toque, sin mostrar sus contactos');
         await sp.click('button[data-c=yes]'); await settle(sp);
         let q = (await cami.get('/api/pro')).body.quests[0]; const so = q.offers.find((o) => o.self);
@@ -1601,7 +1634,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       ok((await fetch(U + 'crear')).status === 404 && (await J('', 'POST', '/api/public/crear', { accept: true, community: 'X', name: 'X', email: 'x@x.com', password: 'clave-larga-1' })).status === 404, 'la página pública para crear comunidades está apagada hasta que quien administra la prende');
       await api('PUT', '/api/admin/settings', { openComms: true });
       // Olga no tiene cuenta: crea la suya y su comunidad en un paso
-      const oc = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const op = await oc.newPage(); op.on('pageerror', (e) => errs.push('crear: ' + e.message)); op.on('dialog', (dg) => dg.accept());
+      const oc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const op = await oc.newPage(); op.on('pageerror', (e) => errs.push('crear: ' + e.message)); op.on('dialog', (dg) => dg.accept());
       await op.goto(U + 'crear'); await settle(op);
       ok(/Nadie ve la red de nadie/.test(await op.innerText('main')) && /servidor de/.test(await op.innerText('main')), 'la página dice que nadie ve la red de nadie y en qué servidor quedan los datos');
       await op.check('#ok'); await op.fill('#comm', 'Ex Compañeros'); await op.fill('#name', 'Olga Organiza'); await op.fill('#email', 'olga@ex.com'); await op.fill('#pw', 'clave-larga-1'); await op.click('button[type=submit]'); await op.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 8000 }).catch(() => {}); await settle(op);
@@ -1612,7 +1645,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       // Pepe se suma con el link
       const info = await J('', 'GET', '/api/public/invite/' + ex.path.split('/').pop());
       ok(info.body.hosted === true && info.body.from === 'Olga Organiza' && info.body.community === 'Ex Compañeros', 'el link dice quién organiza y que es una comunidad creada por un miembro');
-      { const pc = await newCtx({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + ex.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
+      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + ex.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
         ok(/Nadie ve tu red en la app/.test(t) && !/ve tu red, sin nombres/.test(t), 'a quien se suma se le dice que nadie ve su red (ni quien organiza)'); await pc.close(); }
       const pepe = await J('', 'POST', '/api/public/invite/' + ex.path.split('/').pop(), { accept: true, name: 'Pepe Nuevo', email: 'pepe@ex.com', password: 'clave-larga-1' }, '10.7.0.1');
       const P1 = (await J(pepe.cookie, 'GET', '/api/pro')).body;
@@ -1701,7 +1734,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       const inv1 = await J(rita.cookie, 'POST', '/api/friends/invite', {}); const tok1 = inv1.body.path.split('/').pop();
       const info = await J('', 'GET', '/api/public/invite/' + tok1);
       ok(inv1.status === 200 && info.body.friend === true && info.body.from === 'Rita Raíz' && !info.body.community, 'cualquiera con cuenta invita a alguien de confianza con un link');
-      { const pc = await newCtx({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + inv1.body.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
+      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + inv1.body.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
         ok(/Rita Raíz te invita a conectar sus agentes/.test(t) && /Nadie ve la red del otro/.test(t) && !/ve tu red, sin nombres/.test(t), 'la invitación dice que quedan conectados los dos y que nadie ve la red del otro'); await pc.close(); }
       // Saúl no tiene cuenta: la crea desde el link y queda conectado solo con Rita
       const saul = await J('', 'POST', '/api/public/invite/' + tok1, { accept: true, name: 'Saúl Amigo', email: 'saul@amigo.com', password: 'clave-larga-1' }, '10.6.0.2');
@@ -1723,7 +1756,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
       // con cuenta: Tere acepta una invitación de Rita con un toque
       const inv3 = await J(rita.cookie, 'POST', '/api/friends/invite', {});
       ok((await J(rita.cookie, 'POST', '/api/friends/accept', { token: inv3.body.path.split('/').pop() })).status === 400, 'nadie acepta su propia invitación');
-      { const tc = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [k, v] = tere.cookie.split('='); await tc.addCookies([{ name: k, value: v, url: U }]); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('amiga: ' + e.message));
+      { const tc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [k, v] = tere.cookie.split('='); await tc.addCookies([{ name: k, value: v, url: U }]); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('amiga: ' + e.message));
         await tp.goto(U + inv3.body.path.slice(1)); await settle(tp);
         ok(await tp.locator('#joinme:has-text("Conectar con Rita")').count() === 1 && await tp.locator('#pw').count() === 0, 'quien ya tiene cuenta no tiene que hacerse otra');
         await tp.click('#joinme'); await tp.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 6000 }).catch(() => {}); await settle(tp);
@@ -1869,7 +1902,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
           ok((await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true })).status === 409, 'una búsqueda no queda en pie para siempre: renovando, 180 días como mucho');
           await N('POST', `/api/pro/quest/${q9.id}/close`, {}); }
         // en la app
-        const sc = await newCtx({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
+        const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
         const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await settle(sp);
         ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && !(await sp.evaluate(() => window.__xss)) && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('[data-go="agentes/ajustes"]').count() === 2 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('#pro-proof .section:has-text("Tus credenciales")').count() === 1 && await sp.locator('.section:has-text("Cómo responde tu agente")').count() === 0, 'la red de agentes muestra la semana, los verbos, los viajes y los comprobantes; la configuración va aparte');
         await sp.goto(U + '#/agentes/ajustes'); await settle(sp);
@@ -1886,7 +1919,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
         await sp.click('[data-act=pro-verb][data-v=ask]'); await settle(sp);
         ok(await sp.locator('#fsig[data-verb=ask] #sg-text').count() === 1, 'preguntarle a tu gente se abre desde ahí');
         await sc.close();
-        const ec = await newCtx({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
+        const ec = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
         const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await shows(ep, 'text=/Your agent this week/i'); await settle(ep); const et = await ep.innerText('body');
         // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz (los títulos de sección se leen en mayúsculas)
         ok(/Your agent this week/i.test(et) && /Your agent can also/i.test(et) && /Ask your people/i.test(et) && /Proof · \d/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
@@ -1905,7 +1938,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
     ok((await post(`api/admin/users/${ou.id}/reset`, {}, up.sid)).status === 403, 'el link para elegir otra contraseña lo crea solo quien administra');
     const old = await api('POST', `/api/admin/users/${ou.id}/reset`), rs = await api('POST', `/api/admin/users/${ou.id}/reset`);
     ok(/^\/clave\/[\w-]{20,}$/.test(rs.path) && (await fetch(U + old.path.slice(1))).status === 404, 'quien administra crea el link, y el anterior deja de servir');
-    const rp = await (await newCtx({ locale: 'es-AR' })).newPage(); rp.on('pageerror', (e) => errs.push('clave: ' + e.message)); await rp.goto(U + rs.path.slice(1)); await rp.waitForSelector('#pw');
+    const rp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); rp.on('pageerror', (e) => errs.push('clave: ' + e.message)); await rp.goto(U + rs.path.slice(1)); await rp.waitForSelector('#pw');
     await rp.fill('#pw', 'segunda-clave'); await rp.fill('#pw2', 'no-es-igual'); await rp.click('button[type=submit]'); await idle();
     ok(/no son iguales/.test(await rp.textContent('#msg')) && /olga@olvida-e2e\.com/.test(await rp.textContent('main')), 'la página dice de qué cuenta es y pide la contraseña dos veces');
     await rp.fill('#pw2', 'segunda-clave'); await rp.click('button[type=submit]'); await rp.waitForURL(U); await idle();
@@ -1914,7 +1947,7 @@ const until = async (fn, { max = 10000, every = 50 } = {}) => {
     ok((await post('api/login', { email: 'olga@olvida-e2e.com', password: 'primera-clave' })).status === 401 && (await post('api/login', { email: 'olga@olvida-e2e.com', password: 'segunda-clave' })).status === 200, 'entra con la contraseña nueva y ya no con la vieja');
     ok((await post('api/public/reset/' + rs.path.split('/')[2], { password: 'tercera-clave' })).status === 404, 'el link sirve una sola vez');
     await rp.context().close(); await api('DELETE', '/api/admin/users/' + ou.id);
-    const lp = await (await newCtx({ locale: 'es-AR' })).newPage(); await lp.goto(U); await lp.waitForSelector('#flogin'); await lp.fill('#em', 'olga@olvida-e2e.com'); await lp.click('[data-act=forgot]'); await lp.waitForSelector('#fforgot');
+    const lp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lp.goto(U); await lp.waitForSelector('#flogin'); await lp.fill('#em', 'olga@olvida-e2e.com'); await lp.click('[data-act=forgot]'); await lp.waitForSelector('#fforgot');
     const pre = await lp.inputValue('#fem'); await lp.click('#fforgot button'); await lp.waitForSelector('#fforgot', { state: 'detached' });
     ok(pre === 'olga@olvida-e2e.com' && /quien administra/.test(await lp.textContent('.login')), 'desde la pantalla de entrada: "Olvidé mi contraseña" con el mail ya escrito');
     await lp.context().close();

@@ -2111,24 +2111,49 @@ function vImport() {
   <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">${__('Elegir archivo .vcf o .csv')}<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
   ${picker ? `<button class="btn full" data-act="imppick">${__('Elegir de la agenda del teléfono')}</button>` : ''}
   <div class="tiny muted" style="line-height:1.5">${__('<b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.')}</div></div>`;
+  if (L) {
+    const n = L.filter((x) => x.on).length, sug = L.filter((x) => x.sug && !x.dup).length;
+    b += `<div class="section" id="imp-head">${__('{0} encontrados · {1} para importar', L.length, n)}</div>`;
+    if (L.length > IMP_ALL_MAX) b += `<div class="card small" style="line-height:1.45;border-color:var(--teal)">${__('Arrancan todos sin marcar: elegí solo a quienes querés en tu red. El resto no se importa (podés volver a subir el archivo cuando quieras).')}${sug ? ' ' + __('<b>Sugeridos</b> son los que tienen favorito, cumpleaños, notas o más de un dato, y no parecen un servicio.') : ''}</div>`;
+    b += `<input id="imp-q" type="search" placeholder="${__('Buscar por nombre, empresa, mail o teléfono')}" aria-label="${__('Buscar en la agenda')}" autocomplete="off" value="${esc(S.impQ || '')}">
+    <div class="chips" style="flex-wrap:wrap;padding-top:8px">${sug ? `<button class="chip" data-act="impsel" data-v="sug">${__('Marcar sugeridos ({0})', sug)}</button>` : ''}<button class="chip" data-act="impsel" data-v="shown">${__('Marcar los que se ven')}</button><button class="chip" data-act="impsel" data-v="none">${__('Desmarcar todos')}</button></div>
+    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div></div>
+    <div id="imp-list">${impListHtml()}</div>
+    <div class="imp-bar"><button class="btn primary full" data-act="impsave" ${n ? '' : 'disabled'}>${impBtnText(n)}</button></div>`;
+  }
   b += `<div class="section">${__('Chats de WhatsApp')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('<b>Chat con una persona:</b> queda anotado cuándo hablaron por última vez (así "se enfría" es real). <b>Grupo:</b> los de tu red quedan como que se conocen entre sí. En WhatsApp: el chat → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Podés subir varios a la vez.')}</div>
   <label class="btn full" style="margin:0">${__('Elegir uno o varios .txt')}<input id="wa-file" type="file" accept=".txt,text/plain" multiple class="hidden"></label>
   <textarea id="wa-text" style="min-height:70px" placeholder="${__('…o pegá un chat acá')}" aria-label="${__('Chat de WhatsApp')}"></textarea><button class="btn" data-act="waparse">${__('Leer el chat')}</button><div id="wa1-res">${wa1Result()}</div><div id="wa-res">${waResult()}</div></div>`;
-  if (L) {
-    const n = L.filter((x) => x.on).length;
-    b += `<div class="sec-row"><div class="section">${__('{0} encontrados · {1} para importar', L.length, n)}</div><button class="btn sm" data-act="impall">${n === L.length ? __('Ninguno') : __('Todos')}</button></div>
-    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div></div>
-    <div class="list-check" style="max-height:none">${L.map((x, i) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${i}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc([x.rubros?.[0] ? K.jobLabel(x.rubros[0]) : '', x.methods.slice(0, 2).map((m) => m.value).join(' · ')].filter(Boolean).join(' · '))}</span>${x.dup ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}</span>` : ''}</span></label>`).join('')}</div>
-    <button class="btn primary full" style="margin-top:12px" data-act="impsave" ${n ? '' : 'disabled'}>${__('Importar {0} contacto{1}', n, n === 1 ? '' : 's')}</button>`;
-  }
   return shell(b, 'form');
 }
-function setImport(list) {
+// Una agenda grande arranca sin marcar: se elige a quién traer. Arriba los que parecen gente de verdad (favoritos, con
+// cumpleaños, notas o más de un dato: K.agendaScore), al fondo lo que parece un servicio o un número suelto.
+const IMP_ALL_MAX = 25, IMP_PAGE = 200;
+const impBtnText = (n) => (n ? __('Importar {0} contacto{1}', n, n === 1 ? '' : 's') : __('Marcá a quién importar'));
+function setImport(list, o = {}) {
   const dup = new Map(K.findDuplicates(S.data.contacts, list).map(([c, x]) => [c, x.name]));
-  const seen = new Set();
-  S.importList = list.filter((c) => c.name).map((c) => { const k = norm(c.name); const rep = seen.has(k); seen.add(k); return { ...c, dup: dup.get(c) || (rep ? __('repetido en el archivo') : null), on: !dup.get(c) && !rep }; });
+  const seen = new Set(); const all = o.picked || list.length <= IMP_ALL_MAX; // los elegiste en el teléfono, o son pocos: van marcados
+  S.importList = list.filter((c) => c.name).map((c, i) => { const k = norm(c.name); const rep = seen.has(k); seen.add(k); const d = dup.get(c) || (rep ? __('repetido en el archivo') : null); const svc = K.serviceName(c.name); const sc = K.agendaScore(c);
+    return { ...c, dup: d, svc, sc, sug: sc > 0 && !svc, ord: i, on: all && !d, key: norm([c.name, c.company, ...(c.methods || []).map((m) => m.value), ...(c.rubros || []).map((r) => r.name + ' ' + r.role)].join(' ')) + ' ' + (c.methods || []).map((m) => String(m.value).replace(/\D/g, '')).join(' ') }; })
+    .sort((x, y) => (!!x.dup - !!y.dup) || (x.svc - y.svc) || (y.sc - x.sc) || x.name.localeCompare(y.name));
+  S.impQ = ''; S.impShow = IMP_PAGE;
   if (!S.importList.length) toast(__('No encontré contactos en ese archivo'));
-  render();
+  render(); setTimeout(() => document.getElementById('imp-head')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
+}
+const impShown = () => { const q = norm(S.impQ || '').trim(); const L = S.importList || []; return q ? L.filter((x) => q.split(/\s+/).every((w) => x.key.includes(w))) : L; };
+function impListHtml() {
+  const L = S.importList || []; const shown = impShown(); const page = shown.slice(0, S.impShow || IMP_PAGE);
+  const tagOf = (x) => x.dup ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}</span>` : x.svc ? `<br><span class="tiny muted">${__('Parece un servicio o un número suelto')}</span>` : x.sug ? `<br><span class="tiny" style="color:var(--teal)">${[x.starred ? __('favorito') : '', x.birthday ? __('con cumpleaños') : '', String(x.notes || '').trim() ? __('con notas') : ''].filter(Boolean).join(' · ') || __('sugerido')}</span>` : '';
+  if (!shown.length) return `<div class="empty">${__('Nadie con "{0}".', esc(S.impQ))}</div>`;
+  return `<div class="list-check" style="max-height:none">${page.map((x) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${L.indexOf(x)}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc([x.rubros?.[0] ? K.jobLabel(x.rubros[0]) : '', x.methods.slice(0, 2).map((m) => m.value).join(' · ')].filter(Boolean).join(' · '))}</span>${tagOf(x)}</span></label>`).join('')}</div>
+  ${shown.length > page.length ? `<button class="btn full" style="margin-top:8px" data-act="impmore">${__('Mostrar más ({0} más)', shown.length - page.length)}</button>` : ''}`;
+}
+// cambia solo la lista y la cuenta (así no se pierde lo que estás escribiendo en el buscador)
+function impRefresh(list = true) {
+  const L = S.importList || []; const n = L.filter((x) => x.on).length;
+  if (list) { const el = document.getElementById('imp-list'); if (el) el.innerHTML = impListHtml(); }
+  const h = document.getElementById('imp-head'); if (h) h.textContent = __('{0} encontrados · {1} para importar', L.length, n);
+  const bt = document.querySelector('[data-act=impsave]'); if (bt) { bt.textContent = impBtnText(n); bt.disabled = !n; }
 }
 
 // ---------------- DUPLICADOS ----------------
@@ -2197,7 +2222,7 @@ function vAjustes(g) {
   }
   if (g === 'datos') {
   const dupes = dupPairs().length;
-  b += `<div class="section">${__('Tus datos')}</div><div class="card col"><button class="btn" data-go="importar">${__('Importar contactos (vCard, CSV{0})', 'contacts' in navigator ? __(', agenda') : '')}</button><button class="btn" data-go="duplicados">${__('Revisar duplicados{0}', dupes ? ` · ${dupes}` : '')}</button><button class="btn" data-go="papelera">${__('Papelera{0}', (S.data.trash || []).length ? ` · ${S.data.trash.length}` : '')}</button><a class="btn" href="/api/export" download>${__('Descargar backup (JSON)')}</a><div class="tiny muted">${__('El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.')}</div></div>`;
+  b += `<div class="section">${__('Tus datos')}</div><div class="card col"><button class="btn" data-go="importar">${__('Importar contactos (vCard, CSV{0})', 'contacts' in navigator ? __(', agenda') : '')}</button><button class="btn" data-go="duplicados">${__('Revisar duplicados{0}', dupes ? ` · ${dupes}` : '')}</button><button class="btn" data-go="papelera">${__('Papelera{0}', (S.data.trash || []).length ? ` · ${S.data.trash.length}` : '')}</button>${S.data.contacts.some((c) => c.source === 'import' && !c.host) ? `<button class="btn danger" data-act="wipe">${__('Borrar contactos importados…')}</button>` : ''}<a class="btn" href="/api/export" download>${__('Descargar backup (JSON)')}</a><div class="tiny muted">${__('El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.')}</div></div>`;
     b += adminCards('backups');
   }
   if (g === 'sugerencias') {
@@ -2265,13 +2290,15 @@ document.addEventListener('keydown', (e) => {
 });
 // Formulario de contacto con cambios sin guardar
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'wipe-ok') { const bt = document.querySelector('[data-act=wipego]'); if (bt) bt.disabled = e.target.value.trim().toUpperCase() !== __('BORRAR'); return; }
+  if (e.target.id === 'imp-q') { S.impQ = e.target.value; S.impShow = IMP_PAGE; clearTimeout(S.impT); S.impT = setTimeout(impRefresh, 120); return; }
   if (e.target.closest('#fc')) S.dirty = true;
   // al elegir (o terminar de escribir) una ciudad que ya usaste, completar el país si está vacío
   if (/-city$/.test(e.target.id)) { const co = document.getElementById(e.target.id.replace(/city$/, 'country')); const v = norm(e.target.value); if (co && !co.value.trim() && v) { const m = S.data.contacts.find((x) => x.country && norm(x.city || '') === v); if (m) co.value = m.country; } }
   if (e.target.id === 'att-q') { const q = norm(e.target.value); document.querySelectorAll('.att-row').forEach((r) => { r.style.display = !q || r.dataset.n.includes(q) ? '' : 'none'; }); }
 });
 document.addEventListener('change', (e) => {
-  if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; const n = S.importList.filter((x) => x.on).length; const bt = document.querySelector('[data-act=impsave]'); bt.textContent = __('Importar {0} contacto{1}', n, n === 1 ? '' : 's'); bt.disabled = !n; return; }
+  if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; impRefresh(false); return; }
   if (e.target.id === 'peer-file' && e.target.files[0]) { e.target.files[0].text().then(importPeer).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.id === 'wa-file' && e.target.files.length) { Promise.all([...e.target.files].map((f) => f.text().then((t) => ({ t, name: f.name })))).then((fs) => fs.forEach((f) => waRead(f.t, f.name))).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.classList.contains('wa-on') && S.wa) { const x = S.wa.list.find((y) => y.id === +e.target.dataset.id); if (x) x.on = e.target.checked; const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult(); return; }
@@ -3199,10 +3226,32 @@ function vEvento(id) {
   return shell(b, 'form');
 }
 
+// ---------------- BORRAR CONTACTOS ----------------
+// Solo lo importado (todo, o lo de un día si importaste más de una vez): lo que cargaste a mano, por voz o con tu QR no se
+// toca. Va a la papelera: se recupera durante 30 días, de a uno o todo junto.
+function wipeGroups() {
+  const cs = S.data.contacts.filter((c) => !c.host); const imp = cs.filter((c) => c.source === 'import'); const out = [];
+  const days = new Map(); imp.forEach((c) => { const t = c.createdAt ? new Date(c.createdAt) : null; if (t) t.setMinutes(t.getMinutes() - t.getTimezoneOffset()); const d = t && !isNaN(t) ? t.toISOString().slice(0, 10) : ''; if (d) days.set(d, [...(days.get(d) || []), c.id]); });
+  if (imp.length) out.push({ k: 'imp', ids: imp.map((c) => c.id), t: __('Todos los importados'), sub: __('{0} contacto{1}', imp.length, imp.length === 1 ? '' : 's') });
+  if (days.size > 1) [...days.entries()].sort((a, b) => b[0].localeCompare(a[0])).forEach(([d, ids]) => out.push({ k: 'd' + d, ids, t: __('Los que importaste el {0}', fmtDate(d)), sub: __('{0} contacto{1}', ids.length, ids.length === 1 ? '' : 's') }));
+  return out;
+}
+function sheetWipe() {
+  const gs = wipeGroups();
+  openSheet(`<h2>${__('Borrar contactos importados')}</h2><p class="sub">${__('Solo los que trajiste al importar tu agenda: los que cargaste a mano, por voz o con tu QR no se tocan. Van a la papelera y los recuperás durante 30 días, de a uno o todos juntos.')}</p>
+  <div class="col">${gs.map((g) => `<button class="btn full opt" data-act="wipepick" data-v="${g.k}"><b>${esc(g.t)}</b><span class="tiny muted">${esc(g.sub)}</span></button>`).join('')}<button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
+}
+function sheetWipeConfirm(g) {
+  S.wipe = g; const names = g.ids.slice(0, 4).map((id) => cname(id)).filter(Boolean);
+  openSheet(`<h2>${__('¿Borrar {0} contacto{1}?', g.ids.length, g.ids.length === 1 ? '' : 's')}</h2><p class="sub">${esc(g.t)}${names.length ? ': ' + esc(names.join(', ')) + (g.ids.length > names.length ? ' ' + __('y {0} más', g.ids.length - names.length) : '') : ''}.<br>${__('Se van con sus encuentros, intros y favores a la papelera, y los podés recuperar durante 30 días.')}</p>
+  <label for="wipe-ok">${__('Escribí {0} para confirmar', `<b>${__('BORRAR')}</b>`)}</label><input id="wipe-ok" autocomplete="off" autocapitalize="characters">
+  <div class="row" style="margin-top:14px"><button class="btn grow" data-act="wipe">${__('Volver')}</button><button class="btn danger grow" data-act="wipego" disabled>${__('Borrar {0}', g.ids.length)}</button></div>`);
+  document.getElementById('wipe-ok').focus();
+}
 // ---------------- PAPELERA ----------------
 function vPapelera() {
   const t = (S.data.trash || []).slice().sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
-  let b = header(__('Papelera')) + `<div class="small muted" style="margin-bottom:10px;line-height:1.45">${__('Los contactos borrados quedan acá 30 días con sus vínculos, intros y favores. Después se borran solos.')}</div>`;
+  let b = header(__('Papelera'), t.length > 1 ? `<button class="btn sm" data-act="trashall">${__('Recuperar todos')}</button>` : '') + `<div class="small muted" style="margin-bottom:10px;line-height:1.45">${__('Los contactos borrados quedan acá 30 días con sus vínculos, intros y favores. Después se borran solos.')}</div>`;
   b += t.length ? t.map((c) => { const left = Math.max(0, 30 - daysSince(String(c.deletedAt).slice(0, 10))); return `<div class="card row">${av(c)}<div class="grow"><div class="b">${esc(c.name)}</div><div class="tiny muted">${__('Borrado el {0} · se elimina en {1} día{2}', fmtDate(String(c.deletedAt).slice(0, 10)), left, left === 1 ? '' : 's')}</div></div><button class="btn sm" data-act="trashrestore" data-id="${c.id}">${__('Recuperar')}</button><button class="icon-btn" style="width:36px;height:36px" data-act="trashpurge" data-id="${c.id}" aria-label="${__('Borrar {0} para siempre', esc(c.name))}">${I.x}</button></div>`; }).join('') : `<div class="empty">${__('La papelera está vacía.')}</div>`;
   return shell(b, 'form');
 }
@@ -3692,7 +3741,10 @@ document.addEventListener('click', async (e) => {
     case 'back': if (S.dirty && !confirm(__('Tenés cambios sin guardar. ¿Salir igual?'))) return; S.dirty = false; return history.length > 1 ? history.back() : go('red');
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
     case 's-encuentro': closeSheet(); S.prefill = null; return go('encuentro');
-    case 'impall': { const all = S.importList.every((x) => x.on); S.importList.forEach((x) => (x.on = !all)); return render(); }
+    case 'impsel': { const L = S.importList || []; if (d.v === 'none') L.forEach((x) => (x.on = false)); else if (d.v === 'sug') L.forEach((x) => { if (x.sug && !x.dup) x.on = true; }); else impShown().forEach((x) => { if (!x.dup) x.on = true; }); return impRefresh(); }
+    case 'wipe': return sheetWipe();
+    case 'wipepick': { const g = wipeGroups().find((x) => x.k === d.v); if (g && g.ids.length) sheetWipeConfirm(g); return; }
+    case 'impmore': S.impShow = (S.impShow || IMP_PAGE) + IMP_PAGE; return impRefresh();
     case 'ideamap': {
       let f;
       if (d.ai != null && d.ai !== '') { const x = S.data.aiMatch.ideas[+d.ai]; f = { title: x.title, items: (x.people || []).filter((p) => C(p.id)).map((p) => ({ label: p.role || '', id: +p.id })) }; }
@@ -3988,7 +4040,7 @@ document.addEventListener('click', async (e) => {
       case 'parsecancel': S.parsed = null; render(); break;
       case 'impsave': {
         const close = +document.getElementById('imp-close').value || 2; const tag = document.getElementById('imp-tag').value.trim().toLowerCase();
-        const list = S.importList.filter((x) => x.on).map(({ dup, on, ...c }) => ({ ...c, closeness: close, tags: tag ? [tag] : [], metAt: today() }));
+        const list = S.importList.filter((x) => x.on).map(({ dup, on, svc, sc, sug, ord, key, ...c }) => ({ ...c, closeness: close, tags: tag ? [tag] : [], metAt: today() }));
         const r = await api('POST', '/api/contacts/bulk', { contacts: list }); S.data.contacts.push(...r.created); S.importList = null; invalidate();
         toast(__('{0} contactos importados', r.created.length));
         if (focus() || (!obState().steps.cercanos && !LS.get('red.ob.off', false))) { S.cercOpen = null; go('cercanos'); break; } // primeros pasos: elegir a los más cercanos
@@ -3996,7 +4048,7 @@ document.addEventListener('click', async (e) => {
       }
       case 'imppick': {
         const got = await navigator.contacts.select(['name', 'email', 'tel'], { multiple: true });
-        setImport(got.map((x) => ({ name: (x.name || [])[0] || '', methods: [...(x.tel || []).map((v) => ({ type: 'phone', value: v })), ...(x.email || []).map((v) => ({ type: 'email', value: v }))], rubros: [], notes: '', birthday: '' }))); break;
+        setImport(got.map((x) => ({ name: (x.name || [])[0] || '', methods: [...(x.tel || []).map((v) => ({ type: 'phone', value: v })), ...(x.email || []).map((v) => ({ type: 'email', value: v }))], rubros: [], notes: '', birthday: '' })), { picked: true }); break;
       }
       case 'merge': {
         const k = C(+d.keep), x = C(+d.drop);
@@ -4042,6 +4094,14 @@ document.addEventListener('click', async (e) => {
       case 'styleview': { const r = await api('GET', '/api/style'); const kinds = { reconnect: __('Retomar contacto'), intro: __('Intro'), thank: __('Agradecer'), other: __('Mensaje') };
         openSheet(`<h2>${__('Cómo escribís')}</h2><p class="sub">${__('Lo que cambiaste antes de mandar. Claude ve los últimos {0} como ejemplo de tu estilo al redactar.', 6)}</p>${(r.samples || []).map((x) => `<div class="card col" style="gap:6px"><div class="tiny muted">${esc(kinds[x.kind] || kinds.other)} · ${fmtDate(x.at)}${x.ai ? ' · ' + __('borrador de Claude') : ''}</div><div class="small muted" style="text-decoration:line-through;line-height:1.45">${esc(x.draft)}</div><div class="small" style="line-height:1.45">${esc(x.final)}</div></div>`).join('') || `<div class="empty">${__('Todavía no hay ejemplos.')}</div>`}<div class="col" style="margin-top:12px"><button class="btn danger full" data-act="styleforget">${__('Olvidar mi estilo')}</button><button class="btn full" data-act="close">${__('Cerrar')}</button></div>`); break; }
       case 'styleforget': if (!confirm(__('¿Borrar los ejemplos de cómo escribís?'))) break; await api('DELETE', '/api/style'); S.data.settings.styleCount = 0; closeSheet(); toast(__('Listo: se borró lo aprendido')); render(); break;
+      case 'wipego': {
+        const g = S.wipe; if (!g || document.getElementById('wipe-ok')?.value.trim().toUpperCase() !== __('BORRAR')) break;
+        for (let i = 0; i < g.ids.length; i += 3000) await api('POST', '/api/contacts/bulk-update', { ids: g.ids.slice(i, i + 3000), trash: true });
+        S.wipe = null; closeSheet(); await reload(); render();
+        toast(__('{0} contacto{1} a la papelera', g.ids.length, g.ids.length === 1 ? '' : 's'), { fn: async () => { await api('POST', '/api/contacts/restore-many', { ids: g.ids }); await reload(); render(); toast(__('Recuperados')); } });
+        break;
+      }
+      case 'trashall': { const n = (S.data.trash || []).length; if (!confirm(__('¿Recuperar los {0} contactos de la papelera?', n))) break; const r = await api('POST', '/api/contacts/restore-many', { all: true }); await reload(); render(); toast(__('{0} recuperados', r.restored)); break; }
       case 'meeton': await api('PUT', '/api/settings', { meetLink: true }); await reload(); sheetMeet(); break;
       case 'meetlink': await api('PUT', '/api/settings', { meetLink: d.v === 'new' ? 'new' : d.v === 'on' }); await reload(); render(); if (d.v === 'new') toast(__('QR nuevo: el anterior ya no anda')); break;
       case 'pkadd': await registerPasskey(); await loadAdmin(); toast(__('Face ID activado en este dispositivo')); render(); break;
