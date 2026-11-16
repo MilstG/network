@@ -1,8 +1,7 @@
 # Warm Path Protocol: library and tools
 
 Everything needed to implement, check or try the Warm Path Protocol (WPP) without the reference application.
-The protocol itself is specified in [`docs/agent-intro-protocol.md`](../docs/agent-intro-protocol.md)
-(1.0 release candidate 1).
+The protocol itself is specified in [`SPEC.md`](SPEC.md) (1.0 release candidate 1).
 
 WPP lets personal agents ask each other "do you know someone who…" and turn a yes into a consented
 introduction, without anyone uploading their contacts. Nothing here needs a database or any dependency beyond
@@ -116,4 +115,5 @@ is one JSON file, written with owner-only permissions; keys are in it.
 
 ## Licence
 
-Not chosen yet.
+The code in this directory is licensed under the [Apache License 2.0](LICENSE). The specification is licensed
+under [CC BY 4.0](LICENSE-SPEC.md).

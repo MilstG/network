@@ -5,7 +5,7 @@
 // signed requests, asks, refusals, idempotency, status, errors. With `full`, and a need the target can answer, it
 // goes all the way: pick, introduction, outcome, receipt and countersignature.
 //
-// Each check names the section of docs/agent-intro-protocol.md it comes from. A check is `skip` when the target's
+// Each check names the section of SPEC.md it comes from. A check is `skip` when the target's
 // card says it does not have that feature, or when the step needs something the run was not given.
 'use strict';
 const W = require('./index.js');

@@ -1,7 +1,8 @@
 // Warm Path Protocol: the signed formats, with no dependency beyond Node's crypto.
 // This is what another implementation needs to speak the protocol: keys, signed requests between installations,
 // signed asks, receipts and their countersignatures, credentials and their presentations.
-// The reference installation (agents.js) uses this same file. See docs/agent-intro-protocol.md.
+// The reference installation (agents.js) uses this same file. See SPEC.md.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
 'use strict';
 const crypto = require('crypto');
 // ---------- recibos de presentación ----------

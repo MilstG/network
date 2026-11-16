@@ -330,6 +330,7 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - Las dos instalaciones tienen que tener PRO prendido y ser alcanzables por https.
 
 **El protocolo, aparte de la app (`wpp/`)**
+- **Licencias:** lo que está en `wpp/` es abierto: el código bajo Apache 2.0 y la especificación (`wpp/SPEC.md`) bajo CC BY 4.0. La app Red (todo lo demás de este repositorio) no tiene licencia abierta.
 - Lo que hace falta para hablar el protocolo sin esta app está en `wpp/` (en inglés, para quien quiera implementarlo): las firmas y los formatos como biblioteca sin dependencias, cada mensaje como JSON Schema, vectores de prueba, un nodo mínimo de una persona (que también sirve de par de pruebas) y un corredor de conformidad. Ver `wpp/README.md`.
 - **Formatos estándar (1.0):** lo que emite la instalación (recibo, credencial, referencia) es una credencial verificable del W3C firmada con JOSE; las contrafirmas, el pedido firmado y la muestra de una credencial son JWS; las claves se publican como JWK en `/.well-known/jwks.json`. Los recibos de antes se siguen comprobando igual, en `/recibo` y con `node wpp/bin/wpp.js verify`.
 - **Valores neutros:** entre instalaciones los estados y demás valores viajan en inglés; se aceptan los dos, y a una instalación de antes se le contesta como antes.

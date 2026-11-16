@@ -3,10 +3,29 @@
   "version": "1.0.0-rc.1",
   "description": "Warm Path Protocol: signed formats, message schemas, test vectors, a minimal node and a conformance runner",
   "main": "index.js",
-  "bin": { "wpp": "bin/wpp.js" },
-  "files": ["index.js", "peer.js", "conformance.js", "validate.js", "schemas.json", "vectors.json", "bin", "tools", "README.md"],
-  "scripts": { "test": "node bin/wpp.js vectors" },
-  "engines": { "node": ">=20" },
-  "private": true,
-  "license": "UNLICENSED"
+  "bin": {
+    "wpp": "bin/wpp.js"
+  },
+  "files": [
+    "index.js",
+    "peer.js",
+    "conformance.js",
+    "validate.js",
+    "schemas.json",
+    "vectors.json",
+    "bin",
+    "tools",
+    "README.md",
+    "SPEC.md",
+    "LICENSE",
+    "LICENSE-SPEC.md",
+    "NOTICE"
+  ],
+  "scripts": {
+    "test": "node bin/wpp.js vectors"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "Apache-2.0"
 }
