@@ -2049,6 +2049,16 @@ async function purgeContact(client, id) {
       WHERE kind IN ('trip','gathering') AND jsonb_typeof(data->$3) = 'array' AND data->$3 @> to_jsonb($1::int)`, [id, `{${k}}`, k, String(id)]);
   }
 }
+// Recuperar varios de la papelera de una vez (ids), o todos (all: true): para deshacer un "Borrar contactos"
+app.post('/api/contacts/restore-many', async (req, res, next) => {
+  try {
+    const ids = [...new Set((req.body?.ids || []).map(Number).filter(Boolean))].slice(0, 20000);
+    if (!req.body?.all && !ids.length) return res.status(400).json({ error: 'No elegiste contactos' });
+    const { rowCount } = req.body?.all ? await pool.query(`UPDATE items SET data = data - 'deletedAt', updated_at=now() WHERE kind='contact' AND data ? 'deletedAt'`)
+      : await pool.query(`UPDATE items SET data = data - 'deletedAt', updated_at=now() WHERE kind='contact' AND data ? 'deletedAt' AND id = ANY($1)`, [ids]);
+    res.json({ restored: rowCount });
+  } catch (e) { next(e); }
+});
 app.post('/api/contacts/:id/restore', async (req, res, next) => {
   try {
     const { rows } = await pool.query(`UPDATE items SET data = data - 'deletedAt', updated_at=now() WHERE id=$1 AND kind='contact' RETURNING *`, [+req.params.id]);

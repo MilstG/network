@@ -1299,6 +1299,39 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await vc.close();
     }
 
+    console.log('Importar eligiendo a quiénes, y borrar contactos');
+    { const vc = (n, extra = '') => `BEGIN:VCARD\nVERSION:3.0\nFN:${n}\nTEL:+54 9 11 6000 ${String(1000 + n.length * 37 + n.charCodeAt(1)).slice(-4)}\n${extra}END:VCARD\n`;
+      const people = Array.from({ length: 36 }, (_, i) => vc(`Agenda Persona ${String.fromCharCode(65 + (i % 26))}${i}`));
+      const vcf = [vc('Zeta Favorita', 'BDAY:1990-05-04\nNOTE:amiga del club\n'), vc('Plomero Juan'), vc('Yami Notas', 'NOTE:la conocí en el viaje\nEMAIL:yami@notas-e2e.com\n'), ...people].join('');
+      await p.goto(U + '#/importar'); await wait(500);
+      await p.setInputFiles('#imp-file', { name: 'agenda-grande.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await wait(800);
+      ok(await p.locator('.imp-on').count() === 39 && await p.locator('.imp-on:checked').count() === 0 && await p.locator('[data-act=impsave][disabled]').count() === 1, 'agenda grande: arrancan todos sin marcar y no se puede importar sin elegir');
+      ok(/Zeta Favorita/.test(await p.locator('.imp-on').first().locator('xpath=..').innerText()) && /Plomero Juan/.test(await p.locator('.imp-on').last().locator('xpath=..').innerText()), 'arriba los que parecen gente de verdad, al fondo lo que parece un servicio');
+      await p.click('[data-act=impsel][data-v=sug]'); await wait(200);
+      ok(await p.locator('.imp-on:checked').count() === 2 && /Importar 2 contactos/.test(await p.textContent('[data-act=impsave]')), '"Marcar sugeridos" marca a los que tienen cumpleaños, notas o más de un dato');
+      await p.fill('#imp-q', 'persona f5'); await wait(300);
+      ok(await p.locator('.imp-on').count() === 1, 'el buscador filtra la lista');
+      await p.check('.imp-on'); await p.fill('#imp-q', ''); await wait(300);
+      ok(/39 encontrados · 3 para importar/.test(await p.textContent('#imp-head')) && await p.locator('.imp-on:checked').count() === 3, 'lo marcado se mantiene al buscar');
+      const before = (await data()).contacts.length;
+      await p.click('[data-act=impsave]'); await wait(1200);
+      const d1 = await data(); const got = d1.contacts.filter((c) => ['Zeta Favorita', 'Yami Notas', 'Agenda Persona F5'].includes(c.name));
+      ok(d1.contacts.length === before + 3 && got.length === 3, 'importa solo a los 3 elegidos');
+      // borrar: los de la importación de hoy (con la confirmación escrita) y deshacer
+      await p.goto(U + '#/ajustes/datos'); await wait(600);
+      ok(await p.locator('[data-act=wipe]:has-text("Borrar contactos importados")').count() === 1, 'Tus datos tiene "Borrar contactos importados…"'); await p.click('[data-act=wipe]'); await wait(300);
+      const imported = d1.contacts.filter((c) => c.source === 'import' && !c.host).map((c) => c.id);
+      ok(await p.locator('[data-act=wipepick]').count() === 1 && /Todos los importados/.test(await p.textContent('[data-act=wipepick][data-v=imp]')), 'ofrece borrar los importados, nunca a todos tus contactos');
+      await p.click('[data-act=wipepick][data-v=imp]'); await wait(300);
+      ok(await p.locator('[data-act=wipego][disabled]').count() === 1, 'hasta escribir BORRAR no se puede borrar');
+      await p.fill('#wipe-ok', 'borrar'); await wait(100); await p.click('[data-act=wipego]'); await wait(1200);
+      { const d2 = await data(); ok(imported.length >= 3 && imported.every((id) => !d2.contacts.some((c) => c.id === id) && d2.trash.some((c) => c.id === id)) && d2.contacts.some((c) => c.id === ana.id) && d2.contacts.length === d1.contacts.length - imported.length, 'borra solo los importados (los cargados a mano quedan) y van a la papelera'); }
+      await p.click('#toast button'); await wait(1200);
+      { const d3 = await data(); ok(imported.every((id) => d3.contacts.some((c) => c.id === id)), '"Deshacer" los recupera a todos'); }
+      for (const c of got) await api('DELETE', `/api/contact/${c.id}?hard=1`);
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // Ajustes guarda el estado de las conexiones hasta recargar
+    }
+
     console.log('Idioma');
     { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await q.waitForTimeout(700); return q; };
       const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);
