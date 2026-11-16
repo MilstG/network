@@ -39,27 +39,42 @@ button:disabled{opacity:.6}
 <body>
 <main id="m">
 <h1>No quiero que me propongan</h1>
-<p>Hay gente que usa Red para llevar su red de contactos y presentar personas entre sí. Si no querés que te propongan para presentaciones, dejá tu mail o tu teléfono: si figurás en alguna red de acá, desde ahora no te van a ofrecer.</p>
+<p>Hay gente que usa Red para llevar su red de contactos y presentar personas entre sí. Si no querés que te propongan para presentaciones, dejá tu mail: te llega un link para confirmarlo y, desde ese momento, no te van a ofrecer en ninguna red de acá, ni en las instalaciones conectadas a esta.</p>
 <p>No te decimos si figurás o no. Así nadie puede usar esta página para averiguar quién conoce a quién.</p>
-<label for="v">Tu mail o tu teléfono</label>
+<label for="v">Tu mail</label>
 <textarea id="v" style="min-height:52px" autocomplete="email"></textarea>
-<div class="btns"><button class="yes" id="go">No me propongan más</button></div>
+<div class="btns"><button class="yes" id="go">No me propongan más</button><button class="no" id="undo">Quiero que me vuelvan a proponer</button></div>
 <div id="msg" role="status" aria-live="polite"></div>
+<p class="prev" style="margin-top:16px">¿Solo tenés teléfono? En cualquier link de Red que te haya llegado (para una presentación o para completar tu ficha) está la opción "No me propongan más".</p>
 </main>
 <script src="/i18n.js"></script>
 <script>if(RedI18n.lang==='en')document.write('<script src="/en.js"><\/script>')</script>
 <script>RedI18n.page()</script>
 <script>
 (function () {
-  var go = document.getElementById('go'), msg = document.getElementById('msg');
-  go.addEventListener('click', function () {
-    var v = document.getElementById('v').value.trim(); if (!v) { msg.textContent = __('Poné un mail o un teléfono'); return; }
-    go.disabled = true; msg.textContent = '';
-    fetch('/api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: v }) })
-      .then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); })
-      .then(function () { document.getElementById('m').innerHTML = `<div class="done"><h1>${__('Listo')}</h1><p>${__('Si figurabas en alguna red de acá, ya no te van a proponer.')}</p></div>`; })
-      .catch(function (err) { msg.textContent = err.message; go.disabled = false; });
-  });
+  var msg = document.getElementById('msg'), m = document.getElementById('m');
+  var done = function (h, t) { m.innerHTML = '<div class="done"><h1></h1><p></p></div>'; m.querySelector('h1').textContent = h; m.querySelector('p').textContent = t; };
+  var post = function (url, body) { return fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); return j; }); }); };
+  // llegó desde el link del mail: se confirma ahí mismo
+  var c = new URLSearchParams(location.search).get('c');
+  if (c) {
+    history.replaceState(null, '', location.pathname);
+    m.innerHTML = '<p>' + __('Confirmando…') + '</p>';
+    post('/api/public/no-ofrecer/confirm', { c: c })
+      .then(function (j) { if (j.undo) done(__('Listo'), __('Te pueden volver a proponer para presentaciones.')); else done(__('Listo'), __('Si figurabas en alguna red de acá o de una instalación conectada, ya no te van a proponer.')); })
+      .catch(function (err) { done(__('No se pudo'), err.message); });
+    return;
+  }
+  var ask = function (undo, btn) {
+    var v = document.getElementById('v').value.trim(); if (!v) { msg.textContent = __('Poné tu mail'); return; }
+    btn.disabled = true; msg.textContent = '';
+    post('/api/public/no-ofrecer', { value: v, undo: undo })
+      .then(function () { done(__('Revisá tu mail'), __('Te mandamos un link para confirmarlo. Vence en 48 horas.')); })
+      .catch(function (err) { msg.textContent = err.message; btn.disabled = false; });
+  };
+  var go = document.getElementById('go'), un = document.getElementById('undo');
+  go.addEventListener('click', function () { ask(false, go); });
+  un.addEventListener('click', function () { ask(true, un); });
 })();
 </script>
 </body>

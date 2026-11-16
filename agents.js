@@ -416,29 +416,31 @@ module.exports = function makeAgents(d) {
   const holdMs = () => (process.env.PRO_HOLD_MS != null ? +process.env.PRO_HOLD_MS : HOLD_MIN_MS + crypto.randomInt(0, HOLD_MAX_MS - HOLD_MIN_MS)); // en las pruebas, sin espera
   const SYNC_MS = process.env.PRO_SYNC_MS != null ? +process.env.PRO_SYNC_MS : 60e3; // cada cuánto se le pregunta a otra instalación por una búsqueda
   const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
-  // De a uno por clave (un solo proceso): dos pedidos a la vez de la misma persona no pasan los dos el mismo cupo, y dos
-  // respuestas sobre el mismo pedido no se pisan.
+  // De a uno por clave: dos pedidos a la vez de la misma persona no pasan los dos el mismo cupo, y dos respuestas sobre
+  // el mismo pedido no se pisan. Dentro del proceso, una cola por clave; entre procesos (varias instancias contra la misma
+  // base), además un candado de Postgres por clave (d.lock, de lib.makeLock). Sin d.lock (las pruebas sin base), solo la cola.
   const queues = new Map();
-  const serial = (key, fn) => { const prev = queues.get(key) || Promise.resolve(); const run = prev.catch(() => {}).then(fn); const tail = run.catch(() => {}); queues.set(key, tail); tail.then(() => { if (queues.get(key) === tail) queues.delete(key); }); return run; };
+  const serial = (key, fn) => { const prev = queues.get(key) || Promise.resolve(); const run = prev.catch(() => {}).then(() => (d.lock ? d.lock('agents|' + key, fn) : fn())); const tail = run.catch(() => {}); queues.set(key, tail); tail.then(() => { if (queues.get(key) === tail) queues.delete(key); }); return run; };
   const enabled = async () => (await adminSetting('pro')) !== false; // prendida salvo que quien administra la haya apagado
   const isRemote = (n) => String(n)[0] === 'r';
   const uidOf = (n) => +String(n).slice(1);
   const U = (uid) => 'u' + (+uid || 0);
-  let secret = null; const noiseSecret = async () => secret || (secret = (await adminSetting('proSecret')) || (await (async () => { const s = crypto.randomBytes(24).toString('hex'); await runAs(0, () => d.setSetting('proSecret', s)); return s; })()));
+  // Lo que se crea una sola vez (secretos, claves): se lee; si no está, se crea con el candado puesto y releyendo, así dos
+  // procesos que arrancan juntos no crean dos distintas. Después queda en memoria: no cambia.
+  const onceSetting = (key, make) => { let p = null; return () => p || (p = (async () => (await adminSetting(key)) || serial('setting:' + key, async () => { const cur = await adminSetting(key); if (cur) return cur; const v = await make(); await runAs(0, () => d.setSetting(key, v)); return v; }))().catch((e) => { p = null; throw e; })); };
+  const noiseSecret = onceSetting('proSecret', () => crypto.randomBytes(24).toString('hex'));
 
   // la clave con la que esta instalación firma los recibos (se crea una vez)
-  let rkey = null;
-  const receiptKey = async () => rkey || (rkey = (await adminSetting('receiptKey')) || (await (async () => {
-    const k = crypto.generateKeyPairSync('ed25519'); const v = { pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }), at: new Date().toISOString() };
-    await runAs(0, () => d.setSetting('receiptKey', v)); return v;
-  })()));
+  const receiptKey = onceSetting('receiptKey', () => { const k = crypto.generateKeyPairSync('ed25519'); return { pub: k.publicKey.export({ type: 'spki', format: 'pem' }), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }), at: new Date().toISOString() }; });
   // La clave con la que esta instalación firma lo que le manda a otras. Se puede renovar: quedan guardadas las anteriores
   // que algún vínculo todavía conoce, para avisarle del cambio firmando con esa.
-  let fkeys = null;
-  const saveFedKeys = async (v) => { await runAs(0, () => d.setSetting('fedKeys', v)); fkeys = Promise.resolve(v); return v; };
-  const fedKeys = () => fkeys || (fkeys = (async () => (await adminSetting('fedKeys')) || (await (async () => { const k = newKeyPair(); const kid = keyId(k.pub); const v = { cur: kid, keys: { [kid]: { ...k, at: new Date().toISOString() } } }; await runAs(0, () => d.setSetting('fedKeys', v)); return v; })()))().catch((e) => { fkeys = null; throw e; })); // se recuerda la promesa: dos primeras llamadas a la vez no crean dos claves
-  async function rotateKey() {
-    const prev = await fedKeys(); const k = newKeyPair(); const kid = keyId(k.pub);
+  // Se lee cada vez (una consulta): otro proceso puede haberla renovado. Se crea con el candado puesto, releyendo.
+  const saveFedKeys = async (v) => { await runAs(0, () => d.setSetting('fedKeys', v)); return v; };
+  const newFedKeys = () => { const k = newKeyPair(); const kid = keyId(k.pub); return { cur: kid, keys: { [kid]: { ...k, at: new Date().toISOString() } } }; };
+  const fedKeys = async () => (await adminSetting('fedKeys')) || serial('fedKeys', async () => (await adminSetting('fedKeys')) || saveFedKeys(newFedKeys()));
+  const rotateKey = () => serial('fedKeys', rotateKeyNow);
+  async function rotateKeyNow() {
+    const prev = (await adminSetting('fedKeys')) || newFedKeys(); const k = newKeyPair(); const kid = keyId(k.pub);
     const used = new Set([kid, prev.cur, ...(await links()).map((l) => l.sig && l.sig.sentKid).filter(Boolean)]); // prev.cur: un vínculo puede estar anotándola justo ahora
     const keys = { ...prev.keys, [kid]: { ...k, at: new Date().toISOString() } }; Object.keys(keys).forEach((x) => { if (!used.has(x)) delete keys[x]; });
     await saveFedKeys({ cur: kid, keys }); return { ok: true, kid };
@@ -574,6 +576,88 @@ module.exports = function makeAgents(d) {
     return ok.length ? { ...shownOf(ok), own: ok.filter((p) => checkedOurs.has(p.id)).length } : null;
   }
   const receiptsOf = async (node) => (await rowsOf('receipt')).filter((r) => (r.parties || []).includes(node)).sort((a, b) => b.id - a.id).map((r) => { const text = withCountersigs(r.text, r.cs); const signed = countersigned(r.payload, text); return { id: r.id, ...r.payload, text, ...(signed ? { signed } : {}), ...(r.from ? { foreign: r.from } : {}) }; }); // foreign: lo firmó otra instalación (la de quien presentó)
+
+  // --- lo que comparten los procesos: firmas ya vistas y cuentas por ventana de tiempo (tablas propias, fuera de items) ---
+  let tablesP = null;
+  const tables = () => tablesP || (tablesP = (async () => {
+    for (let i = 0; i < 3; i++) {
+      try { await gq(`CREATE TABLE IF NOT EXISTS fed_seen (id TEXT PRIMARY KEY, exp TIMESTAMPTZ NOT NULL); CREATE TABLE IF NOT EXISTS fed_rate (k TEXT NOT NULL, win BIGINT NOT NULL, n INT NOT NULL DEFAULT 0, exp TIMESTAMPTZ NOT NULL, PRIMARY KEY (k, win)); CREATE INDEX IF NOT EXISTS items_optout_v ON items((data->>'v')) WHERE kind='optout'`); return; }
+      catch (e) { if (i === 2 || !['23505', '42P07'].includes(e.code)) throw e; } // otro proceso las estaba creando al mismo tiempo
+    }
+  })().catch((e) => { tablesP = null; throw e; }));
+  // ¿es la primera vez que llega esta firma? Una fila por firma: entre dos procesos, gana uno solo
+  const firstSeen = async (sig) => { await tables(); const id = crypto.createHash('sha256').update(String(sig)).digest('hex'); return (await gq(`INSERT INTO fed_seen(id, exp) VALUES ($1, now() + make_interval(secs => $2)) ON CONFLICT (id) DO NOTHING RETURNING id`, [id, 2 * SIG_WINDOW_S])).rows.length === 1; };
+  // suma n a la cuenta de k en la ventana actual (de winMs); → true si pasó el tope. La ventana va en la clave.
+  async function rateHit(k, winMs, max, n = 1) { await tables(); const win = Math.floor(Date.now() / winMs); return (await gq(`INSERT INTO fed_rate(k, win, n, exp) VALUES ($1, $2, $3, now() + make_interval(secs => $4)) ON CONFLICT (k, win) DO UPDATE SET n = fed_rate.n + EXCLUDED.n RETURNING n`, [k + '|' + winMs, win, n, (2 * winMs) / 1000])).rows[0].n > max; }
+  const pruneShared = async () => { await tables(); await gq(`DELETE FROM fed_seen WHERE exp < now()`); await gq(`DELETE FROM fed_rate WHERE exp < now()`); };
+
+  // ---------- "no me propongan": el registro de esta instalación y la consulta a ciegas a otras (SPEC §5.11) ----------
+  // Quien pidió que no lo propongan queda acá como el valor de una función con clave de sus teléfonos y mails: sin la
+  // clave no se puede saber de quién es. Otra instalación vinculada que está por presentar a alguien pregunta a ciegas
+  // (no dice a quién) y compara con lo que esta publica. Las entradas se suman desde un link de la persona o con su mail
+  // confirmado, y se sacan solo con el mail confirmado: quien armó un link también lo tiene, y sacar no es restringir.
+  const optoutKey = onceSetting('optoutKey', () => wpp.newOptoutKey());
+  const keysOfContact = (c) => (c ? wpp.claimKeysOf({ phones: core.phonesOf(c), emails: core.emailsOf(c) }) : []);
+  const optVals = async (keys) => { const k = await optoutKey(); return [...new Set(keys)].map((x) => wpp.optoutOf(k.priv, x)); };
+  async function optoutAdd(keys, by) {
+    if (!keys || !keys.length) return 0; await tables(); const vs = await optVals(keys);
+    return serial('optout', async () => { const have = new Set((await gq(`SELECT data->>'v' AS v FROM items WHERE kind='optout' AND data->>'v' = ANY($1)`, [vs])).rows.map((r) => r.v)); let n = 0; for (const v of vs) if (!have.has(v)) { await create('optout', { v, by: String(by || ''), at: new Date().toISOString() }); n++; } return n; });
+  }
+  async function optoutRemove(keys) { if (!keys || !keys.length) return 0; await tables(); return (await gq(`DELETE FROM items WHERE kind='optout' AND data->>'v' = ANY($1)`, [await optVals(keys)])).rowCount || 0; }
+  const optedOutHere = async (keys) => { if (!keys || !keys.length) return false; await tables(); return (await gq(`SELECT 1 FROM items WHERE kind='optout' AND data->>'v' = ANY($1) LIMIT 1`, [await optVals(keys)])).rows.length > 0; };
+  const OPTOUT_SET_MAX = 20000, OPTOUT_EVAL_DAY = 200, OPTOUT_SET_MS = 6 * 3600e3;
+  // lo que se publica a las instalaciones vinculadas: la clave pública y el conjunto (nada que se pueda leer sin la clave)
+  async function fedOptout(link) {
+    if (link.guest) throw fail('No existe', 404); const k = await optoutKey(); await tables();
+    const set = (await gq(`SELECT data->>'v' AS v FROM items WHERE kind='optout' ORDER BY id DESC LIMIT ${OPTOUT_SET_MAX}`)).rows.map((r) => r.v);
+    return { key: k.pub, set, at: new Date().toISOString() };
+  }
+  // evaluar valores cegados: de a 10, con un tope por vínculo y por día (cada valor podría ser un teléfono adivinado)
+  async function fedOptoutEval(link, b) {
+    if (link.guest) throw fail('No existe', 404); const list = b && Array.isArray(b.b) ? b.b : null;
+    if (!list || !list.length || list.length > wpp.OPTOUT_MAX) throw fail('Pedido inválido.');
+    if (await rateHit('optout-eval:' + link.id, 864e5, OPTOUT_EVAL_DAY, list.length)) throw fail('Demasiadas consultas por hoy.', 429);
+    return { s: wpp.optoutEval((await optoutKey()).priv, list) };
+  }
+  // lo que publicó cada instalación vinculada, por unas horas (si no se pudo leer, se vuelve a probar a la media hora)
+  const optSets = new Map();
+  async function remoteOptSet(l) {
+    const url = normAud(l.url); const hit = optSets.get(url); if (hit && Date.now() < hit.until) return hit;
+    let v = null;
+    try { const r = await fed(l, 'GET', '/optout'); const key = wpp.optoutJwk(r && r.key); if (key && Array.isArray(r.set)) v = { key, set: new Set(r.set.filter((x) => typeof x === 'string' && x.length < 64).slice(0, OPTOUT_SET_MAX)) }; }
+    catch (e) { console.error('red de agentes: no pude leer quiénes pidieron no ser propuestos en otra red:', e.message); }
+    const out = { ...(v || { key: null, set: new Set() }), until: Date.now() + (v ? OPTOUT_SET_MS : 30 * 60e3) }; optSets.set(url, out); return out;
+  }
+  // ¿pidió en alguna instalación vinculada que no la propongan? Se pregunta solo cuando alguien está por presentarla, a
+  // las que publican algo, y sin decir quién es. Si una no contesta, no frena la presentación (queda en el log).
+  async function optedOutElsewhere(keys) {
+    if (!keys || !keys.length) return false; const seen = new Set();
+    const ls = (await links()).filter((l) => { if (l.status !== 'activo' || l.guest || !l.url) return false; const u = normAud(l.url); if (seen.has(u)) return false; seen.add(u); return true; });
+    const hits = await Promise.all(ls.map(async (l) => {
+      const card = await peerCard(l); if (!card || !supportsIn(card, 'optout-lookup')) return false;
+      const s = await remoteOptSet(l); if (!s.key || !s.set.size) return false;
+      const st = keys.slice(0, wpp.OPTOUT_MAX).map((x) => wpp.optoutBlind(s.key, x));
+      try { const r = await fed(l, 'POST', '/optout/eval', { b: st.map((x) => x.b) }); const out = r && Array.isArray(r.s) ? r.s : []; return st.some((x, i) => { const v = wpp.optoutFinish(s.key, x, out[i]); return !!v && s.set.has(v); }); }
+      catch (e) { console.error('red de agentes: consulta a ciegas', e.message); return false; }
+    }));
+    return hits.some(Boolean);
+  }
+  // ¿se la puede presentar? Lo de acá y lo de las instalaciones vinculadas. Si no, queda marcada para no volver a ofrecerla.
+  async function optoutGate(uid, contactId) {
+    const c = await runAs(uid, async () => (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [+contactId])).rows[0]?.data); const keys = keysOfContact(c);
+    if (!(await optedOutHere(keys)) && !(await optedOutElsewhere(keys))) return true;
+    await runAs(uid, () => pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [+contactId]));
+    return false;
+  }
+  // Una vez por día: los contactos cargados después de que la persona lo pidió también quedan sin ofrecer
+  async function applyOptouts() {
+    await tables(); if (!(await gq(`SELECT 1 FROM items WHERE kind='optout' LIMIT 1`)).rows.length) return 0; let n = 0;
+    for (const uid of [0, ...(await allUsers()).filter((u) => u.status === 'active').map((u) => u.id)]) await runAs(uid, async () => {
+      const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND NOT (data ? 'noOffer')`);
+      for (const r of rows) if (await optedOutHere(keysOfContact(r.data))) { await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); n++; }
+    }).catch((e) => console.error('red de agentes: no me propongan', uid, e.message));
+    return n;
+  }
 
   // --- lo común a todas las redes ---
   const rowsOf = async (kind) => (await gq(`SELECT id, data, created_at FROM items WHERE kind=$1 ORDER BY id`, [kind])).rows.map((r) => ({ id: r.id, ...r.data }));
@@ -1081,6 +1165,8 @@ module.exports = function makeAgents(d) {
   }
   // Al aceptar, la presentación se arma en la Red de quien presenta y sigue como cualquier intro (mensaje, link para responder, seguimiento)
   async function makeIntro(uid, q, o, cand, ctx) {
+    // antes de que le llegue nada: si pidió (acá o en una instalación vinculada) que no la propongan, no se la presenta
+    if (!(await optoutGate(uid, cand))) throw fail('Esta persona pidió que no la propongan para presentaciones. Elegí a otra.', 409);
     const hop2 = (o.via || []).length > 0; const viaNode = hop2 ? o.via[o.via.length - 1] : q.from;
     const viaContact = await contactFor(uid, viaNode, ctx.P);
     let asker = q.behalf || hop2 ? null : viaContact; // quien busca ya es contacto: se usa ese
@@ -1228,7 +1314,10 @@ module.exports = function makeAgents(d) {
     await gq(`DELETE FROM items WHERE kind='signal' AND created_at < now() - interval '100 days'`);
     await gq(`DELETE FROM items WHERE kind='quest' AND data->>'from' LIKE 'r%' AND created_at < now() - interval '180 days'`); // los pedidos de otras redes no se guardan para siempre
     await gq(`DELETE FROM items WHERE kind='tripshare' AND data->>'to' < $1`, [localDate()]);
+    await pruneShared().catch((e) => console.error('red de agentes: limpieza de firmas y cuentas', e.message));
+    if (Date.now() - optoutSweptAt > 864e5) { optoutSweptAt = Date.now(); await applyOptouts().catch((e) => console.error('red de agentes: no me propongan', e.message)); }
   }
+  let optoutSweptAt = 0;
 
   // ---------- vínculos entre instalaciones ----------
   // Dos personas que usan Red en servidores distintos conectan a sus agentes: una genera un código, la otra lo pega.
@@ -1310,15 +1399,14 @@ module.exports = function makeAgents(d) {
   }
   // Un pedido firmado: se busca el vínculo por el nombre que trae y se comprueba la firma con la clave de ese vínculo
   // (o con la anterior, mientras no se haya visto la nueva). Una misma firma no sirve dos veces.
-  const seenSigs = new Map(); const viaPrev = new WeakSet(); // viaPrev: los vínculos cuyo pedido pasó solo con la clave anterior
+  const viaPrev = new WeakSet(); // viaPrev: los vínculos cuyo pedido pasó solo con la clave anterior
   async function linkBySignature({ method, urls, raw, headers }) {
     const h = String((headers || {})['wpp-link'] || ''); if (!HANDLE.test(h)) return null;
     const l = (await links()).find((x) => (x.status === 'activo' || x.status === 'esperando') && x.sig && x.sig.in === h); if (!l) return null;
     let v = verifyRequest(l.sig.peerKey, { method, urls, body: raw, headers }); const viaNew = !!v;
     if (!v && l.sig.prevKey) v = verifyRequest(l.sig.prevKey, { method, urls, body: raw, headers });
     if (!v) return null;
-    const now = Date.now(); for (const [k, t] of seenSigs) if (t < now) seenSigs.delete(k);
-    const id = Buffer.from(v.sig, 'base64').toString('hex'); if (seenSigs.has(id)) return null; seenSigs.set(id, now + 2 * SIG_WINDOW_S * 1000);
+    if (!(await firstSeen(v.sig))) return null; // ya llegó una vez (a este proceso o a otro, antes o después de reiniciar)
     // llegó firmado: desde acá el secreto ya no vale ni se usa, y la clave anterior tampoco si firmó con la nueva
     let link = l;
     if (l.inHash || l.out || l.sigIn || l.sig.pending || l.status === 'esperando' || (viaNew && l.sig.prevKey)) link = await withLink(l.id, (x) => { delete x.inHash; delete x.out; delete x.sigIn; x.status = 'activo'; if (x.sig) { delete x.sig.pending; if (viaNew) delete x.sig.prevKey; } });
@@ -1540,10 +1628,11 @@ module.exports = function makeAgents(d) {
   // --- la puerta: agentes de afuera ---
   // La clave del agente de cada uno (se crea la primera vez que hace falta). Va en su tarjeta, y ata a esa persona las
   // credenciales que muestra.
-  const agentKey = (node) => runAs(uidOf(node), async () => (await getSetting('agentKey')) || (await (async () => {
+  const agentKey = (node) => runAs(uidOf(node), async () => (await getSetting('agentKey')) || serial('agentKey:' + U(uidOf(node)), () => runAs(uidOf(node), async () => {
+    const cur = await getSetting('agentKey'); if (cur) return cur; // otro proceso la creó mientras se esperaba el candado
     const k = crypto.generateKeyPairSync('ed25519'); const v = { pub: b64u(rawPub(k.publicKey.export({ type: 'spki', format: 'pem' }))), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }), at: new Date().toISOString() };
     await d.setSetting('agentKey', v); return v;
-  })()));
+  })));
   async function newDoor(uid, name0) {
     const name = String(name0 || '').trim().replace(/\s+/g, ' ').slice(0, 80); if (name.length < 2) throw fail('Contá de quién es el agente.');
     if ((await links()).filter((l) => +l.owner === uid && l.guest).length >= DOOR_MAX) throw fail(`Podés tener hasta ${DOOR_MAX} puertas abiertas. Cerrá alguna para abrir otra.`, 409);
@@ -1698,7 +1787,7 @@ module.exports = function makeAgents(d) {
   };
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? withCountersigs(r.text, r.cs) : ''; };
-  return { touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
+  return { optoutAdd, optoutRemove, optedOutHere, keysOfContact, fedOptout, fedOptoutEval, rateHit, touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
     jwkSet, newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o, reveal) => pickS('r' + link.id, (await questOf(link, q)).id, o, link.guest ? null : reveal), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),

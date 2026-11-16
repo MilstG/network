@@ -38,6 +38,10 @@ const pg = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : undefined,
 });
+// Candados entre procesos (varias instancias contra la misma base): conexiones aparte, así lo que corre con un candado
+// puesto nunca espera una conexión que tiene tomada otro candado. Ver lib.makeLock.
+const lockPg = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSL === 'true' ? { rejectUnauthorized: false } : undefined, max: +process.env.LOCK_POOL || 25 });
+const dbLock = lib.makeLock(lockPg);
 // ---------- de quién es cada pedido ----------
 // uid 0 = el dueño (esquema public); uid N = el invitado N (esquema uN).
 const als = new AsyncLocalStorage();
@@ -402,6 +406,7 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
       await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "lo pidió desde un link"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [+o.d[o.side]]);
       // vale para todas las redes de esta instalación que la tienen con el mismo teléfono o mail, como /no-ofrecer
       const me = (await pool.query(`SELECT data FROM items WHERE id=$1 AND kind='contact'`, [+o.d[o.side]])).rows[0]?.data;
+      if (me) await runAs(0, () => agents.optoutAdd(agents.keysOfContact(me), 'link')).catch((e) => console.error('no me propongan', e.message)); // para los que se carguen después y para las instalaciones vinculadas
       if (me) await eachClaimMatch(claimHashes(me), { uid: uidNow(), id: +o.d[o.side] }, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });
     }
     if (req.body?.countersign != null) { // la persona presentada firma el recibo con su propia clave: solo si dijo que le sirvió
@@ -1058,7 +1063,7 @@ const fedAuth = (handler) => async (req, res) => {
       : agents.linkByBearer((String(req.headers.authorization || '').match(/^Bearer\s+(\S+)/i) || [])[1])));
     if (!link) return res.status(401).json({ error: 'Vínculo inválido', code: 'invalid_link' });
     req.fedSigned = signed;
-    if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
+    if (await runAs(0, () => agents.rateHit('fedlink:' + link.id, 3600e3, 600))) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
     // a quien habla 1.0 se le contesta con los valores del protocolo (en inglés); a una instalación de antes, y a una
     // puerta que no dice versión, como siempre
@@ -1079,20 +1084,56 @@ app.post('/api/fed/confirm', fedAuth(() => ({ ok: true })));
 app.post('/api/fed/rotate', fedAuth((link, req) => agents.fedRotate(link, req.body || {}, !!req.fedSigned))); // pasar el vínculo a firmas, o avisar que la clave se renovó // la otra instalación confirmó la conexión (el vínculo se activa al llegar esta llamada)
 app.post('/api/fed/quest/:id/close', fedAuth((link, req) => agents.fedClose(link, req.params.id))); // quien buscaba dejó de buscar
 app.post('/api/fed/unlink', fedAuth((link) => agents.fedUnlink(link))); // la otra instalación cortó el vínculo
+// quiénes pidieron no ser propuestos, sin que se pueda leer quiénes son, y la consulta a ciegas (SPEC §5.11)
+app.get('/api/fed/optout', fedAuth((link) => agents.fedOptout(link)));
+app.post('/api/fed/optout/eval', fedAuth((link, req) => agents.fedOptoutEval(link, req.body || {})));
 // Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
 // No se le contesta si figura o no (sería una forma de averiguar quién está en la red de quién).
 app.get('/no-ofrecer', (req, res) => res.sendFile(path.join(__dirname, 'public', 'no-ofrecer.html')));
+// "No me propongan" (/no-ofrecer). Se pide con el mail y vale cuando la persona abre el link que le llega: si no,
+// cualquiera podría sacar a cualquiera de las presentaciones escribiendo su mail o su teléfono. Un teléfono no se puede
+// comprobar desde acá; para eso está "No me propongan más" en los links de Red que le llegan a esa persona (una
+// presentación, completar su ficha). Lo confirmado queda en el registro (agents.optoutAdd): vale también para los
+// contactos que se carguen después y, sin decir quién es, para las instalaciones vinculadas. Con el mismo mail se puede
+// volver atrás.
+const OPTOUT_REQ_HOURS = 48;
+const OPTOUT_PHONE = 'Un teléfono no se puede comprobar desde acá. Si te llegó un link de Red (para una presentación o para completar tu ficha), ahí podés pedir que no te propongan más.';
 app.post('/api/public/no-ofrecer', async (req, res, next) => {
   try {
     if (limited(req, 'noofrecer', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
-    const v = String(req.body?.value || '').trim().toLowerCase(); const mail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v) ? 'e:' + v : null; const ph = core.digits(v).length >= 8 ? 'p:' + core.digits(v).slice(-8) : null;
-    if (!mail && !ph) return res.status(400).json({ error: 'Poné un mail o un teléfono' });
-    for (const uid of await tenantIds()) await runAs(uid, async () => {
-      const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt')`);
-      const hit = rows.filter((r) => contactKeys(r.data).includes(mail || ph)).map((r) => r.id);
-      if (hit.length) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id = ANY($1)`, [hit]);
-    });
-    res.json({ ok: true });
+    const v = String(req.body?.value || '').trim().toLowerCase().slice(0, 200); const undo = req.body?.undo === true;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v)) return res.status(400).json(core.digits(v).length >= 8 ? { error: OPTOUT_PHONE, code: 'phone_needs_link' } : { error: 'Poné tu mail', code: 'bad_request' });
+    if (!(await resetMailOn())) return res.status(503).json({ error: 'Este servidor no manda mails, así que no puede comprobar que el mail es tuyo. Si te llegó un link de Red, ahí podés pedir que no te propongan más.', code: 'no_mail' });
+    res.json({ ok: true, sent: true }); // lo mismo figure o no en alguna red: desde afuera no se puede saber quién está
+    if (limited({ ip: v }, 'noofrecer-mail', 3, 864e5)) return; // a un mismo mail, como mucho tres por día
+    try {
+      const token = crypto.randomBytes(18).toString('base64url'); const now = Date.now();
+      await gq(`DELETE FROM items WHERE kind='optoutreq' AND data->>'exp' < $1`, [new Date(now).toISOString()]);
+      await gq(`INSERT INTO items(kind, data) VALUES ('optoutreq', $1)`, [{ hash: sha256(token), email: v, undo, exp: new Date(now + OPTOUT_REQ_HOURS * 3600e3).toISOString() }]);
+      const t = i18n.to(langOf(req)); const link = (await appOrigin()) + '/no-ofrecer?c=' + token;
+      await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || v, to: v,
+        subject: 'Red · ' + t(undo ? 'Confirmá que te pueden volver a proponer' : 'Confirmá que no querés que te propongan'),
+        text: undo ? t('Pediste que te puedan volver a proponer para presentaciones. Para confirmarlo, abrí este link:\n\n{0}\n\nVence en {1} horas. Si no fuiste vos, no hagas nada.', link, OPTOUT_REQ_HOURS)
+          : t('Pediste que no te propongan para presentaciones. Para confirmarlo, abrí este link:\n\n{0}\n\nVence en {1} horas. Si no fuiste vos, no hagas nada: no cambia nada.', link, OPTOUT_REQ_HOURS) });
+    } catch (e) { console.error('no me propongan: mail', e.message); }
+  } catch (e) { next(e); }
+});
+app.post('/api/public/no-ofrecer/confirm', async (req, res, next) => {
+  try {
+    if (limited(req, 'noofrecer-ok', 20, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const c = String(req.body?.c || ''); const gone = () => res.status(404).json({ error: 'Este link ya no sirve. Pedilo de nuevo.' });
+    if (!/^[A-Za-z0-9_-]{20,40}$/.test(c)) return gone();
+    const row = (await gq(`DELETE FROM items WHERE kind='optoutreq' AND data->>'hash'=$1 RETURNING data`, [sha256(c)])).rows[0]?.data; // sirve una sola vez
+    if (!row || !row.email || !(Date.parse(row.exp) > Date.now())) return gone();
+    const key = 'e:' + row.email; const hs = [sha256('claim|' + key)];
+    if (row.undo) {
+      await runAs(0, () => agents.optoutRemove([key]));
+      await eachClaimMatch(hs, null, async (r) => { if (!r.data.noOffer || r.data.noOfferBy !== 'pedido propio') return; const o = { ...r.data }; delete o.noOffer; delete o.noOfferBy; await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, o]); });
+    } else {
+      await runAs(0, () => agents.optoutAdd([key], 'mail'));
+      await eachClaimMatch(hs, null, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });
+    }
+    res.json({ ok: true, undo: !!row.undo });
   } catch (e) { next(e); }
 });
 
@@ -1191,6 +1232,8 @@ app.post('/api/public/ficha/:token', asTenant(byClaim, async (req, res, next) =>
     if (!profile.canHelp && !profile.seeks && !profile.interests && !profile.noOffer) return res.status(400).json({ error: 'Contá al menos qué hacés o qué buscás' });
     const at = new Date().toISOString();
     await applySelfTo({ id: c.id, data: c.d }, profile, at);
+    // "no me propongan" desde su ficha: también al registro. Desde una ficha no se saca: quien la armó también tiene el link.
+    if (profile.noOffer) await runAs(0, () => agents.optoutAdd(agents.keysOfContact(c.d), 'ficha')).catch((e) => console.error('no me propongan', e.message));
     if (hs.length) {
       const old = await sharedClaims(hs);
       if (req.body?.share === false) await gq(`DELETE FROM items WHERE kind='claim' AND data->'keys' ?| $1::text[]`, [hs]);
@@ -1930,7 +1973,7 @@ async function mailDecision(uid, payload, linkPath) {
 }
 // El mail de cada uno: se le pasa a quien lo busca solo si dice que sí (red de agentes, "puedo ayudar yo")
 const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : process.env.BACKUP_EMAIL || ((await runAs(0, () => getSetting('myEmails'))) || [])[0] || '');
-agents = makeAgents({ gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id),
+agents = makeAgents({ lock: dbLock, gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id),
   // el nombre de una comunidad: la de quien administra (0: el de su último link de comunidad) o la que creó un miembro
   commName: async (id) => (+id ? (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND id=$1 AND (data->>'community')::boolean IS TRUE`, [+id])).rows[0]?.name : (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner') ORDER BY id DESC LIMIT 1`)).rows[0]?.name) || (+id ? '' : await (async () => { const n = await adminSetting('myName'); return n ? 'Comunidad de ' + n : 'Comunidad'; })()), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
 // Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
@@ -3317,7 +3360,9 @@ async function todayItems(date) {
 // las tareas periódicas corren una vez por cada red (la del dueño y la de cada invitado activo)
 // Una vuelta a la vez: si la anterior no terminó (una red lenta, muchas cuentas), esta se saltea en vez de encimarse
 let ticking = false;
-async function tickAll() { if (ticking) return; ticking = true; try { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); } catch (e) { console.error('tick', e.message); } finally { ticking = false; } }
+// Lo de fondo corre en un solo proceso a la vez: con dos instancias, los avisos no salen dos veces ni las búsquedas en pie
+// preguntan de más. Si otro proceso está en una vuelta, esta se saltea.
+async function tickAll() { if (ticking) return; ticking = true; try { await dbLock.try('tick', async () => { for (const uid of await tenantIds()) await runAs(uid, tick); await runAs(0, () => agents.tick()); }); } catch (e) { console.error('tick', e.message); } finally { ticking = false; } }
 async function tick() {
   try {
     const ts = tstate();

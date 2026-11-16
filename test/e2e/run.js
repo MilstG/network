@@ -1016,7 +1016,20 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
         await dropQuests('una persona que sepa de cetrería'); await sql(`DELETE FROM items WHERE kind='quest' AND data->>'from' = 'u999'`);
         await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
-      ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
+      { const nf = (path, b) => fetch(U + 'api/public/no-ofrecer' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+        const ph = await nf('', { value: '11 5555-0300' }); const phj = await ph.json();
+        ok(ph.status === 400 && phj.code === 'phone_needs_link' && !(await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer, 'un teléfono escrito en /no-ofrecer no saca a nadie: no se puede comprobar que es de quien lo escribe');
+        const nm = await nf('', { value: 'olga.opt@example.com' }); ok(nm.status === 503 && (await nm.json()).code === 'no_mail', 'un mail tampoco, si el servidor no puede mandar el link para confirmarlo');
+        const olga = (await msend('POST', '/api/contact', { name: 'Olga Optout', closeness: 3, methods: [{ type: 'email', value: 'Olga.Opt@example.com' }] })).body;
+        // el link que le llegaría por mail (acá, la fila que deja el pedido): sirve una vez y vale en todas las redes que la tienen con ese mail
+        const req = async (undo) => { const tok = crypto.randomBytes(18).toString('base64url'); await dbq(`INSERT INTO items(kind, data) VALUES ('optoutreq', $1)`, [{ hash: crypto.createHash('sha256').update(tok).digest('hex'), email: 'olga.opt@example.com', undo, exp: new Date(Date.now() + 3600e3).toISOString() }]); return tok; };
+        const reg = async () => +(await dbq(`SELECT count(*)::int AS n FROM items WHERE kind='optout'`)).rows[0].n; const before = await reg();
+        const t1 = await req(false); const c1 = await nf('/confirm', { c: t1 });
+        ok(c1.status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.id === olga.id).noOffer === true && (await reg()) === before + 1, 'con el link del mail, no la proponen más (y queda en el registro, sin su mail)');
+        ok((await nf('/confirm', { c: t1 })).status === 404, 'el link de confirmación sirve una sola vez');
+        ok(!JSON.stringify((await dbq(`SELECT data FROM items WHERE kind='optout'`)).rows).includes('olga'), 'el registro no guarda el mail');
+        ok((await nf('/confirm', { c: await req(true) })).status === 200 && !(await mget('/api/all')).body.contacts.find((c) => c.id === olga.id).noOffer && (await reg()) === before, 'con el mismo mail confirmado, puede volver atrás');
+        await msend('DELETE', '/api/contact/' + olga.id); }
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await idle();
       const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
