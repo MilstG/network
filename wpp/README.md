@@ -19,6 +19,18 @@ Node 20.
 | `docs/` | [Implementing the protocol](docs/implementing.md); [for people who run a community](docs/for-communities.md). |
 | `bin/wpp.js` | The command line for all of the above. |
 
+## Where this stands
+
+- **1.0 release candidate 1.** The wire format is frozen for 1.0 unless an implementer finds a defect.
+- **Two implementations, by the same author.** The reference application and `peer.js`. They share the signing
+  code in `index.js`; a fully independent implementation would write its own against `vectors.json`.
+- **Three bindings.** HTTP between installations; MCP, for an outside assistant through a door and for a node's
+  own owner (`mcp.js`); and A2A 1.0 at every door.
+- **Not reviewed from outside.** The signed formats were checked against the published specifications, not by a
+  cryptographer.
+- **Still to do for a 1.0 final:** an implementation by someone else, and a JSON-LD context for the credential
+  terms (SPEC §5.10).
+
 ## Check a receipt
 
 ```bash
@@ -145,6 +157,70 @@ docker run -p 8787:8787 -e WPP_ORIGIN=https://sandbox.example -e WPP_STATE=/data
 
 The container runs as an unprivileged user. If the volume is not writable by it, the node says so in its log and
 keeps working from memory.
+
+### On a host that builds from the repository (Railway and similar)
+
+The host's screens change, so take the names as approximate.
+
+1. Add a new service from this repository, separate from the application's.
+2. Set its root directory to `wpp`, so that it builds from `wpp/Dockerfile`.
+3. Set `WPP_ORIGIN` to the public https address the service will have. The node refuses to start without it.
+4. Give the service that address (a generated domain or your own). It has to match `WPP_ORIGIN` exactly.
+5. Open the address: the page should load, and "Get a pairing code" should return a code.
+
+The repository's `railway.json` belongs to the application: it sets `npm start` and a health check on `/api/me`.
+If the new service picks those up, override them: no start command (the Dockerfile has it), and
+`/.well-known/wpp.json` as the health check. No database and no other variable is needed.
+
+## Publish the package
+
+The package is `warm-path-protocol` (`package.json`), and its MCP registry name is
+`io.github.MilstG/warm-path-protocol` (`server.json` and `mcpName`). Publishing is two steps, in this order,
+because the registry confirms ownership by reading `mcpName` from the npm package.
+
+Before the first release, check that the npm name is free (an error saying it was not found means it is):
+
+```bash
+npm view warm-path-protocol name
+```
+
+Everything listed under `files` in `package.json` becomes public on npm, whether or not the repository is.
+From `wpp/`, see exactly what would be published:
+
+```bash
+npm pack --dry-run
+```
+
+```bash
+npm login
+```
+
+```bash
+npm publish --access public
+```
+
+Then the MCP registry, still from `wpp/`, with the registry's `mcp-publisher` tool (install it as the registry's
+quickstart says; the registry is in preview and its commands may have changed):
+
+```bash
+mcp-publisher validate
+```
+
+```bash
+mcp-publisher login github
+```
+
+```bash
+mcp-publisher publish
+```
+
+With GitHub login the registry only accepts names under your own GitHub user, so the name has to match it.
+For a later release, bump the version in both `package.json` and `server.json` (a unit test in the repository
+fails if they differ), publish to npm, then publish to the registry again. `server.json` has no link to the
+source while the repository is private; add one and republish once it is public.
+
+Until the package is on npm, every `npx -p warm-path-protocol wpp …` command in these pages is
+`node wpp/bin/wpp.js …` from a checkout, and `npx warm-path-protocol` is `node wpp/bin/mcp.js`.
 
 ## What the node does not do
 

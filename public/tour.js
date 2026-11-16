@@ -22,6 +22,7 @@
     { at: 'agentes', pro: true, el: () => q('#pro-week'), title: __('Lo que hizo tu agente'), text: __('Cada semana ves cuántas veces le preguntaron, qué caminos ofreció y qué presentaciones salieron. Solo lo ves vos.') },
     { at: 'hoy', el: () => q('.fab') || q('.nav-add'), title: __('Todo se carga desde acá'), text: __('Un contacto, un encuentro, un pendiente o un pedido: siempre desde el botón de agregar.') },
     { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Armá tu red" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro.'), end: true },
+    { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Armá tu red" te lleva en unos 10 minutos: traer tu agenda, completar a tus 5 más cercanos y contar un encuentro. Con eso tu agente ya tiene a quién ofrecer, y le podés pedir tu primer camino.'), end: true, agent: true },
     { title: __('Ahora, con tu gente'), text: __('Eso es lo principal. La guía "Tu agente en un minuto" te lleva: traer tu agenda, contar qué hacen tus más cercanos, pedir tu primera presentación y contar en qué podés ayudar vos.'), end: true, focus: true },
   ];
   let STEPS = ALL, starting = false, i = -1, $t = null, target = null, loaded = false, busy = false;
@@ -58,7 +59,7 @@
     if ($t || starting) return; starting = true;
     const pro = !!(window.RedPro && window.RedPro.on()); // la red de agentes solo está con PRO
     const focused = pro && !!(S.me && (S.me.community || S.me.hosted)); // la app enfocada no tiene Dinámicas ni Ideas, y su guía es otra
-    STEPS = ALL.filter((s) => (!s.ai || S.ai) && (!s.pro || pro) && !(focused && ['dinamicas', 'ideas'].includes(s.at)) && (s.end ? !!s.focus === focused : true)); // el copiloto solo está con IA
+    STEPS = ALL.filter((s) => (!s.ai || S.ai) && (!s.pro || pro) && !(focused && ['dinamicas', 'ideas'].includes(s.at)) && (s.end ? (s.focus ? focused : s.agent ? pro && !focused : !pro) : true)); // el copiloto solo está con IA; el cierre nombra la guía que le toca a cada uno
     // Sin gente propia, el recorrido va sobre la red de ejemplo (si quedó de antes, no se carga dos veces). Con gente cargada, sobre tu red.
     loaded = fresh() && !S.offline;
     try { if (loaded && !sampleContacts().length) { await sampleLoad(); render(); } } catch (_) { loaded = sampleContacts().length > 0; }

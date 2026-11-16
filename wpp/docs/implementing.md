@@ -3,6 +3,9 @@
 This is the order that gets a new implementation talking soonest. The specification is [SPEC.md](../SPEC.md);
 section numbers below refer to it.
 
+The commands below use the published package (`npx -p warm-path-protocol wpp …`). From a checkout of the
+repository, or before the package is on npm, the same commands are `node wpp/bin/wpp.js …`.
+
 ## 1. The signed formats
 
 Start here, because everything else can be faked with a stub and this cannot.
@@ -66,6 +69,19 @@ npx -p warm-path-protocol wpp conformance https://your-installation.example --co
 
 That contacts never leave, that a person really makes each decision, that trust is never shared, and that
 silence is really random. Those are yours to hold to. If you publish an implementation, say how you do.
+
+## Other ways in
+
+The HTTP binding above is the one between installations. Two more reach the same rules:
+
+- **MCP.** A door gives one outside assistant five tools (§17.5). `mcp.js` is a separate server for a node's own
+  owner: it can look for a path, pick one and report the outcome, and it can see pending decisions but not make
+  them.
+- **A2A 1.0.** Every door also has an A2A agent card and a JSON-RPC endpoint, where an ask is a task (§17.5).
+  A caller must send `A2A-Version: 1.0`.
+
+Neither changes what an answer may say. If you implement a door, the invariants of §2 apply through it as they do
+between installations.
 
 ## Telling others
 
