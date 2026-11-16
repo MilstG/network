@@ -393,6 +393,11 @@ function optoutOf(privPem, x) {
   const jwk = optoutJwk(crypto.createPublicKey(privPem).export({ type: 'spki', format: 'pem' })); const { k } = optoutParams(jwk);
   return optoutOut(jwk, optoutRaw(privPem, optoutHash(jwk, x), k));
 }
+// the same as optoutOf, with the key read once: for many contact keys in a row (a daily sweep, a registry check)
+function optoutFn(privPem) {
+  const jwk = optoutJwk(crypto.createPublicKey(privPem).export({ type: 'spki', format: 'pem' })); const { k } = optoutParams(jwk);
+  return (x) => optoutOut(jwk, optoutRaw(privPem, optoutHash(jwk, x), k));
+}
 // the contact keys of a person, as every installation must compute them for this to match: a phone counts by its last
 // 10 digits (8 repeat across countries and cities) and only with at least 10; an email, whole and in lower case
 function claimKeysOf({ phones = [], emails = [] } = {}) {
@@ -400,4 +405,4 @@ function claimKeysOf({ phones = [], emails = [] } = {}) {
   const em = emails.map((e) => String(e || '').trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)).map((e) => 'e:' + e);
   return [...new Set([...ph, ...em])];
 }
-Object.assign(module.exports, { OPTOUT_BITS, OPTOUT_MAX, newOptoutKey, optoutJwk, optoutHash, optoutBlind, optoutEval, optoutFinish, optoutOf, claimKeysOf });
+Object.assign(module.exports, { OPTOUT_BITS, OPTOUT_MAX, newOptoutKey, optoutJwk, optoutHash, optoutBlind, optoutEval, optoutFinish, optoutOf, optoutFn, claimKeysOf });

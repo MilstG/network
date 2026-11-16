@@ -1131,7 +1131,8 @@ app.post('/api/public/no-ofrecer/confirm', async (req, res, next) => {
     const key = 'e:' + row.email; const hs = [sha256('claim|' + key)];
     if (row.undo) {
       await runAs(0, () => agents.optoutRemove([key]));
-      await eachClaimMatch(hs, null, async (r) => { if (!r.data.noOffer || r.data.noOfferBy !== 'pedido propio') return; const o = { ...r.data }; delete o.noOffer; delete o.noOfferBy; await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, o]); });
+      // si otro de sus teléfonos o mails sigue en el registro (lo pidió desde un link), queda como estaba: si no, al otro día volvería
+      await eachClaimMatch(hs, null, async (r) => { if (!r.data.noOffer || r.data.noOfferBy !== 'pedido propio' || (await runAs(0, () => agents.optedOutHere(agents.keysOfContact(r.data))))) return; const o = { ...r.data }; delete o.noOffer; delete o.noOfferBy; await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, o]); });
     } else {
       await runAs(0, () => agents.optoutAdd([key], 'mail'));
       await eachClaimMatch(hs, null, async (r) => { if (!r.data.noOffer) await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); });

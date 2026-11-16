@@ -558,7 +558,6 @@ module.exports = function makeAgents(d) {
     const row = await receiptById(o.receipt); if (!row) return false;
     const k = await receiptKey(); const inst = { priv: k.priv, pub: b64u(rawPub(k.pub)) }; const tp = wpp.thumbprint;
     const cred = (role, pub) => wpp.signDoc(inst, { type: CRED_TYPE, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: row.payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: tp(pub) });
-    o.credsAt = new Date().toISOString();
     const seekerPub = isRemote(q.from) ? (q.seeker && q.seeker.key) || '' : '';
     if (seekerPub && row.payload.seekerAt) await csSet(o.receipt, (r) => { if (r.scred) return false; r.scred = cred('seeker', seekerPub); return true; });
     const roles = [[q.from, 'seeker'], [o.holder, 'connector'], ...(o.via || []).map((n) => [n, 'voucher'])];
@@ -567,6 +566,7 @@ module.exports = function makeAgents(d) {
       const text = cred(role, (await agentKey(node)).pub);
       await create('cred', { owner: node, text, payload: verifyReceipt(k.pub, text), q: q.id, o: o.id });
     }
+    o.credsAt = new Date().toISOString(); // recién cuando quedaron todas: si algo falla, se vuelve a intentar
     return true;
   }
   // Lo que se le devuelve a la otra instalación cuando su persona dice cómo le fue: el recibo y su credencial
@@ -652,7 +652,8 @@ module.exports = function makeAgents(d) {
     }
   })().catch((e) => { tablesP = null; throw e; }));
   // ¿es la primera vez que llega esta firma? Una fila por firma: entre dos procesos, gana uno solo
-  const firstSeen = async (sig) => { await tables(); const id = crypto.createHash('sha256').update(String(sig)).digest('hex'); return (await gq(`INSERT INTO fed_seen(id, exp) VALUES ($1, now() + make_interval(secs => $2)) ON CONFLICT (id) DO NOTHING RETURNING id`, [id, 2 * SIG_WINDOW_S])).rows.length === 1; };
+  // se compara como bytes: la misma firma escrita de otra forma (sin relleno, otro alfabeto) es la misma
+  const firstSeen = async (sig) => { await tables(); const id = crypto.createHash('sha256').update(Buffer.from(String(sig), 'base64')).digest('hex'); return (await gq(`INSERT INTO fed_seen(id, exp) VALUES ($1, now() + make_interval(secs => $2)) ON CONFLICT (id) DO NOTHING RETURNING id`, [id, 2 * SIG_WINDOW_S])).rows.length === 1; };
   // suma n a la cuenta de k en la ventana actual (de winMs); → true si pasó el tope. La ventana va en la clave.
   async function rateHit(k, winMs, max, n = 1) { await tables(); const win = Math.floor(Date.now() / winMs); return (await gq(`INSERT INTO fed_rate(k, win, n, exp) VALUES ($1, $2, $3, now() + make_interval(secs => $4)) ON CONFLICT (k, win) DO UPDATE SET n = fed_rate.n + EXCLUDED.n RETURNING n`, [k + '|' + winMs, win, n, (2 * winMs) / 1000])).rows[0].n > max; }
   const pruneShared = async () => { await tables(); await gq(`DELETE FROM fed_seen WHERE exp < now()`); await gq(`DELETE FROM fed_rate WHERE exp < now()`); };
@@ -664,7 +665,8 @@ module.exports = function makeAgents(d) {
   // confirmado, y se sacan solo con el mail confirmado: quien armó un link también lo tiene, y sacar no es restringir.
   const optoutKey = onceSetting('optoutKey', () => wpp.newOptoutKey());
   const keysOfContact = (c) => (c ? wpp.claimKeysOf({ phones: core.phonesOf(c), emails: core.emailsOf(c) }) : []);
-  const optVals = async (keys) => { const k = await optoutKey(); return [...new Set(keys)].map((x) => wpp.optoutOf(k.priv, x)); };
+  let optF = null; const optFn = async () => optF || (optF = wpp.optoutFn((await optoutKey()).priv));
+  const optVals = async (keys) => { const f = await optFn(); return [...new Set(keys)].map(f); };
   async function optoutAdd(keys, by) {
     if (!keys || !keys.length) return 0; await tables(); const vs = await optVals(keys);
     return serial('optout', async () => { const have = new Set((await gq(`SELECT data->>'v' AS v FROM items WHERE kind='optout' AND data->>'v' = ANY($1)`, [vs])).rows.map((r) => r.v)); let n = 0; for (const v of vs) if (!have.has(v)) { await create('optout', { v, by: String(by || ''), at: new Date().toISOString() }); n++; } return n; });
@@ -717,10 +719,11 @@ module.exports = function makeAgents(d) {
   }
   // Una vez por día: los contactos cargados después de que la persona lo pidió también quedan sin ofrecer
   async function applyOptouts() {
-    await tables(); if (!(await gq(`SELECT 1 FROM items WHERE kind='optout' LIMIT 1`)).rows.length) return 0; let n = 0;
+    await tables(); const reg = new Set((await gq(`SELECT data->>'v' AS v FROM items WHERE kind='optout'`)).rows.map((r) => r.v)); if (!reg.size) return 0;
+    const f = await optFn(); let n = 0; // el registro se lee una vez y los valores se calculan acá: una consulta, no una por contacto
     for (const uid of [0, ...(await allUsers()).filter((u) => u.status === 'active').map((u) => u.id)]) await runAs(uid, async () => {
       const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='contact' AND NOT (data ? 'deletedAt') AND NOT (data ? 'noOffer')`);
-      for (const r of rows) if (await optedOutHere(keysOfContact(r.data))) { await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); n++; }
+      for (const r of rows) if (keysOfContact(r.data).some((x) => reg.has(f(x)))) { await pool.query(`UPDATE items SET data = data || '{"noOffer": true, "noOfferBy": "pedido propio"}'::jsonb, updated_at = now() WHERE id=$1 AND kind='contact'`, [r.id]); n++; }
     }).catch((e) => console.error('red de agentes: no me propongan', uid, e.message));
     return n;
   }
@@ -1361,7 +1364,7 @@ module.exports = function makeAgents(d) {
               if (typeof ro.cred === 'string' && cur.receipt && !cur.credIn) { if (await adoptCred(q, cur, ro.cred, l)) { cur.credIn = true; dirty = true; } }
               // si lo que tiene la otra instalación no trae nuestra contrafirma, se le vuelve a mandar (aunque haya dicho que llegó)
               { const theirs = typeof ro.receipt === 'string' ? splitReceipt(ro.receipt) : null; if (cur.csAck && theirs && theirs.text && !theirs.s && !cur.csRepaired) { cur.csAck = false; cur.csRepaired = true; dirty = true; } }
-              if (!cur.csAck && noticeDue(cur, 'cs')) { const row = await receiptById(cur.receipt); if (row && row.cs && row.cs.s) await sendCountersig(cur, l, row); dirty = true; }
+              if (!cur.csAck && noticeDue(cur, 'cs')) { const row = await receiptById(cur.receipt); if (row && row.cs && row.cs.s) await sendCountersig(cur, l, row); else noticeDone(cur, 'cs'); dirty = true; } // sin contrafirma propia no hay nada que mandar
             }
             continue;
           }
@@ -1470,7 +1473,7 @@ module.exports = function makeAgents(d) {
     const P = await people(); const l = P.get(q.from)?.link; if (!l || l.status !== 'activo' || l.guest) return;
     if (!supportsIn(await peerCard(l), 'poke')) return;
     const h = crypto.createHash('sha256').update(JSON.stringify(await wireOffers(q, { P, L: await ledger() }))).digest('base64url');
-    if (pokeSent.get(qid) === h) return; pokeSent.set(qid, h);
+    if (pokeSent.get(qid) === h) return; pokeSent.delete(qid); pokeSent.set(qid, h); if (pokeSent.size > 5000) pokeSent.delete(pokeSent.keys().next().value); // lo que se avisó hace más tiempo se olvida primero
     await fed(l, 'POST', '/poke', { qid: q.pid });
   }
   // Una presentación de la red de agentes cambió (la persona contestó o contó cómo le fue, quien presenta la cerró): la
