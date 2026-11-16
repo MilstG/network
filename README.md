@@ -337,6 +337,9 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Conformidad:** `node wpp/bin/wpp.js conformance https://tu-red` revisa una instalación desde afuera. La prueba de punta a punta corre ese mismo corredor contra Red.
 - **La puerta también habla A2A** (Agent2Agent 1.0): además de MCP, cada puerta tiene su tarjeta en `<puerta>/.well-known/agent-card.json` y recibe pedidos en `<puerta>/a2a`. Un pedido es una tarea; elegir un camino, retirarlo y contar cómo fue son mensajes sobre esa tarea. Las reglas son las mismas: mientras no hay nada a la vista la tarea dice siempre lo mismo, y nada decide por vos.
 - **Para sumar gente:** `wpp/site/` es la página del protocolo; `wpp/sandbox/` y `wpp/Dockerfile`, un nodo de pruebas abierto con contactos inventados; `wpp/mcp.js`, un servidor MCP para manejar un nodo propio desde un asistente (con `wpp/server.json` para el registro de MCP); y `wpp/docs/`, una guía para quien implementa y otra para quien organiza una comunidad.
+- **Hospedar el nodo de pruebas:** es un servicio aparte de la app, que se arma desde `wpp/Dockerfile`. Necesita una sola variable, `WPP_ORIGIN` (su dirección pública https, que tiene que coincidir exacto con el dominio), y nada más: ni base ni dependencias. Si no se le indica dónde (`WPP_STATE`), no guarda nada en disco: al reiniciar tiene claves nuevas y quien se había conectado se conecta de nuevo. En Railway va como otro servicio del mismo proyecto con `wpp` como directorio raíz; si toma el `railway.json` de la app, hay que sacarle el comando de inicio y poner `/.well-known/wpp.json` como chequeo de salud. Los pasos están en `wpp/README.md`.
+- **Publicar el paquete:** primero a npm (`npm publish --access public` desde `wpp/`) y después al registro de MCP, que comprueba el paquete de npm. Publicar en npm hace público todo lo de `wpp/`, aunque el repositorio siga privado. La versión va en `wpp/package.json` y en `wpp/server.json` y tiene que ser la misma (hay un test que lo revisa). Los pasos están en `wpp/README.md`.
+- **Dónde está parado:** el protocolo es 1.0 candidato 1, con el formato congelado salvo que alguien que lo implemente encuentre un defecto. Hay dos implementaciones (Red y el nodo mínimo), las dos de este repositorio y con la misma biblioteca de firmas. Falta que lo implemente alguien de afuera, que alguien de afuera revise los formatos firmados, y lo que depende de quien administra: hacer público el repositorio (o mover `wpp/` a uno propio), hospedar el nodo de pruebas y publicar el paquete.
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
 
@@ -475,10 +478,11 @@ npm install
 DATABASE_URL=postgres://... APP_PASSWORD=algo ANTHROPIC_API_KEY=... npm start
 ```
 
-Tests (sin base de datos): `npm test`. Incluyen las herramientas del copiloto y del conector (`tools.js`), que corren contra una red en memoria. También corren solos en GitHub en cada cambio.
+Tests (sin base de datos): `npm test`. Los vectores del protocolo se revisan aparte con `node wpp/bin/wpp.js vectors`. Incluyen las herramientas del copiloto y del conector (`tools.js`), que corren contra una red en memoria. También corren solos en GitHub en cada cambio.
 
 Prueba en el navegador (levanta el servidor con un Claude simulado y recorre los flujos principales; necesita Playwright y una base **de prueba**, que se borra al empezar):
 ```
 E2E_RESET=1 DATABASE_URL=postgres://.../red_e2e npm run e2e
 ```
+Playwright no está entre las dependencias del proyecto: si está instalado aparte (global), hay que decirle a Node dónde, con `NODE_PATH=$(npm root -g)` adelante del comando. La prueba también corre el corredor de conformidad del protocolo contra la app y un intercambio completo por A2A.
 En GitHub corre sola en cada cambio, con su propio Postgres.
