@@ -455,6 +455,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('¿Quién hace…?');
     const gabi = await api('POST', '/api/contact', { name: 'Gabi Gastro', closeness: 3, seeks: 'un local comercial' });
     await p.goto(U + '#/buscar'); await p.reload(); await wait(1200); await p.fill('#q', 'local comercial'); await wait(200);
+    ok(/local comercial/.test(await p.locator('#results .card:has-text("Gabi Gastro") .why mark').textContent().catch(() => '')), 'Buscar dice por qué aparece alguien cuando lo escrito no está en su nombre');
+    await p.fill('#q', 'gab'); await wait(200); ok(/Gabi Gastro/.test(await p.locator('#results .card').first().textContent()) && await p.locator('#results .card:has-text("Gabi Gastro") .why').count() === 0, 'con algo escrito, primero va quien se llama así');
+    await p.fill('#q', 'local comercial'); await wait(200);
     await p.click('#results [data-act=wq]'); await wait(500);
     ok(/#\/quien/.test(p.url()) && await p.inputValue('#w-q') === 'local comercial', 'desde Buscar se pregunta quién hace eso');
     ok(await p.locator('.section:has-text("Lo hacen") + .who-card:has-text("Beto Local")').count() === 1, 'Beto ofrece local comercial: lo hace');

@@ -144,6 +144,9 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **En la compu:** barra lateral con las secciones, **Agregar**, Buscar y Ajustes; el contenido usa el ancho de la pantalla y los paneles se abren centrados, no pegados abajo.
 
 **App instalable y sin conexión**
+- **Buscar:** con algo escrito, primero va quien se llama así (el nombre que empieza con eso, después el apellido) y al final quien aparece por lo que hace, ofrece o busca; en esos casos la fila dice por qué apareció ("Ofrece: **conta**bilidad"). Sin nada escrito, o si elegís otro orden, queda como siempre.
+- **En el escritorio el menú del costado no se va:** Buscar, Ajustes, una ficha, importar y el resto de las pantallas de detalle lo mantienen (en el celular siguen con la flecha de volver).
+- **Listas largas resumidas:** Conectar muestra las 5 mejores sugerencias y el resto con **Ver más**; en Dinámicas, si crecen más de dos grupos a la vez (recién importaste), va en una sola tarjeta.
 - Se instala como app (Android, iPhone, escritorio), con accesos directos para registrar un encuentro o buscar.
 - Sin señal, abre con los últimos datos y guarda lo que cargues; lo sincroniza solo cuando vuelve la conexión. Los chats que compartas sin conexión quedan esperando para procesarse.
 - Tema claro u oscuro (automático o a elección en Ajustes → Tu cuenta).
