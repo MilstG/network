@@ -1,0 +1,12 @@
+[
+  { "name": "Nora Example (made up)", "what": "maritime law, marine insurance, shipping contracts", "close": true },
+  { "name": "Nico Example (made up)", "what": "maritime law for shipping companies, port regulation" },
+  { "name": "Mara Example (made up)", "what": "opening operations in Mexico, fintech licensing, country manager", "close": true },
+  { "name": "Milo Example (made up)", "what": "fintech operations in Mexico and Colombia, payments regulation" },
+  { "name": "Ines Example (made up)", "what": "retail store architecture, shop fit-out, commercial interiors", "close": true },
+  { "name": "Igor Example (made up)", "what": "architecture for retail and restaurants, store design" },
+  { "name": "Tina Example (made up)", "what": "transfer pricing, international tax, tax audits", "close": true },
+  { "name": "Teo Example (made up)", "what": "international tax and transfer pricing for subsidiaries" },
+  { "name": "Sam Example (made up)", "what": "natural wine import, sommelier, wine distribution" },
+  { "name": "Sol Example (made up)", "what": "wine import and distribution, restaurant wine lists" }
+]

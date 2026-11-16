@@ -15,12 +15,17 @@
 const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
+const nodePath = require('path');
 const dns = require('dns').promises;
 const net = require('net');
 const W = require('./index.js');
 
 const HOLD_MS = 48 * 3600e3, AVAIL_MS = 14 * 864e5, ASK_MS = 72 * 3600e3, PAIR_MS = 72 * 3600e3;
 const LINK_MONTH = 30, PAIR_CAP = 20, MAX_BODY = 100e3;
+const JOIN_HOUR = 20, LINK_HOUR = 600, CODE_HOUR = 10; // attempts to pair per address, calls per link, sandbox codes per address
+const MAX_LINKS = 500, SANDBOX_DAYS = 7; // a public sandbox forgets: the oldest links past the cap, and anything older than a week
+// what a node that is also the protocol's public home serves besides the protocol: the page and the reference files
+const SITE = { '/': ['site/index.html', 'text/html; charset=utf-8'], '/SPEC.md': ['SPEC.md', 'text/markdown; charset=utf-8'], '/schemas.json': ['schemas.json', 'application/json'], '/vectors.json': ['vectors.json', 'application/json'], '/LICENSE': ['LICENSE', 'text/plain; charset=utf-8'] };
 const VISIBLE = ['available', 'picked', 'accepted', 'done', 'fruit', 'no_fruit', 'declined', 'expired'];
 const LIVE = ['picked', 'accepted'];
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
@@ -44,6 +49,17 @@ function createPeer(opts = {}) {
   const contacts = () => (opts.contacts || []).filter((c) => c && c.name && !c.private);
   const newId = (used) => { let id; do { id = crypto.randomInt(1e6, 2 ** 31 - 1); } while (used.includes(id)); return id; };
   const seen = new Map(); // signatures already used, so a request cannot be sent twice
+  // a counter per key and hour: who tries too often waits
+  const hits = new Map();
+  const limited = (key, max) => { const t = now(); for (const [k, v] of hits) if (v.until < t) hits.delete(k); const h = hits.get(key) || { n: 0, until: t + 3600e3 }; h.n++; hits.set(key, h); return h.n > max; };
+  const addrOf = (req) => (opts.trustProxy && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || '';
+  // a sandbox open to anyone keeps little and for a short time
+  function prune() {
+    const old = now() - SANDBOX_DAYS * 864e5;
+    st.links = st.links.filter((l) => !(l.status === 'pending' && now() - l.at > PAIR_MS));
+    if (me.sandbox) { st.quests = st.quests.filter((q) => q.at > old); st.asks = st.asks.filter((a) => a.at > old); st.links = st.links.filter((l) => l.at > old || l.keep); }
+    if (st.links.length > MAX_LINKS) { const drop = new Set(st.links.slice().sort((a, b) => a.at - b.at).slice(0, st.links.length - MAX_LINKS).map((l) => l.id)); st.links = st.links.filter((l) => !drop.has(l.id)); st.quests = st.quests.filter((q) => !drop.has(q.link)); }
+  }
 
   // ---------- calling another installation ----------
   async function request(url, o = {}) {
@@ -90,7 +106,7 @@ function createPeer(opts = {}) {
 
   // ---------- pairing (§5.1) ----------
   function newCode() {
-    const token = rnd(18); const link = { id: ++st.n, status: 'pending', tokenHash: sha256(token), at: now() };
+    prune(); const token = rnd(18); const link = { id: ++st.n, status: 'pending', tokenHash: sha256(token), at: now() };
     st.links.push(link); save();
     return { id: link.id, code: Buffer.from(JSON.stringify({ u: me.origin, t: token })).toString('base64url') };
   }
@@ -315,13 +331,21 @@ function createPeer(opts = {}) {
   const page = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title><body style="font:16px system-ui;max-width:480px;margin:40px auto;padding:0 20px"><h1 style="font-size:22px">${title}</h1>${body}`;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   async function handle(req, res) {
-    const send = (status, body, type = 'application/json') => { res.writeHead(status, { 'content-type': type, 'wpp-version': W.WPP_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }); res.end(type === 'application/json' ? JSON.stringify(body) : body); };
+    const send = (status, body, type = 'application/json') => { res.writeHead(status, { 'content-type': type, ...(opts.site ? { 'access-control-allow-origin': '*' } : {}), 'wpp-version': W.WPP_VERSION, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
     try {
       const chunks = []; let size = 0; for await (const c of req) { size += c.length; if (size > MAX_BODY) throw fail(400, 'too large'); chunks.push(c); }
-      const rawBody = Buffer.concat(chunks); const path = req.url.split('?')[0]; let body = {};
+      const rawBody = Buffer.concat(chunks); const pathname = req.url.split('?')[0]; let body = {};
       if (rawBody.length && /json/.test(String(req.headers['content-type'] || ''))) { try { body = JSON.parse(rawBody.toString('utf8')); } catch (_) { throw fail(400, 'not JSON'); } if (!body || typeof body !== 'object') body = {}; }
-      const is = (m, p) => req.method === m && path === p; let m;
+      const is = (m, p) => req.method === m && path === p; let m; const path = pathname;
       if (is('GET', '/.well-known/wpp.json')) return send(200, card());
+      // the public home: the page and the reference files (only when this node was asked to serve them)
+      if (opts.site && req.method === 'GET' && SITE[path]) { const [file, type] = SITE[path]; return send(200, fs.readFileSync(nodePath.join(__dirname, file), 'utf8'), type); }
+      // a sandbox anyone can try: a pairing code on request, since there is no owner here to hand one out
+      if (is('GET', '/sandbox/code')) {
+        if (!(me.sandbox && opts.openPairing)) throw fail(404, 'not found');
+        if (limited('code|' + addrOf(req), CODE_HOUR)) throw fail(429, 'too many codes for one address: try again in an hour');
+        return send(200, { ...newCode(), origin: me.origin, expiresInHours: PAIR_MS / 3600e3, note: 'A sandbox: it answers and introduces on its own, with made-up contacts. Do not send it real needs or names.' });
+      }
       if (is('GET', '/.well-known/jwks.json')) return send(200, W.jwks([{ raw: st.keys.doc.pub }, { raw: st.keys.req.pub }]));
       if (is('GET', '/api/public/receipts/key')) return send(200, { alg: 'Ed25519', key: pemOf(st.keys.doc.pub) });
       if (is('POST', '/api/public/receipts/verify')) { const text = String(body.receipt || ''); const p = W.verifyReceipt(pemOf(st.keys.doc.pub), W.splitReceipt(text).text); const cs = p && W.countersigned(p, text); return send(200, p ? { valid: true, receipt: p, ...(cs ? { countersigned: cs } : {}) } : { valid: false }); }
@@ -338,9 +362,10 @@ function createPeer(opts = {}) {
         const A = { state: () => ({ name: me.name, origin: me.origin, links: st.links.map((l) => ({ id: l.id, name: l.name || '', url: l.url || '', status: l.status })), inbox: inbox(), asks: st.asks.map(view) }), code: () => newCode(), join: () => join(body.code), confirm: () => confirm(body.link, body.ok !== false), ask: () => ask(body.need, body.brief), sync: () => sync(), pick: () => pick(body.ask, body.path), withdraw: () => withdraw(body.ask, body.path), outcome: () => outcome(body.ask, body.path, body.useful === true), decide: () => decide(body.q, body.o, body.ok === true), introduce: () => introduce(body.q, body.o, body.decline ? null : body.candidate, body.why), complete: () => complete(body.q, body.o) };
         const fn = A[path.slice(7)]; if (!fn) throw fail(404, 'no such command'); return send(200, await fn());
       }
-      if (is('POST', '/api/fed/join')) return send(200, await fedJoin(body));
+      if (is('POST', '/api/fed/join')) { if (limited('join|' + addrOf(req), JOIN_HOUR)) throw fail(429, 'too many attempts'); return send(200, await fedJoin(body)); }
       if (path.startsWith('/api/fed/')) {
         const link = await linkFor(req, rawBody); if (!link) throw fail(401, 'invalid link');
+        if (limited('link|' + link.id, LINK_HOUR)) throw fail(429, 'too many requests over this link');
         if (is('POST', '/api/fed/confirm')) return send(200, { ok: true });
         if (is('POST', '/api/fed/unlink')) { st.links = st.links.filter((l) => l !== link.row); save(); return send(200, { ok: true }); }
         if (is('POST', '/api/fed/rotate')) return send(200, await fedRotate(link, body));

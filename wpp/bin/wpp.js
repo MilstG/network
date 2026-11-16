@@ -45,8 +45,10 @@ async function conformance() {
 async function peer() {
   const { createPeer } = require('../peer.js'); const file = args[0] || die('usage: wpp peer <config.json>'); const cfg = JSON.parse(fs.readFileSync(file, 'utf8')); const dir = path.dirname(path.resolve(file));
   const contacts = typeof cfg.contacts === 'string' ? JSON.parse(fs.readFileSync(path.resolve(dir, cfg.contacts), 'utf8')) : cfg.contacts || [];
-  const p = createPeer({ ...cfg, contacts, file: cfg.state ? path.resolve(dir, cfg.state) : undefined, adminToken: process.env.WPP_ADMIN_TOKEN || cfg.adminToken, log: (...a) => console.error(new Date().toISOString(), ...a) });
-  const port = await p.listen(cfg.port || 0);
+  // where it is hosted decides the address and the port: WPP_ORIGIN and PORT win over the file
+  const origin = process.env.WPP_ORIGIN || cfg.origin; if (cfg.openPairing && !origin) die('A node that hands out pairing codes needs its public address: set WPP_ORIGIN (or "origin" in the config).');
+  const p = createPeer({ ...cfg, origin, contacts, file: cfg.state ? path.resolve(dir, cfg.state) : undefined, adminToken: process.env.WPP_ADMIN_TOKEN || cfg.adminToken, log: (...a) => console.error(new Date().toISOString(), ...a) });
+  const port = await p.listen(+process.env.PORT || cfg.port || 0);
   console.log(`${p.name}: listening on port ${port} as ${p.origin}${cfg.sandbox ? ' (SANDBOX: answers and introduces on its own; not for real contacts)' : ''}`);
 }
 async function admin() {
@@ -55,6 +57,7 @@ async function admin() {
   console.log(JSON.stringify(await r.json(), null, 2)); process.exit(r.ok ? 0 : 1);
 }
 function vectors() { const bad = require('../tools/vectors.js').check(); console.log(bad.length ? 'FAILED:\n  ' + bad.join('\n  ') : 'all vectors pass'); process.exit(bad.length ? 1 : 0); }
-const run = { verify, conformance, peer, admin, vectors }[cmd];
-if (!run) die('wpp verify | conformance | peer | admin | vectors   (see the top of this file, or wpp/README.md)');
+const mcp = () => require('../mcp.js').main(); //   wpp mcp   the MCP server for a node, over stdio (WPP_ADMIN_URL, WPP_ADMIN_TOKEN)
+const run = { verify, conformance, peer, admin, vectors, mcp }[cmd];
+if (!run) die('wpp verify | conformance | peer | admin | mcp | vectors   (see the top of this file, or wpp/README.md)');
 Promise.resolve(run()).catch((e) => { console.error(e.message || e); process.exit(1); });

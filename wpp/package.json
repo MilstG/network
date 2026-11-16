@@ -4,22 +4,30 @@
   "description": "Warm Path Protocol: signed formats, message schemas, test vectors, a minimal node and a conformance runner",
   "main": "index.js",
   "bin": {
-    "wpp": "bin/wpp.js"
+    "wpp": "bin/wpp.js",
+    "warm-path-protocol": "bin/mcp.js"
   },
   "files": [
     "index.js",
     "peer.js",
     "conformance.js",
     "validate.js",
+    "mcp.js",
     "schemas.json",
     "vectors.json",
+    "server.json",
     "bin",
     "tools",
+    "site",
+    "sandbox/contacts.json",
+    "sandbox/node.json",
+    "docs",
     "README.md",
     "SPEC.md",
     "LICENSE",
     "LICENSE-SPEC.md",
-    "NOTICE"
+    "NOTICE",
+    "Dockerfile"
   ],
   "scripts": {
     "test": "node bin/wpp.js vectors"
@@ -27,5 +35,14 @@
   "engines": {
     "node": ">=20"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "mcpName": "io.github.MilstG/warm-path-protocol",
+  "keywords": [
+    "warm-path-protocol",
+    "introductions",
+    "agents",
+    "mcp",
+    "a2a",
+    "verifiable-credentials"
+  ]
 }

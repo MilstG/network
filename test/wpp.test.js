@@ -122,3 +122,79 @@ test('wpp: la línea de comandos comprueba un recibo con la clave de quien lo fi
   assert.match(execFileSync(process.execPath, [bin, 'verify', V.legacy.bundle, '--key', V.keys.installation.public], { encoding: 'utf8' }), /0\.x format/);
   assert.match(execFileSync(process.execPath, [bin, 'vectors'], { encoding: 'utf8' }), /all vectors pass/);
 });
+
+test('wpp: un nodo abierto para pruebas da códigos a cualquiera, con tope, y sirve la página y los archivos de referencia', async () => {
+  const sandboxContacts = require('../wpp/sandbox/contacts.json'); assert.ok(sandboxContacts.every((c) => /made up/.test(c.name)), 'los contactos del nodo de pruebas son inventados, y lo dicen');
+  const open = createPeer({ name: 'WPP Sandbox', sandbox: true, openPairing: true, site: true, allowLocal: true, noise: 0, contacts: sandboxContacts }); await open.listen(0);
+  const closed = createPeer({ name: 'Ana', allowLocal: true, contacts }); await closed.listen(0);
+  try {
+    const r = await (await fetch(open.origin + '/sandbox/code')).json(); assert.ok(r.code && /made-up contacts/.test(r.note) && r.origin === open.origin);
+    assert.equal((await fetch(closed.origin + '/sandbox/code')).status, 404, 'un nodo de una persona no reparte códigos'); assert.equal((await fetch(closed.origin + '/')).status, 404);
+    // con ese código, otro nodo se conecta solo y recorre el camino entero contra contactos inventados
+    const me = createPeer({ name: 'Sara Seeker', allowLocal: true }); await me.listen(0);
+    try {
+      await me.join(r.code); for (let i = 0; i < 40 && me.links()[0].status !== 'active'; i++) await new Promise((x) => setTimeout(x, 50));
+      let a = await me.ask('someone who knows maritime law and shipping'); assert.equal(a.offers[0].state, 'available');
+      a = await me.pick(a.id, a.offers[0].id); a = (await me.sync()).at(-1); assert.match(a.offers[0].revealed.target, /made up/);
+    } finally { await me.close(); }
+    for (let i = 0; i < 9; i++) await fetch(open.origin + '/sandbox/code'); const over = await fetch(open.origin + '/sandbox/code');
+    assert.equal(over.status, 429); assert.equal(over.headers.get('retry-after'), '3600'); assert.equal((await over.json()).code, 'rate_limited');
+    const page = await fetch(open.origin + '/'); assert.match(page.headers.get('content-type'), /text\/html/); assert.match(await page.text(), /Warm Path Protocol/);
+    assert.match(await (await fetch(open.origin + '/SPEC.md')).text(), /^# Warm Path Protocol/); assert.ok((await (await fetch(open.origin + '/schemas.json')).json()).$defs.card); assert.match(await (await fetch(open.origin + '/LICENSE')).text(), /Apache License/);
+    assert.equal((await fetch(open.origin + '/package.json')).status, 404, 'nada más que lo que está en la lista');
+  } finally { await open.close(); await closed.close(); }
+});
+
+test('wpp: quien prueba muchos códigos de conexión desde una misma dirección tiene que esperar', async () => {
+  const p = createPeer({ name: 'Ana', allowLocal: true, contacts }); await p.listen(0);
+  try {
+    const tryJoin = () => fetch(p.origin + '/api/fed/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'x'.repeat(24), url: 'https://example.com', secret: 'a'.repeat(48) }) });
+    for (let i = 0; i < 20; i++) assert.equal((await tryJoin()).status, 404); assert.equal((await tryJoin()).status, 429);
+  } finally { await p.close(); }
+});
+
+test('wpp: un asistente maneja un nodo por MCP: busca, elige y cuenta cómo le fue; lo que decide el dueño, solo lo ve', async () => {
+  const { createServer, httpAdmin, TOOLS } = require('../wpp/mcp.js'); const { spawn } = require('child_process');
+  const holder = createPeer({ name: 'Hilda Holder', sandbox: true, allowLocal: true, noise: 0, contacts }); const mine = createPeer({ name: 'Sara Seeker', allowLocal: true, adminToken: 'tok-de-prueba', contacts: [{ name: 'Pablo Pan', what: 'panadería artesanal de masa madre' }, { name: 'Paula Pan', what: 'panadería y pastelería artesanal' }] });
+  await holder.listen(0); await mine.listen(0);
+  try {
+    await mine.join(holder.newCode().code); for (let i = 0; i < 40 && mine.links()[0].status !== 'active'; i++) await new Promise((x) => setTimeout(x, 50));
+    assert.deepEqual(TOOLS.map((t) => t.name), ['find_path', 'list_paths', 'pick_path', 'withdraw_path', 'report_outcome', 'pending_decisions']);
+    assert.ok(!TOOLS.some((t) => /decide|introduce|complete|confirm|join|answer|accept|approve/.test(t.name)), 'ninguna herramienta decide por el dueño');
+    for (const t of TOOLS) assert.equal(t.inputSchema.additionalProperties, false, t.name);
+    // por stdio, como lo lanza un asistente: una línea por mensaje y nada más en la salida
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'wpp', 'bin', 'mcp.js')], { env: { ...process.env, WPP_ADMIN_URL: mine.origin, WPP_ADMIN_TOKEN: 'tok-de-prueba' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = ''; child.stdout.on('data', (d) => (out += d)); let n = 0;
+    const rpc = async (method, params) => { const id = ++n; child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); for (let i = 0; i < 200; i++) { const hit = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === id); if (hit) return hit; await new Promise((x) => setTimeout(x, 25)); } throw new Error('sin respuesta a ' + method); };
+    const tool = async (name, args) => (await rpc('tools/call', { name, arguments: args || {} })).result;
+    const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'prueba', version: '1' } });
+    assert.equal(init.result.protocolVersion, '2025-06-18'); assert.equal(init.result.serverInfo.name, 'warm-path-protocol');
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+    assert.equal((await rpc('tools/list')).result.tools.length, 6);
+    const found = await tool('find_path', { need: 'alguien que sepa de derecho marítimo', intent: 'advice' }); assert.equal(found.isError, false);
+    const m = /Ask (\d+) sent\.\n {2}- path (\d+) via Hilda Holder: 1 hop, close relationship, available/.exec(found.content[0].text); assert.ok(m, found.content[0].text); assert.ok(!found.content[0].text.includes('Nora'));
+    assert.match((await tool('pick_path', { ask: +m[1], path: +m[2] })).content[0].text, /Picked/);
+    assert.match((await tool('list_paths')).content[0].text, /done — introduced to Nora Naval by Hilda Holder/);
+    assert.match((await tool('report_outcome', { ask: +m[1], path: +m[2], useful: true })).content[0].text, /signed a receipt and your node countersigned it/);
+    assert.match((await tool('list_paths')).content[0].text, /fruit.*receipt: seeker signed/);
+    const bad = await tool('pick_path', { ask: +m[1], path: 999 }); assert.equal(bad.isError, true); assert.match(bad.content[0].text, /does not exist/);
+    // lo que otros le pidieron a este nodo: el asistente lo ve y no lo puede contestar
+    const other = createPeer({ name: 'Otto Otro', allowLocal: true }); await other.listen(0);
+    try { await other.join(mine.newCode().code); await mine.confirm(mine.links().find((l) => l.status === 'confirm').id); await other.ask('alguien de panadería artesanal'); } finally { await other.close(); }
+    assert.match((await tool('pending_decisions')).content[0].text, /Otto Otro is looking for: "alguien de panadería artesanal" \(say whether there is a path\)[\s\S]*owner's to decide/);
+    assert.equal((await rpc('tools/call', { name: 'decide', arguments: {} })).error.code, -32602); assert.equal((await rpc('resources/list')).error.code, -32601);
+    assert.ok(out.split('\n').filter(Boolean).every((l) => JSON.parse(l).jsonrpc === '2.0'), 'en la salida solo hay mensajes');
+    child.stdin.end(); await new Promise((x) => child.on('exit', x));
+    // con un token que el nodo no acepta, se dice claro
+    const wrong = createServer({ admin: httpAdmin(mine.origin, 'otro') }); assert.match((await wrong.call('list_paths')).error, /refused the admin token/);
+  } finally { await holder.close(); await mine.close(); }
+});
+
+test('wpp: lo que se publica en el registro de MCP coincide con el paquete', () => {
+  const pkg = require('../wpp/package.json'), srv = require('../wpp/server.json');
+  assert.equal(srv.name, pkg.mcpName); assert.match(srv.name, /^[a-zA-Z0-9.-]+\/[a-zA-Z0-9._-]+$/); assert.ok(srv.description.length <= 100);
+  assert.equal(srv.version, pkg.version); assert.deepEqual([srv.packages[0].registryType, srv.packages[0].identifier, srv.packages[0].version, srv.packages[0].transport.type], ['npm', pkg.name, pkg.version, 'stdio']);
+  assert.equal(pkg.license, 'Apache-2.0'); assert.equal(pkg.bin[pkg.name], 'bin/mcp.js', 'npx <paquete> arranca el servidor MCP');
+  const fs = require('fs'); for (const f of pkg.files) assert.ok(fs.existsSync(path.join(__dirname, '..', 'wpp', f)), f);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'wpp', 'LICENSE'), 'utf8'), /Apache License\s+Version 2\.0/);
+});
