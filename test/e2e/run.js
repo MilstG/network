@@ -91,6 +91,54 @@ const mock = http.createServer((req, res) => {
 const hoursOk = (iso, n = 48) => { const h = (Date.parse(iso) - Date.now()) / 3600e3; return h > n - 1 && h <= n; };
 const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 
+// Esperas: la prueba no duerme tiempos fijos, espera a que pase lo que tiene que pasar.
+// IDLE_PROBE se inyecta en cada página antes que la app y lleva la cuenta de lo que la tiene ocupada: pedidos en vuelo
+// (hasta que llega el cuerpo), timers cortos (≤ 1 s: los largos son avisos que se van solos o sondeos), trabajos de Claude
+// que la app está siguiendo y transiciones cortas (< 1 s: las largas son adornos, como el pulso del mapa). También anota
+// cuándo cambió el DOM por última vez.
+const IDLE_PROBE = () => {
+  const st = window.setTimeout.bind(window), ct = window.clearTimeout.bind(window), f = window.fetch.bind(window), timers = new Set();
+  let inflight = 0, changed = performance.now();
+  const sentq = () => { try { return JSON.parse(localStorage.getItem('red.sentq')); } catch { return null; } };
+  window.setTimeout = (fn, ms, ...a) => {
+    if (typeof fn !== 'function' || +ms > 1000 || (fn.name === 'sentShow' && !sentq())) return st(fn, ms, ...a); // "¿lo mandaste?" sin nada pendiente no hace nada
+    const id = st(() => { timers.delete(id); fn(...a); }, ms); timers.add(id); return id;
+  };
+  window.clearTimeout = (id) => { timers.delete(id); ct(id); };
+  window.fetch = (...a) => {
+    inflight++; let open = true; const end = () => { if (open) { open = false; inflight--; } };
+    const pr = f(...a); pr.then((r) => r.clone().arrayBuffer().then(end, end), end); return pr;
+  };
+  new MutationObserver(() => { changed = performance.now(); }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  const anim = () => document.getAnimations().some((x) => x.playState === 'running' && x.effect && x.effect.getTiming().iterations !== Infinity && +x.effect.getTiming().duration < 1000);
+  // Se mira después de un cuadro y una vuelta del bucle de eventos, para que lo que se disparó recién (un hashchange, un render) ya haya empezado
+  window.__redIdle = () => new Promise((r) => {
+    const go = () => st(() => r({ busy: inflight > 0 || timers.size > 0 || (typeof jobRun !== 'undefined' && jobRun.size > 0) || anim(), quiet: performance.now() - changed, inflight, timers: timers.size }), 0);
+    requestAnimationFrame(go); st(go, 50);
+  });
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Espera a que la página quede quieta (nada de lo que cuenta IDLE_PROBE, y el DOM sin cambios por `quiet` ms). Si en
+// `max` ms no se aquieta sigue igual: la comprobación que viene dirá si hacía falta; con E2E_DEBUG=1 avisa dónde pasó.
+const settle = async (pg, { quiet = 60, max = 10000 } = {}) => {
+  const t0 = Date.now();
+  for (;;) {
+    if (pg.isClosed()) return;
+    const s = await pg.evaluate(() => (window.__redIdle ? window.__redIdle() : { busy: false, quiet: 1e9 })).catch(() => ({ busy: true, quiet: 0 })); // navegando: se vuelve a mirar
+    if (!s.busy && s.quiet >= quiet) return;
+    if (Date.now() - t0 > max) { if (process.env.E2E_DEBUG) console.log(`    (no se aquietó en ${max} ms: ${JSON.stringify(s)})\n${new Error().stack.split('\n')[2]}`); return; }
+    await sleep(25);
+  }
+};
+// Para mirar un estado de paso (Claude pensando, un aviso que se va solo): espera a que aparezca, sin esperar a que todo termine.
+const shows = (pg, sel, timeout = 10000) => pg.waitForSelector(sel, { state: 'attached', timeout }).then(() => true, () => false);
+// Lo que pasa del lado del servidor (lotes, federación, integraciones) la página no lo ve: se reintenta hasta que se cumple.
+// Devuelve el último valor, así la comprobación de siempre es la que falla si no llega.
+const until = async (fn, { max = 10000, every = 50 } = {}) => {
+  const t0 = Date.now();
+  for (;;) { const v = await fn(); if (v || Date.now() - t0 > max) return v; await sleep(every); }
+};
+
 (async () => {
   if (!process.env.DATABASE_URL) { console.error('Falta DATABASE_URL'); process.exit(2); }
   if (process.env.E2E_RESET === '1') { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query('DROP TABLE IF EXISTS items'); for (const r of (await c.query(`SELECT nspname FROM pg_namespace WHERE nspname ~ '^u[0-9]+$'`)).rows) await c.query(`DROP SCHEMA ${r.nspname} CASCADE`); await c.end(); }
@@ -114,16 +162,18 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
   await api('POST', '/api/intro', { a: beto.id, b: caro.id, type: 'negocio', date: days(-10), status: 'dio_fruto' });
   await api('POST', '/api/request', { fromId: beto.id, need: 'un contador', status: 'abierto', date: days(-30) });
 
-  const browser = await chromium.launch(); const errs = [];
-  const ctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
+  const browser = await chromium.launch();
+  const newCtx = async (o) => { const c = await browser.newContext(o); await c.addInitScript(IDLE_PROBE); return c; }; const errs = [];
+  const ctx = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true }); const p = await ctx.newPage();
   p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => d.accept());
   p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
   const allReqs = []; p.on('request', (r) => { if (r.url().includes('/api/all')) allReqs.push(r.url()); });
   const data = () => p.evaluate(() => fetch('/api/all').then((r) => r.json()));
-  const wait = (ms = 500) => p.waitForTimeout(ms);
+  // Espera a que todas las páginas abiertas queden quietas: muchas partes manejan otra página además de p
+  const idle = () => Promise.all(browser.contexts().flatMap((c) => c.pages()).map((pg) => settle(pg)));
   try {
     console.log('Entrar y Hoy');
-    await p.goto(U); await p.fill('#pw', PW); await p.click('#flogin button'); await wait(1200);
+    await p.goto(U); await p.fill('#pw', PW); await p.click('#flogin button'); await idle();
     ok(await p.locator('h1:has-text("Hoy")').count() === 1, 'entra a Hoy');
     ok(await p.locator('.card:has-text("Contale a Ana Abre")').count() === 1, 'cerrar el círculo: Ana presentó a Beto y su intro dio fruto');
     ok(await p.locator('.card:has-text("sigue necesitando un contador")').count() === 1, 'pedido de hace 30 días aparece como sin novedad');
@@ -132,169 +182,169 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('Primeros pasos');
     ok(await p.locator('.ob:has-text("Armá tu red")').count() === 1 && await p.locator('.ob .ob-step.done').count() >= 1, 'Hoy muestra la guía con la agenda ya cargada');
     ok(await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 1 && /4 de 5/.test(await p.textContent('.ob')), 'el paso en curso es completar a los cercanos, con el avance');
-    const talk = await api('POST', '/api/interaction', { date: days(-3), contactIds: [edu.id], summary: 'Café' }); await p.reload(); await wait(1000); // Edu (colega) es con quien más hablás
-    await p.click('.ob [data-go=cercanos]'); await wait(400);
+    const talk = await api('POST', '/api/interaction', { date: days(-3), contactIds: [edu.id], summary: 'Café' }); await p.reload(); await idle(); // Edu (colega) es con quien más hablás
+    await p.click('.ob [data-go=cercanos]'); await idle();
     { const names = await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name));
       ok(await p.locator('.section:has-text("Con los que más hablás")').count() === 1 && names[0].startsWith('ana') && names.findIndex((x) => x.startsWith('edu')) < names.findIndex((x) => x.startsWith('beto')), 'Tus más cercanos: primero los cercanos, después con los que más hablás'); }
     ok(await p.locator('[data-act=obenough]:has-text("Con 4 alcanza")').count() === 1, 'con 3 o más completos se puede dar el paso por hecho');
     { const before = await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name));
-      await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercpick]'); await wait(300);
+      await p.click('.cerc:has-text("Sofía Vacía")'); await idle(); await p.click('#fcerc [data-act=cercpick]'); await idle();
       ok(JSON.stringify(await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))) === JSON.stringify(before), 'la lista no salta al abrir y cerrar a alguien'); }
     await api('DELETE', '/api/interaction/' + talk.id); // queda como antes para el resto de la prueba
-    await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await wait(700);
+    await p.click('.cerc:has-text("Sofía Vacía")'); await idle(); await p.fill('#cq-help', 'eventos'); await p.fill('#cq-seeks', 'sponsors'); await p.click('#fcerc button[type=submit]'); await idle();
     { const dd = await data(); const so = dd.contacts.find((c) => c.name === 'Sofía Vacía'); ok(so.canHelp === 'eventos' && so.seeks === 'sponsors' && so.closeness === 4, 'completar a un cercano desde la lista guarda qué ofrece y qué busca'); }
-    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await idle(); // queda como antes para el resto de la prueba
     // o que lo cuente ella: desde la lista le manda el link de su ficha, queda "esperando" y cuando contesta, cuenta
-    await p.goto(U + '#/cercanos'); await wait(400); await p.click('.cerc:has-text("Sofía Vacía")'); await wait(300); await p.click('#fcerc [data-act=cercclaim]'); await wait(700);
+    await p.goto(U + '#/cercanos'); await idle(); await p.click('.cerc:has-text("Sofía Vacía")'); await idle(); await p.click('#fcerc [data-act=cercclaim]'); await idle();
     { const msg = await p.inputValue('#cl-msg'); const tok = (msg.match(/\/ficha\/([\w-]+)/) || [])[1];
       ok(!!tok && await p.locator('[data-act=wa][data-src=cl-msg]').count() === 1, 'Tus más cercanos: "Que complete su ficha" arma el mensaje con su link');
-      await p.click('.sheet [data-act=close], [data-act=close]').catch(() => {}); await p.keyboard.press('Escape'); await wait(300);
+      await p.keyboard.press('Escape'); await idle();
       ok(await p.locator('.cerc:has-text("Sofía Vacía"):has-text("Esperando que la complete")').count() === 1 && /1 esperando/.test(await p.textContent('.cerc-bar')), 'quien tiene el link figura esperando, y la barra cuenta cuántos');
       await fetch(U + 'api/public/ficha/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ canHelp: 'eventos', seeks: 'sponsors' }) });
-      await p.reload(); await wait(1000); await p.goto(U + '#/cercanos'); await wait(400);
+      await p.reload(); await idle(); await p.goto(U + '#/cercanos'); await idle();
       ok(/5 de 5/.test(await p.textContent('.cerc-bar')) && !/esperando/.test(await p.textContent('.cerc-bar')), 'cuando contesta, cuenta como completo'); }
-    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await wait(1000); // queda como antes para el resto de la prueba
-    await p.goto(U + '#/cercanos'); await wait(400); await p.click('[data-act=obenough]'); await wait(500);
+    await api('PUT', '/api/contact/' + sofi.id, { ...sofi, canHelp: '', seeks: '' }); await p.goto(U + '#/hoy'); await p.reload(); await idle(); // queda como antes para el resto de la prueba
+    await p.goto(U + '#/cercanos'); await idle(); await p.click('[data-act=obenough]'); await idle();
     ok((await p.evaluate(() => location.hash)) === '#/hoy' && await p.locator('.ob .ob-step.cur:has-text("más cercanos")').count() === 0 && await p.evaluate(() => localStorage.getItem('red.ob.enough')) === 'true', '"Con 4 alcanza" da el paso por hecho');
-    await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await wait(1000);
-    await p.goto(U + '#/encuentro'); await wait(400); await p.click('[data-act=epdue]:has-text("El viernes")');
+    await p.evaluate(() => localStorage.removeItem('red.ob.enough')); await p.reload(); await idle();
+    await p.goto(U + '#/encuentro'); await idle(); await p.click('[data-act=epdue]:has-text("El viernes")');
     { const v = await p.inputValue('#e-pdue'); const wd = new Date(v + 'T12:00:00Z').getUTCDay(); await p.click('[data-act=epdue]:has-text("El viernes")');
       ok(wd === 5 && v > new Date().toISOString().slice(0, 10) && await p.inputValue('#e-pdue') === '', 'el pendiente de un encuentro tiene fechas rápidas (y tocar la elegida la saca)'); }
-    await p.goto(U + '#/hoy'); await wait(400);
-    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.click('#fc button[type=submit]'); await wait(200);
+    await p.goto(U + '#/hoy'); await idle();
+    await p.goto(U + '#/editar/nuevo'); await idle(); await p.click('#fc button[type=submit]'); await idle();
     ok(await p.isVisible('#f-name-err') && (await p.evaluate(() => location.hash)) === '#/editar/nuevo', 'sin nombre no guarda y lo dice');
     ok(!(await p.isVisible('#f-by-q')) && await p.isVisible('#f-help'), 'el alta arranca corta: lo demás está en Más detalles');
-    await p.goto(U + '#/ajustes'); await wait(500);
+    await p.goto(U + '#/ajustes'); await idle();
     ok(await p.locator('.srow').count() >= 6 && await p.locator('[data-go="ajustes/datos"]').count() === 1, 'Ajustes es un índice por grupos');
-    await p.click('[data-act=glos]'); await wait(200); ok(await p.locator('#sheet:has-text("Temperatura")').count() === 1, 'el glosario explica las palabras de la app'); await p.click('#sheet [data-act=close]');
-    await p.goto(U + '#/hoy'); await wait(400);
+    await p.click('[data-act=glos]'); await idle(); ok(await p.locator('#sheet:has-text("Temperatura")').count() === 1, 'el glosario explica las palabras de la app'); await p.click('#sheet [data-act=close]');
+    await p.goto(U + '#/hoy'); await idle();
 
     console.log('Completar perfil con Claude');
     await p.click(`[data-act=profile][data-id="${sofi.id}"]`); await p.fill('#voice', 'Es contadora, busca clientes y juega al pádel');
     await p.click('[data-act=profai]'); await p.waitForFunction(() => document.getElementById('pf-help')?.value, null, { timeout: 5000 }).catch(() => {});
     ok(await p.inputValue('#pf-help') === 'impuestos', 'Claude ordena lo dictado en "ofrece"');
-    await p.fill('#pf-rub', 'Contabilidad'); await p.click('#fprof button[type=submit]'); await wait(700);
+    await p.fill('#pf-rub', 'Contabilidad'); await p.click('#fprof button[type=submit]'); await idle();
     let d = await data(); const s2 = d.contacts.find((c) => c.id === sofi.id);
     ok(s2.seeks === 'clientes nuevos' && s2.rubros[0]?.name === 'Contabilidad', 'perfil guardado con rubro y búsqueda');
 
     console.log('Cerrar el círculo y pedido sin novedad');
-    await p.click('[data-act=thank]'); await wait(300); ok((await p.inputValue('#th-msg')).includes('gracias a que me presentaste a Beto Local'), 'mensaje de agradecimiento listo');
-    await p.click('#sheet [data-act=thankdone]'); await wait(600);
+    await p.click('[data-act=thank]'); await idle(); ok((await p.inputValue('#th-msg')).includes('gracias a que me presentaste a Beto Local'), 'mensaje de agradecimiento listo');
+    await p.click('#sheet [data-act=thankdone]'); await idle();
     d = await data(); ok((d.intros[0].thanked || []).includes(ana.id), 'queda anotado que le contaste');
-    await p.click('[data-act=stalekeep]'); await wait(600); d = await data(); ok(!!d.requests[0].checkedAt, '"Sigue" pospone la pregunta');
+    await p.click('[data-act=stalekeep]'); await idle(); d = await data(); ok(!!d.requests[0].checkedAt, '"Sigue" pospone la pregunta');
 
     console.log('Recordatorio en la ficha');
-    await p.goto(U + '#/contacto/' + caro.id); await wait(400);
-    await p.click('[data-act=newremind]'); await p.fill('#rm-why', 'preguntarle por el local'); await p.fill('#rm-due', days(0)); await p.fill('#rm-time', '09:30'); await p.click('#fremind button[type=submit]'); await wait(600);
+    await p.goto(U + '#/contacto/' + caro.id); await idle();
+    await p.click('[data-act=newremind]'); await p.fill('#rm-why', 'preguntarle por el local'); await p.fill('#rm-due', days(0)); await p.fill('#rm-time', '09:30'); await p.click('#fremind button[type=submit]'); await idle();
     d = await data(); const rem = d.tasks.find((t) => t.type === 'escribir');
     ok(rem && rem.title === 'Escribirle a Caro: preguntarle por el local' && rem.time === '09:30' && rem.contactId === caro.id, 'recordatorio guardado con motivo, fecha y hora');
-    await p.goto(U + '#/hoy'); await wait(400); await p.click('[data-act=remwrite]'); await wait(300);
+    await p.goto(U + '#/hoy'); await idle(); await p.click('[data-act=remwrite]'); await idle();
     ok((await p.textContent('#rc-why')).includes('preguntarle por el local'), 'Escribirle abre el mensaje con el motivo');
-    await p.click('#sheet [data-act=rcdone]'); await wait(700); d = await data(); ok(d.tasks.find((t) => t.id === rem.id).done === true, 'registrar el mensaje cierra el recordatorio');
+    await p.click('#sheet [data-act=rcdone]'); await idle(); d = await data(); ok(d.tasks.find((t) => t.id === rem.id).done === true, 'registrar el mensaje cierra el recordatorio');
 
     console.log('Contacto nuevo presentado por alguien');
-    await p.goto(U + '#/editar/nuevo'); await wait(300); await p.fill('#f-name', 'Dani Nuevo'); await p.click('#f-more summary'); await p.fill('#f-by-q', 'ana ab'); await wait(150); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]'); await wait(800);
+    await p.goto(U + '#/editar/nuevo'); await idle(); await p.fill('#f-name', 'Dani Nuevo'); await p.click('#f-more summary'); await p.fill('#f-by-q', 'ana ab'); await idle(); await p.press('#f-by-q', 'Enter'); await p.click('#fc button[type=submit]'); await idle();
     d = await data(); const dani = d.contacts.find((c) => c.name === 'Dani Nuevo');
     ok(d.relations.some((r) => [r.a, r.b].sort().join() === [dani.id, ana.id].sort().join()), 'se crea el vínculo con quien lo presentó');
 
     console.log('Árbol de presentaciones');
-    await p.goto(U + '#/arbol'); await wait(400); ok((await p.locator('.card:has-text("Ana Abre")').first().innerText()).includes('2 en total'), 'Ana aparece con 2 presentados');
-    await p.goto(U + '#/arbol/' + ana.id); await wait(300); ok((await p.locator('ul.tree').first().innerText()).includes('Beto Local'), 'subárbol de Ana');
+    await p.goto(U + '#/arbol'); await idle(); ok((await p.locator('.card:has-text("Ana Abre")').first().innerText()).includes('2 en total'), 'Ana aparece con 2 presentados');
+    await p.goto(U + '#/arbol/' + ana.id); await idle(); ok((await p.locator('ul.tree').first().innerText()).includes('Beto Local'), 'subárbol de Ana');
 
     console.log('Descartar y lo aprendido');
-    await p.goto(U + '#/conectar'); await wait(400);
+    await p.goto(U + '#/conectar'); await idle();
     if (await p.locator('[data-act=dismiss]').count()) {
       ok(/Chance de que sirva: (alta|media|baja)/.test(await p.locator('.card:has([data-act=dismiss])').first().innerText()), 'cada sugerencia dice qué chance tiene de servir');
-      await p.click('[data-act=dismiss] >> nth=0'); await p.fill('#dw-note', 'Compiten por los mismos clientes'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await wait(700);
+      await p.click('[data-act=dismiss] >> nth=0'); await p.fill('#dw-note', 'Compiten por los mismos clientes'); await p.click('[data-act=dismisswhy][data-v=sin-sentido]'); await idle();
       { const all = await api('GET', '/api/all'); const it = all.intros.find((i) => i.status === 'descartada' && i.why === 'sin-sentido');
         ok(it?.note === 'Compiten por los mismos clientes', 'al descartar se guarda el motivo que escribió el usuario');
         const n0 = calls.length; await api('POST', '/api/ai/ask', { question: '¿a quién presento?' });
         ok(calls.slice(n0).some((c) => /motivo del usuario: \\"Compiten por los mismos clientes/.test(c.body || '')), 'el motivo escrito le llega a Claude');
         ok(!!it && it.sig && it.sig.v === 1 && typeof it.sig.biz === 'number' && typeof it.sig.cl === 'number' && Array.isArray(it.tokens) && it.tokens.length > 0, 'la intro descartada guarda las señales del momento y sus palabras');
         ok(Array.isArray(all.settings.sugLog) && all.settings.sugLog.length > 0 && all.settings.sugLog.every((x) => /^\d+-\d+$/.test(x.k) && x.n >= 1 && x.sig), 'queda anotado qué sugerencias se mostraron'); }
-      await p.goto(U + '#/ajustes/sugerencias'); await wait(800);
+      await p.goto(U + '#/ajustes/sugerencias'); await idle();
       ok((await p.locator('.section:has-text("Chance de que una intro sirva") + .card').innerText()).includes('Aprendió de 1 intro tuya'), 'el predictor cuenta de cuántas intros aprendió');
       ok((await p.locator('.section:has-text("Lo que aprendí") + .card').textContent()).includes('Compiten por los mismos clientes'), 'Ajustes muestra los motivos escritos al descartar');
-      await p.click('[data-act=sharestats]'); await wait(900);
+      await p.click('[data-act=sharestats]'); await idle();
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === true && st.collective && Object.keys(st.collective).length === 0, 'al sumarse a lo colectivo no recibe cruces que aportó una sola persona'); }
-      await p.click('[data-act=sharestats]'); await wait(900);
+      await p.click('[data-act=sharestats]'); await idle();
       { const st = (await api('GET', '/api/all')).settings; ok(st.shareStats === false && st.collective === null, 'apagado, no comparte ni recibe'); }
-      await p.goto(U + '#/ajustes/sugerencias'); await wait(800); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
-      await p.click('[data-act=unlearnall]'); await wait(800); { const t = await p.locator('.section:has-text("Lo que aprendí") + .card').textContent(); ok(t.includes('Todavía nada') && !t.includes('Compiten por'), 'olvidar todo lo aprendido (también los motivos escritos)'); }
+      await p.goto(U + '#/ajustes/sugerencias'); await idle(); ok(await p.locator('.section:has-text("Lo que aprendí") + .card .tag').count() > 0, 'Resumen muestra las palabras que pesan menos');
+      await p.click('[data-act=unlearnall]'); await idle(); { const t = await p.locator('.section:has-text("Lo que aprendí") + .card').textContent(); ok(t.includes('Todavía nada') && !t.includes('Compiten por'), 'olvidar todo lo aprendido (también los motivos escritos)'); }
     } else ok(false, 'había sugerencias para descartar');
 
     console.log('Ciudad y país');
-    await p.goto(U + '#/editar/' + beto.id); await wait(300); await p.fill('#f-city', 'Montevideo'); await p.fill('#f-country', 'Uruguay'); await p.click('#fc button[type=submit]'); await wait(700);
+    await p.goto(U + '#/editar/' + beto.id); await idle(); await p.fill('#f-city', 'Montevideo'); await p.fill('#f-country', 'Uruguay'); await p.click('#fc button[type=submit]'); await idle();
     ok((await p.locator('[data-act=placesearch]').first().innerText()).includes('Montevideo, Uruguay'), 'la ficha muestra ciudad y país');
-    await p.goto(U + '#/buscar'); await wait(300); await p.click('[data-act=selmode]'); await p.click(`[data-act=selt][data-id="${caro.id}"]`); await p.click(`[data-act=selt][data-id="${ana.id}"]`);
-    await p.click('[data-act=bulk][data-v=place]'); await p.fill('#bp-city', 'Montevideo'); await wait(100);
+    await p.goto(U + '#/buscar'); await idle(); await p.click('[data-act=selmode]'); await p.click(`[data-act=selt][data-id="${caro.id}"]`); await p.click(`[data-act=selt][data-id="${ana.id}"]`);
+    await p.click('[data-act=bulk][data-v=place]'); await p.fill('#bp-city', 'Montevideo'); await idle();
     ok(await p.inputValue('#bp-country') === 'Uruguay', 'al elegir una ciudad conocida completa el país');
-    await p.click('#fbulkplace button[type=submit]'); await wait(800);
+    await p.click('#fbulkplace button[type=submit]'); await idle();
     d = await data(); ok(d.contacts.filter((c) => c.city === 'Montevideo' && c.country === 'Uruguay').length === 3, 'cambio de lugar en lote');
-    await p.click('[data-act=selmode]'); await wait(300); await p.click('[data-act=searchf][data-v="place:Montevideo"]'); await wait(200);
+    await p.click('[data-act=selmode]'); await idle(); await p.click('[data-act=searchf][data-v="place:Montevideo"]'); await idle();
     ok((await p.textContent('#rcount')).startsWith('3 '), 'filtro por ciudad en Buscar');
-    await p.goto(U + '#/dinamicas'); await wait(400); ok(await p.locator('.section:has-text("Dónde está tu red") + .card:has-text("Uruguay")').count() === 1, 'Dinámicas muestra dónde está tu red');
-    await p.goto(U + '#/red'); await wait(500); if (await p.locator('[data-act=mapadv]').count()) { await p.click('[data-act=mapadv]'); await wait(200); } ok(await p.locator('#colorby option[value=pais]').count() === 1, 'el mapa se puede colorear por país');
+    await p.goto(U + '#/dinamicas'); await idle(); ok(await p.locator('.section:has-text("Dónde está tu red") + .card:has-text("Uruguay")').count() === 1, 'Dinámicas muestra dónde está tu red');
+    await p.goto(U + '#/red'); await idle(); if (await p.locator('[data-act=mapadv]').count()) { await p.click('[data-act=mapadv]'); await idle(); } ok(await p.locator('#colorby option[value=pais]').count() === 1, 'el mapa se puede colorear por país');
 
     console.log('Zoom en mapas');
-    await p.goto(U + '#/red'); await wait(600);
+    await p.goto(U + '#/red'); await idle();
     const svgSel = '#mapbox svg'; const vb = () => p.getAttribute(svgSel, 'viewBox'); const vb0 = await vb();
     const box = await p.locator(svgSel).boundingBox(); const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-    await p.mouse.move(cx, cy); await p.mouse.wheel(0, -400); await wait(200);
+    await p.mouse.move(cx, cy); await p.mouse.wheel(0, -400); await idle();
     const vb1 = await vb(); ok(+vb1.split(' ')[2] < +vb0.split(' ')[2], 'la rueda acerca el mapa');
-    await p.mouse.wheel(0, 2000); await wait(200); ok(await vb() === vb0, 'la rueda aleja hasta ver todo');
+    await p.mouse.wheel(0, 2000); await idle(); ok(await vb() === vb0, 'la rueda aleja hasta ver todo');
     const cdp = await ctx.newCDPSession(p); const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i })) });
-    await touch('touchStart', [[cx - 20, cy], [cx + 20, cy]]); for (let k = 1; k <= 5; k++) await touch('touchMove', [[cx - 20 - k * 12, cy], [cx + 20 + k * 12, cy]]); await touch('touchEnd', []); await wait(200);
+    await touch('touchStart', [[cx - 20, cy], [cx + 20, cy]]); for (let k = 1; k <= 5; k++) await touch('touchMove', [[cx - 20 - k * 12, cy], [cx + 20 + k * 12, cy]]); await touch('touchEnd', []); await idle();
     const vb2 = await vb(); ok(+vb2.split(' ')[2] < +vb0.split(' ')[2] * 0.7, 'pellizcar con dos dedos acerca');
-    await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(80); await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await wait(300);
+    await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await idle(); await touch('touchStart', [[cx, cy]]); await touch('touchEnd', []); await idle();
     ok(await vb() === vb0, 'doble toque vuelve a ver todo');
 
     console.log('Intro con link para responder');
     await api('PUT', '/api/settings', { myName: 'Gus' });
-    await p.goto(U + '#/conectar'); await wait(400);
-    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; x.dataset.t = 'negocio'; x.dataset.why = 'Edu busca local y Beto tiene uno'; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await wait(300);
-    await p.click('[data-act=optinlink][data-side=a]'); await wait(700);
+    await p.goto(U + '#/conectar'); await idle();
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; x.dataset.t = 'negocio'; x.dataset.why = 'Edu busca local y Beto tiene uno'; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await idle();
+    await p.click('[data-act=optinlink][data-side=a]'); await idle();
     const link = ((await p.inputValue('#ia-a')).match(/https?:\/\/\S+\/si\/[\w-]+/) || [])[0];
     ok(!!link, 'el mensaje lleva el link para responder');
-    const pub = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await pub.goto(link); await pub.waitForTimeout(600);
+    const pub = await (await newCtx({ locale: 'es-AR' })).newPage(); await pub.goto(link); await settle(pub);
     ok((await pub.textContent('main')).includes('Gus te quiere presentar a alguien') && (await pub.textContent('main')).includes('Edu Busca'), 'la página pública muestra quién y por qué (sin entrar a la app)');
-    await pub.fill('#note', 'dale, la semana que viene'); await pub.click('button.yes'); await pub.waitForTimeout(600);
+    await pub.fill('#note', 'dale, la semana que viene'); await pub.click('button.yes'); await settle(pub);
     ok((await pub.textContent('main')).includes('Genial'), 'responder sí desde el link');
     d = await data(); let it = d.intros.find((i) => i.status === 'consultando' && [i.a, i.b].sort().join() === [beto.id, edu.id].sort().join());
     ok(it && it.aOk === true && it.optin.a.note === 'dale, la semana que viene', 'la respuesta queda anotada en la intro');
     const { aOk, ...stale } = it; await api('PUT', `/api/intro/${it.id}`, { ...stale, bAsked: true });
     d = await data(); it = d.intros.find((i) => i.id === it.id); ok(it.aOk === true && it.optin.a.answer === 'si', 'guardar una copia vieja no borra la respuesta del link');
-    await p.reload(); await wait(1000); await p.goto(U + '#/conectar'); await wait(400);
-    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await wait(300);
+    await p.reload(); await idle(); await p.goto(U + '#/conectar'); await idle();
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(beto.id), String(edu.id)]); await idle();
     ok((await p.textContent('#sheet')).includes('Respondió por el link: sí'), 'la app muestra que respondió por el link');
     await p.click('#sheet [data-act=close]');
-    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(edu.id), String(beto.id)]); await wait(300);
+    await p.evaluate(([a, b]) => { const x = document.createElement('button'); x.dataset.act = 'intro'; x.dataset.a = a; x.dataset.b = b; document.body.append(x); x.click(); x.remove(); }, [String(edu.id), String(beto.id)]); await idle();
     ok((await p.locator('label[for=ia-a]').textContent()).includes('Beto') && (await p.textContent('#sheet')).includes('Respondió por el link: sí'), 'abierta al revés, cada lado sigue siendo el mismo');
     await p.click('#sheet [data-act=close]');
     await pub.goto(U + 'si/token-que-no-existe-123'); ok((await pub.textContent('body')).includes('ya no existe'), 'un link inventado no muestra nada');
     await pub.close();
 
     console.log('Viajes');
-    await p.goto(U + '#/viajes'); await wait(300); await p.click('[data-act=newtrip]'); await p.fill('#tr-city', 'Montevideo'); await p.fill('#tr-country', 'Uruguay'); await p.fill('#tr-from', days(5)); await p.fill('#tr-to', days(8)); await p.click('#ftrip button[type=submit]'); await wait(700);
+    await p.goto(U + '#/viajes'); await idle(); await p.click('[data-act=newtrip]'); await p.fill('#tr-city', 'Montevideo'); await p.fill('#tr-country', 'Uruguay'); await p.fill('#tr-from', days(5)); await p.fill('#tr-to', days(8)); await p.click('#ftrip button[type=submit]'); await idle();
     ok(/Para ver · 3/.test(await p.textContent('.wrap')), 'el viaje muestra a los 3 que viven ahí');
-    await p.click('[data-act=tripseen] >> nth=0'); await wait(700); d = await data();
+    await p.click('[data-act=tripseen] >> nth=0'); await idle(); d = await data();
     ok(d.trips[0].seen.length === 1 && d.interactions.some((i) => i.summary === 'Nos vimos en Montevideo'), '"Lo vi" lo anota como encuentro');
-    await p.click('[data-act=tripwrite] >> nth=0'); await wait(300); ok((await p.inputValue('#rc-msg')).includes('Voy a estar en Montevideo'), 'mensaje listo para avisar que vas'); await p.click('#sheet [data-act=close]');
-    await p.click('[data-act=tripai]'); await wait(800); ok(await p.locator('[data-act=tripai]:has-text("Pensar de nuevo")').count() === 1, 'Claude piensa el viaje');
-    await p.goto(U + '#/hoy'); await wait(400); ok(await p.locator('.card:has-text("Viajás a Montevideo en 5 días")').count() === 1, 'Hoy avisa del viaje que se viene');
+    await p.click('[data-act=tripwrite] >> nth=0'); await idle(); ok((await p.inputValue('#rc-msg')).includes('Voy a estar en Montevideo'), 'mensaje listo para avisar que vas'); await p.click('#sheet [data-act=close]');
+    await p.click('[data-act=tripai]'); await idle(); ok(await p.locator('[data-act=tripai]:has-text("Pensar de nuevo")').count() === 1, 'Claude piensa el viaje');
+    await p.goto(U + '#/hoy'); await idle(); ok(await p.locator('.card:has-text("Viajás a Montevideo en 5 días")').count() === 1, 'Hoy avisa del viaje que se viene');
 
     console.log('Eventos');
-    await p.goto(U + '#/eventos'); await wait(300); await p.click('[data-act=newgathering]'); await p.fill('#ga-t', 'Cumbre Fintech'); await p.fill('#ga-d', days(0)); await p.click('#fgath button[type=submit]'); await wait(700);
-    await p.click('[data-act=gathatt]'); await p.fill('#att-paste', 'Ana Abre\nCaro Chef\nZoe Nueva'); await p.fill('#att-q', 'beto'); await wait(100);
+    await p.goto(U + '#/eventos'); await idle(); await p.click('[data-act=newgathering]'); await p.fill('#ga-t', 'Cumbre Fintech'); await p.fill('#ga-d', days(0)); await p.click('#fgath button[type=submit]'); await idle();
+    await p.click('[data-act=gathatt]'); await p.fill('#att-paste', 'Ana Abre\nCaro Chef\nZoe Nueva'); await p.fill('#att-q', 'beto'); await idle();
     ok(await p.locator('.att-row:visible').count() === 1, 'buscar en la lista de tu red');
-    await p.check(`.att-c[value="${beto.id}"]`); await p.click('#fatt button[type=submit]'); await wait(700);
+    await p.check(`.att-c[value="${beto.id}"]`); await p.click('#fatt button[type=submit]'); await idle();
     ok(/Van de tu red · 3/.test(await p.textContent('.wrap')) && (await p.textContent('.wrap')).includes('No están en tu red: Zoe Nueva'), 'pegar la lista de asistentes encuentra a los conocidos');
-    await p.click('[data-act=gathcreate]'); await wait(800); d = await data(); const zoe = d.contacts.find((c) => c.name === 'Zoe Nueva');
+    await p.click('[data-act=gathcreate]'); await idle(); d = await data(); const zoe = d.contacts.find((c) => c.name === 'Zoe Nueva');
     ok(zoe && d.gatherings[0].attendees.includes(zoe.id), 'los que no estaban se agregan como contactos');
-    await p.check(`.ev-met[value="${zoe.id}"]`); await p.check(`.ev-met[value="${ana.id}"]`); await p.click('[data-act=gathmet]'); await wait(800);
+    await p.check(`.ev-met[value="${zoe.id}"]`); await p.check(`.ev-met[value="${ana.id}"]`); await p.click('[data-act=gathmet]'); await idle();
     d = await data(); ok(d.interactions.some((i) => i.summary === 'En Cumbre Fintech' && i.contactIds.length === 2), 'con quién hablaste queda como encuentro');
-    await p.click('[data-act=gathwrite] >> nth=0'); await wait(300); ok((await p.inputValue('#rc-msg')).includes('verte en Cumbre Fintech'), 'mensaje de seguimiento listo');
-    await p.click('#sheet [data-act=rcdone]'); await wait(800); await p.click('[data-act=gathtasks]'); await wait(800);
+    await p.click('[data-act=gathwrite] >> nth=0'); await idle(); ok((await p.inputValue('#rc-msg')).includes('verte en Cumbre Fintech'), 'mensaje de seguimiento listo');
+    await p.click('#sheet [data-act=rcdone]'); await idle(); await p.click('[data-act=gathtasks]'); await idle();
     d = await data(); ok(d.gatherings[0].followed.length === 1 && d.tasks.filter((t) => t.gatherId === d.gatherings[0].id).length === 1, 'seguimientos: uno escrito, pendiente para el otro');
 
     console.log('Borrar para siempre e intros cerradas');
@@ -305,60 +355,60 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(r.status === 409, 'una intro cerrada no acepta respuestas por link'); }
 
     console.log('Copiloto');
-    await p.goto(U + '#/conectar'); await wait(400);
-    await p.fill('#ask', '¿A quién le presento a Ana? (lento)'); await p.click('[data-act=ask]'); await wait(300);
+    await p.goto(U + '#/conectar'); await idle();
+    await p.fill('#ask', '¿A quién le presento a Ana? (lento)'); await p.click('[data-act=ask]'); await shows(p, '#jobs:not(.hidden)');
     ok(/#\/copiloto/.test(p.url()) && await p.locator('.msg.me:has-text("presento a Ana")').count() === 1, 'preguntar desde Conectar abre el copiloto con la pregunta');
     ok(await p.locator('#jobs:not(.hidden)').count() === 1, 'se ve que Claude está pensando');
-    await p.click('.nav [data-go=red]'); await wait(3500);
+    await p.click('.nav [data-go=red]'); await shows(p, '#toast:has-text("El copiloto te respondió")'); await idle();
     ok(/#\/red/.test(p.url()) && await p.locator('#toast:has-text("El copiloto te respondió")').count() === 1, 'cambiar de pestaña no corta el pedido: avisa al terminar');
     ok(await p.locator('#jobs.hidden').count() === 1, 'al terminar deja de decir que está pensando');
-    await p.click('#toast button'); await wait(600);
+    await p.click('#toast button'); await idle();
     ok(/#\/copiloto/.test(p.url()) && await p.locator('.answer:has-text("Respuesta lenta")').count() === 1, '"Ver" vuelve a la conversación con la respuesta');
-    await p.fill('#chat-q', '¿Y a Beto? (lento)'); await p.click('#fchat button[type=submit]'); await wait(300); await p.reload(); await wait(3500);
+    await p.fill('#chat-q', '¿Y a Beto? (lento)'); await p.click('#fchat button[type=submit]'); await shows(p, '#jobs:not(.hidden)'); await p.reload(); await idle();
     ok(await p.locator('.answer:has-text("Respuesta lenta")').count() === 2 && await p.locator('.msg.me').count() === 2, 'si la app se recarga, retoma el pedido y la conversación sigue ahí');
-    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier'); await p.click('#fchat button[type=submit]'); await wait(1500);
+    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier'); await p.click('#fchat button[type=submit]'); await idle();
     ok(await p.locator('.chat-act').count() === 2 && await p.locator('.chat-act:has-text("Crear el contacto Nico Nuevo")').count() === 1 && await p.locator('.answer:has-text("Caro Chef")').count() === 1, 'el copiloto consulta la red y propone acciones');
     ok(!(await data()).contacts.some((c) => c.name === 'Nico Nuevo'), 'lo que propone no se hace hasta que lo confirmás');
-    await p.click('[data-act=chatdo][data-k=all]'); await wait(1200);
+    await p.click('[data-act=chatdo][data-k=all]'); await idle();
     { const dd = await data(); const nico = dd.contacts.find((c) => c.name === 'Nico Nuevo'); const tk = nico && dd.tasks.find((t) => t.contactId === nico.id && t.title === 'Escribirle a Nico');
       ok(!!nico && !!tk && await p.locator('.chat-act:has-text("Hecho")').count() === 2, 'al confirmar crea el contacto y el pendiente que dependía de él');
     ok(await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.answer:has-text("Te dejé listo el contacto")').count() === 1, 'lo que escribió antes de usar una herramienta (un mensaje redactado) también se muestra');
     { const sys = calls.filter((c) => c.tools).at(-1)?.sys || '';
       ok(sys.includes('INTROS YA HECHAS, POSPUESTAS O DESCARTADAS') && sys.includes('SUGERENCIAS DE LA APP'), 'el copiloto sabe qué intros ya pasaron y ve las sugerencias de la app'); }
       if (tk) await api('DELETE', '/api/task/' + tk.id); if (nico) await api('DELETE', `/api/contact/${nico.id}?hard=1`); }
-    await p.click('[data-act=chatnew]'); await wait(300);
+    await p.click('[data-act=chatnew]'); await idle();
     ok(await p.locator('.msg').count() === 0 && await p.locator('[data-act=chatq]').count() >= 3, '"Nueva" empieza otra conversación');
-    await p.fill('#chat-q', '¿Qué tengo hoy? (sobrecarga)'); await p.click('#fchat button[type=submit]'); await wait(2000);
+    await p.fill('#chat-q', '¿Qué tengo hoy? (sobrecarga)'); await p.click('#fchat button[type=submit]'); await idle();
     ok(ext.overloaded === 1 && await p.locator('.answer').count() === 1 && await p.locator('.msg.err').count() === 0, 'si la API de Claude está sobrecargada, reintenta sola y contesta');
-    await p.click('[data-act=chatnew]'); await wait(300);
-    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier (cortar)'); await p.click('#fchat button[type=submit]'); await wait(2500);
+    await p.click('[data-act=chatnew]'); await idle();
+    await p.fill('#chat-q', 'anotá que conocí a Nico, sommelier (cortar)'); await p.click('#fchat button[type=submit]'); await idle();
     ok(await p.locator('.answer:has-text("Se cortó la conexión con Claude")').count() === 1 && await p.locator('.answer:has-text("Mensaje listo para Nico")').count() === 1 && await p.locator('.chat-act').count() === 2, 'si Claude se cae después de proponer, quedan el texto y las acciones que ya había armado');
-    await p.click('[data-act=chatnew]'); await wait(300);
+    await p.click('[data-act=chatnew]'); await idle();
 
     console.log('Sugerencias: lo de Claude que quedó viejo y las intros que llegan sin señales');
     { const zoe = await api('POST', '/api/contact', { name: 'Zoe Sommelier', closeness: 3, canHelp: 'vinos naturales' });
       const ivan = await api('POST', '/api/contact', { name: 'Iván Bodega', closeness: 3, seeks: 'proveedor de vinos', seeksAt: days(0) });
       await api('POST', '/api/ai/match');
       const card = () => p.locator('.card:has-text("Zoe Sommelier × Iván Bodega")');
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle(); await p.goto(U + '#/conectar'); await idle();
       ok(await card().count() === 1 && /bodega de Iván necesita/.test(await card().innerText()), 'la intro que propuso Claude aparece con su razón');
       await api('PUT', '/api/contact/' + ivan.id, { ...ivan, seeks: '', seeksAt: days(0) });
-      await p.reload(); await wait(800); await p.goto(U + '#/conectar'); await wait(700);
+      await p.reload(); await idle(); await p.goto(U + '#/conectar'); await idle();
       ok(await card().count() === 0, 'si lo que busca cambió desde que Claude lo leyó, su razón deja de mostrarse (y las reglas ya no la sugieren)');
       const it = await api('POST', '/api/intro', { a: zoe.id, b: ivan.id, type: 'negocio', reason: 'Desde el copiloto', date: days(0), status: 'propuesta', source: 'copiloto' });
       ok(!it.sig, 'la intro del copiloto llega sin señales');
-      await p.reload(); await wait(1500);
+      await p.reload(); await idle();
       { const got = (await data()).intros.find((i) => i.id === it.id);
         ok(!!got && got.sig && got.sig.bf === 1 && typeof got.sig.pf === 'number' && Array.isArray(got.tokens), 'la app le completa las señales y las palabras la primera vez que la ve'); }
       await api('DELETE', `/api/contact/${zoe.id}?hard=1`); await api('DELETE', `/api/contact/${ivan.id}?hard=1`); await api('POST', '/api/ai/match'); }
 
     console.log('Ritmo por persona');
-    await p.goto(U + '#/contacto/' + ana.id); await wait(500);
-    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadset][data-v="90"]'); await wait(700);
+    await p.goto(U + '#/contacto/' + ana.id); await idle();
+    await p.click('[data-act=cadence]'); await idle(); await p.click('[data-act=cadset][data-v="90"]'); await idle();
     ok((await data()).contacts.find((c) => c.id === ana.id).cadence === 90 && /cada 3 meses/.test(await p.locator('[data-act=cadence]').innerText()), 'el ritmo se elige con un toque desde la ficha');
-    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadquiet]'); await wait(700);
+    await p.click('[data-act=cadence]'); await idle(); await p.click('[data-act=cadquiet]'); await idle();
     ok((await data()).contacts.find((c) => c.id === ana.id).quiet === true && await p.locator('.big:has-text("En pausa")').count() === 1, 'se puede dejar de recibir avisos por una persona');
-    await p.click('[data-act=cadence]'); await wait(300); await p.click('[data-act=cadset][data-v="0"]'); await wait(700);
+    await p.click('[data-act=cadence]'); await idle(); await p.click('[data-act=cadset][data-v="0"]'); await idle();
     { const c = (await data()).contacts.find((x) => x.id === ana.id); ok(!c.cadence && !c.quiet && /una vez por mes/.test(await p.locator('[data-act=cadence]').innerText()), 'y volver al ritmo de su cercanía'); }
     await api('PUT', '/api/settings', { cadences: { 4: 21 } });
     ok((await data()).settings.cadences[4] === 21 && (await data()).settings.cadences[5] === 14, 'el ritmo de cada cercanía se puede cambiar');
@@ -390,8 +440,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const msgs = () => calls.filter((c) => c.kind === 'message');
       // lo automático va por lotes
       const nb = calls.filter((c) => c.kind === 'batch').length;
-      const lote = await api('POST', '/api/contact', { name: 'Lola Lote', closeness: 2, canHelp: 'etiquetas' }); await wait(6500);
-      const tagged = (await data()).contacts.find((c) => c.id === lote.id);
+      const lote = await api('POST', '/api/contact', { name: 'Lola Lote', closeness: 2, canHelp: 'etiquetas' });
+      const tagged = await until(async () => { const c = (await data()).contacts.find((x) => x.id === lote.id); return (c.ai?.offers || [])[0] === 'por lote' && c; }) || (await data()).contacts.find((c) => c.id === lote.id); // el lote se manda y se cobra en el servidor
       ok(calls.filter((c) => c.kind === 'batch').length > nb && calls.some((c) => c.kind === 'results') && (tagged.ai?.offers || [])[0] === 'por lote', 'el etiquetado automático va por lotes y las etiquetas llegan solas');
       { const r = (await api('GET', '/api/admin')).usage.routes.find((x) => x.route === 'etiquetado'); ok(!!r && r.cost > 0, 'lo pedido por lotes queda en el registro de gasto'); }
       await api('DELETE', `/api/contact/${lote.id}?hard=1`);
@@ -414,83 +464,83 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await post('/api/admin/settings', {})).status === 404 && (await fetch(U + 'api/admin/settings', { method: 'PUT', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ aiBudget: 'mucho' }) })).status === 400, 'el presupuesto tiene que ser un monto');
       await api('PUT', '/api/admin/settings', { aiBudget: '0,01' }); n = msgs().length;
       ok((await post('/api/ai/brief', { contactId: ana.id })).status === 200 && msgs().length === n + 1, 'pasado el presupuesto, lo que pedís vos sigue andando');
-      const nb2 = calls.filter((c) => c.kind === 'batch').length; const l2 = await api('POST', '/api/contact', { name: 'Tito Tarde', closeness: 2, canHelp: 'nada' }); await wait(5000);
+      const nb2 = calls.filter((c) => c.kind === 'batch').length; const l2 = await api('POST', '/api/contact', { name: 'Tito Tarde', closeness: 2, canHelp: 'nada' }); await idle();
       ok(calls.filter((c) => c.kind === 'batch').length === nb2 && msgs().length === n + 1, 'pero las tareas automáticas quedan en pausa');
       await api('DELETE', `/api/contact/${l2.id}?hard=1`);
       await api('PUT', '/api/admin/settings', { aiBudgetHard: true });
       const cut = await post('/api/ai/agent', { message: 'hola' }); ok(cut.status === 429 && /presupuesto/.test((await cut.json()).error), 'con el corte total, tampoco sale lo tuyo');
       await api('PUT', '/api/admin/settings', { aiBudget: '', aiBudgetHard: false });
       ok((await post('/api/ai/agent', { message: 'hola' })).status === 200, 'sin presupuesto no hay corte');
-      await p.goto(U + '#/admin'); await wait(1200); await p.click('[data-act=xtab][data-v=uso]'); await wait(300);
+      await p.goto(U + '#/admin'); await idle(); await p.click('[data-act=xtab][data-v=uso]'); await idle();
       ok(await p.locator('#xbudget').count() === 1 && await p.locator('#xcapusd').inputValue() === '5' && await p.locator('[data-act=xagentfast]').isChecked() && await p.locator('.row.small:has-text("Copiloto")').count() >= 1, 'los controles de gasto están en Administración');
-      await p.fill('#xbudget', '20'); await p.click('[data-act=xbudget]'); await wait(900);
+      await p.fill('#xbudget', '20'); await p.click('[data-act=xbudget]'); await idle();
       ok(await p.locator('[role=progressbar]').count() === 1 && (await api('GET', '/api/admin')).settings.aiBudget === 20, 'al poner un presupuesto se ve cuánto va');
       await api('PUT', '/api/admin/settings', { aiBudget: '' }); }
 
     console.log('¿Quién hace…?');
     const gabi = await api('POST', '/api/contact', { name: 'Gabi Gastro', closeness: 3, seeks: 'un local comercial' });
-    await p.goto(U + '#/buscar'); await p.reload(); await wait(1200); await p.fill('#q', 'local comercial'); await wait(200);
-    await p.click('#results [data-act=wq]'); await wait(500);
+    await p.goto(U + '#/buscar'); await p.reload(); await idle(); await p.fill('#q', 'local comercial'); await idle();
+    await p.click('#results [data-act=wq]'); await idle();
     ok(/#\/quien/.test(p.url()) && await p.inputValue('#w-q') === 'local comercial', 'desde Buscar se pregunta quién hace eso');
     ok(await p.locator('.section:has-text("Lo hacen") + .who-card:has-text("Beto Local")').count() === 1, 'Beto ofrece local comercial: lo hace');
     ok(await p.locator('.who-card:has-text("Beto Local"):has-text("te lo presentó Ana Abre")').count() === 1, 'trae data relacionada: quién te lo presentó');
     ok(await p.locator('.section:has-text("Lo buscan")').count() === 1 && await p.locator(`.card:has-text("Gabi Gastro") [data-act=intro][data-a="${gabi.id}"][data-b="${beto.id}"]`).count() === 1, 'quien lo busca, con el botón para presentarlo a Beto');
     ok(await p.locator('.card:has-text("Edu Busca")').count() === 1 && await p.locator('.card:has-text("Edu Busca") [data-act=intro]').count() === 0, 'si ya hay intro con Beto, no la vuelve a ofrecer');
-    await p.goto(U + '#/conectar'); await wait(300); await p.fill('#w-q', 'cocina'); await p.press('#w-q', 'Enter'); await wait(500);
+    await p.goto(U + '#/conectar'); await idle(); await p.fill('#w-q', 'cocina'); await p.press('#w-q', 'Enter'); await idle();
     ok(/#\/quien/.test(p.url()) && await p.locator('.who-card:has-text("Caro Chef")').count() === 1, 'desde Conectar también, con Enter');
     await p.click('[data-act=wai]'); await p.waitForSelector('.who-card .ai-tag', { timeout: 5000 }).catch(() => {});
     ok(await p.locator('.who-card:has-text("Caro Chef"):has-text("Es chef y busca socio")').count() === 1 && await p.locator('.who-card').count() === 1, 'con IA: explica por qué y descarta ids que no existen');
     ok(await p.locator('[data-act=wq][data-v="gastronomía"]').count() === 1, 'propone búsquedas afines');
 
     console.log('Contacto por voz');
-    await p.goto(U + '#/hoy'); await wait(400); await p.click('.capture [data-act=vcontact]'); await wait(300);
+    await p.goto(U + '#/hoy'); await idle(); await p.click('.capture [data-act=vcontact]'); await idle();
     ok(await p.locator('#vc-text').count() === 1, 'Hoy tiene el acceso para cargar un contacto por voz');
     await p.fill('#vc-text', 'Conocí a Juan Pérez en el cumple de Ana, es abogado societario, su WhatsApp es 11 5555 1234'); await p.click('[data-act=vcgo]');
-    await p.waitForURL(/#\/contacto\/\d+/, { timeout: 6000 }).catch(() => {}); await wait(500);
+    await p.waitForURL(/#\/contacto\/\d+/, { timeout: 6000 }).catch(() => {}); await idle();
     d = await data(); const juan = d.contacts.find((c) => c.name === 'Juan Pérez');
     ok(juan && juan.rubros[0]?.role === 'abogado societario' && juan.canHelp === 'armar sociedades para startups' && juan.city === 'Buenos Aires' && juan.birthday === '--04-03', 'Claude arma la ficha y se guarda sola');
     ok(juan && juan.methods.length === 3 && juan.phone === '+5491155551234' && juan.email === 'juan@estudio.com' && juan.methods.some((m) => m.type === 'other' && m.value === '123'), 'medios de contacto cargados (uno de tipo raro queda como "otro")');
     ok(juan && juan.introducedBy === ana.id && d.relations.some((r) => [r.a, r.b].sort().join() === [ana.id, juan.id].sort().join()), 'quien te lo presentó queda vinculado');
     ok(juan && p.url().endsWith('#/contacto/' + juan.id) && await p.locator('h1:has-text("Juan Pérez")').count() === 1, 'abre la ficha nueva');
-    await p.click('#toast button'); await wait(900); d = await data();
+    await p.click('#toast button'); await idle(); d = await data();
     ok(!d.contacts.some((c) => c.name === 'Juan Pérez') && !(d.trash || []).some((c) => c.name === 'Juan Pérez'), '"Deshacer" lo borra del todo');
-    await p.click('.nav [data-go=red]'); await wait(300); await p.click('[data-act=fab]'); await wait(200); await p.click('#sheet [data-act=vcontact]'); await wait(300);
+    await p.click('.nav [data-go=red]'); await idle(); await p.click('[data-act=fab]'); await idle(); await p.click('#sheet [data-act=vcontact]'); await idle();
     await p.fill('#vc-text', 'Me crucé a Beto Local, ahora hace alquileres, su mail es beto arroba local punto com'); await p.click('[data-act=vcgo]');
     await p.waitForSelector('#sheet [data-act=vcmerge]', { timeout: 6000 }).catch(() => {});
     ok(await p.locator('#sheet h2:has-text("¿Es Beto Local?")').count() === 1, 'si ya lo tenés, pregunta antes de duplicarlo');
-    await p.click('#sheet [data-act=vcmerge]'); await wait(800); d = await data(); const b2 = d.contacts.find((c) => c.id === beto.id);
+    await p.click('#sheet [data-act=vcmerge]'); await idle(); d = await data(); const b2 = d.contacts.find((c) => c.id === beto.id);
     ok(d.contacts.filter((c) => c.name === 'Beto Local').length === 1 && b2.email === 'beto@local.com' && /local comercial en Núñez, alquileres/.test(b2.canHelp) && b2.methods.some((m) => m.type === 'whatsapp'), 'suma los datos sin pisar lo que tenía');
 
     console.log('Selector de contactos');
-    await p.goto(U + '#/contacto/' + beto.id); await wait(400); await p.click('[data-act=addrel]'); await wait(300);
+    await p.goto(U + '#/contacto/' + beto.id); await idle(); await p.click('[data-act=addrel]'); await idle();
     const known = (await data()).relations.filter((r) => r.a === beto.id || r.b === beto.id).map((r) => (r.a === beto.id ? r.b : r.a));
     const listed = await p.$$eval('#sheet .cp-item[data-act=cppick]', (xs) => xs.map((x) => +x.dataset.id));
     ok(known.length && !known.some((x) => listed.includes(x)) && !listed.includes(beto.id), 'no ofrece a los que ya conoce (ni a él mismo)');
     ok(await p.locator('#sheet .cp-head:has-text("Sugeridos")').count() === 1, 'arranca con sugeridos');
-    await p.fill('#rel-b-q', 'gabi'); await wait(150);
+    await p.fill('#rel-b-q', 'gabi'); await idle();
     ok(await p.locator('#sheet .cp-item[data-act=cppick]').count() === 1, 'se busca escribiendo');
-    await p.press('#rel-b-q', 'Enter'); await p.fill('#rel-b-q', 'Hugo Recién'); await wait(150); await p.click('#sheet [data-act=cpnew]'); await wait(600);
+    await p.press('#rel-b-q', 'Enter'); await p.fill('#rel-b-q', 'Hugo Recién'); await idle(); await p.click('#sheet [data-act=cpnew]'); await idle();
     ok(await p.locator('#sheet .cp-chip').count() === 2 && await p.locator('#rel-ok:has-text("Agregar 2 vínculos")').count() === 1, 'elegir varios, y sumar a alguien nuevo sin salir');
-    await p.click('#rel-ok'); await wait(700); d = await data(); const hugo = d.contacts.find((c) => c.name === 'Hugo Recién');
+    await p.click('#rel-ok'); await idle(); d = await data(); const hugo = d.contacts.find((c) => c.name === 'Hugo Recién');
     const rel = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(hugo && rel(beto.id, gabi.id) && rel(beto.id, hugo.id), 'crea los vínculos con todos los elegidos');
-    await p.setViewportSize({ width: 1366, height: 820 }); await wait(300);
+    await p.setViewportSize({ width: 1366, height: 820 }); await idle();
     ok(await p.locator('.nav-add').isVisible() && !(await p.locator('.fab').isVisible()), 'en escritorio: barra lateral con Agregar, sin botón flotante');
-    await p.click('[data-act=addrel]'); await wait(300); const bb = await p.locator('#sheet .panel').boundingBox();
+    await p.click('[data-act=addrel]'); await idle(); const bb = await p.locator('#sheet .panel').boundingBox();
     ok(bb && bb.y > 40 && bb.y + bb.height < 780, 'en escritorio el panel queda centrado, no pegado abajo');
-    await p.click('#sheet [data-act=close]'); await p.setViewportSize({ width: 402, height: 874 }); await wait(300);
+    await p.click('#sheet [data-act=close]'); await p.setViewportSize({ width: 402, height: 874 }); await idle();
 
     console.log('Red extendida');
-    await p.goto(U + '#/contacto/' + ana.id); await wait(400); await p.click('[data-act=extadd]'); await wait(300);
-    await p.fill('#x-role', 'escribana'); await p.fill('#x-rel', 'cuñada'); await p.click('#fext button[type=submit]'); await wait(700);
+    await p.goto(U + '#/contacto/' + ana.id); await idle(); await p.click('[data-act=extadd]'); await idle();
+    await p.fill('#x-role', 'escribana'); await p.fill('#x-rel', 'cuñada'); await p.click('#fext button[type=submit]'); await idle();
     d = await data(); const esc1 = d.exts.find((e) => e.role === 'escribana');
     ok(esc1 && esc1.via === ana.id && esc1.status === 'ok', 'anota a quién conoce un contacto fuera de tu red');
     ok(await p.locator('.person:has-text("escribana")').count() === 1, 'aparece en su ficha');
-    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'escribana'); await p.press('#w-q', 'Enter'); await wait(500);
+    await p.goto(U + '#/quien'); await idle(); await p.fill('#w-q', 'escribana'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('.section:has-text("Conocidos de tus contactos")').count() === 1 && await p.locator('[data-act=extintro]').count() >= 1, '¿Quién hace…? la encuentra vía quien la conoce');
-    await p.fill('#w-q', 'veterinario'); await p.press('#w-q', 'Enter'); await wait(500);
+    await p.fill('#w-q', 'veterinario'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('[data-act=extask]').count() >= 1, 'si nadie lo hace, propone a quién preguntarle');
-    await p.click('[data-act=extask] >> nth=0'); await wait(800);
+    await p.click('[data-act=extask] >> nth=0'); await idle();
     d = await data(); ok(d.exts.some((e) => e.status === 'pendiente' && e.role === 'veterinario'), 'queda pendiente la respuesta');
     if (await p.locator('#sheet [data-act=close]').count()) await p.click('#sheet [data-act=close] >> nth=0');
     await api('PUT', '/api/settings', { requestLink: 'new' }); const tok = (await data()).settings.requestLink.token;
@@ -498,39 +548,39 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     pr = await fetch(U + 'api/public/ext/' + tok, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Edu', contact: '', people: [{ role: 'dueño de una bodega +54 9 11 4444 5555', relation: 'primo', city: 'Mendoza' }] }) });
     d = await data(); const nx = d.exts.find((e) => e.status === 'nuevo');
     ok(pr.ok && nx && nx.role === 'dueño de una bodega', 'el link guarda lo que te contaron, sin teléfonos');
-    await p.goto(U + '#/hoy'); await p.reload(); await wait(1200);
+    await p.goto(U + '#/hoy'); await p.reload(); await idle();
     ok(await p.locator('.card:has-text("te contó que conoce a")').count() === 1, 'Hoy te pide confirmarlo');
-    await p.click('[data-act=extaccept]'); await wait(300); await p.fill('#x-via-q', 'Edu'); await wait(200); await p.press('#x-via-q', 'Enter'); await wait(200);
-    await p.click('#fext button[type=submit]'); await wait(800);
+    await p.click('[data-act=extaccept]'); await idle(); await p.fill('#x-via-q', 'Edu'); await idle(); await p.press('#x-via-q', 'Enter'); await idle();
+    await p.click('#fext button[type=submit]'); await idle();
     d = await data(); const nx2 = d.exts.find((e) => e.id === nx.id); ok(nx2?.status === 'ok' && nx2?.via === edu.id, 'confirmado y anotado a quien lo conoce');
-    await p.goto(U + '#/contacto/' + ana.id); await wait(400); await p.click('.person:has-text("escribana")'); await wait(300); await p.click('#sheet [data-act=extpromote]'); await wait(1000);
+    await p.goto(U + '#/contacto/' + ana.id); await idle(); await p.click('.person:has-text("escribana")'); await idle(); await p.click('#sheet [data-act=extpromote]'); await idle();
     d = await data(); const nc = d.contacts.find((c) => c.name === 'Escribana');
     ok(nc && nc.introducedBy === ana.id && !d.exts.some((e) => e.id === esc1.id), 'pasarlo a contacto lo carga con quién te lo presentó');
 
     console.log('Grupo de WhatsApp');
-    await p.goto(U + '#/importar'); await wait(400);
+    await p.goto(U + '#/importar'); await idle();
     await p.fill('#wa-text', '[1/2/25, 10:00:00] Ana Abre: hola\n[1/2/25, 10:01:00] Caro Chef: buenas\n[1/2/25, 10:02:00] Zeta Nadie: hey\n[1/2/25, 10:03:00] Edu Busca: dale');
-    await p.click('[data-act=waparse]'); await wait(300);
+    await p.click('[data-act=waparse]'); await idle();
     ok(await p.locator('#wa-res .wa-on').count() === 3 && await p.locator('#wa-res:has-text("Zeta Nadie")').count() === 1, 'reconoce a los del grupo que están en tu red');
-    await p.click('[data-act=wasave]'); await wait(900);
+    await p.click('[data-act=wasave]'); await idle();
     d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
 
     console.log('Importar: el cargo sin empresa no se pierde');
-    const imp = async (name, mimeType, text) => { await p.goto(U + '#/importar'); await p.reload(); await wait(600); await p.setInputFiles('#imp-file', { name, mimeType, buffer: Buffer.from(text) }); await wait(500); };
+    const imp = async (name, mimeType, text) => { await p.goto(U + '#/importar'); await p.reload(); await idle(); await p.setInputFiles('#imp-file', { name, mimeType, buffer: Buffer.from(text) }); await idle(); };
     await imp('lia.vcf', 'text/vcard', 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lía Sola\r\nEMAIL:lia@sola-e2e.com\r\nTITLE:CFO\r\nEND:VCARD\r\n');
     ok(await p.locator('.imp-on').count() === 1 && await p.locator('.list-check:has-text("CFO")').count() === 1, 'vCard: la vista previa muestra el cargo');
-    await p.click('[data-act=impsave]'); await wait(900);
+    await p.click('[data-act=impsave]'); await idle();
     await imp('tito.csv', 'text/csv', 'First Name,Last Name,E-mail Address,Company,Job Title\nTito,Compras,tito@compras-e2e.com,,Jefe de compras\n');
-    await p.click('[data-act=impsave]'); await wait(900);
+    await p.click('[data-act=impsave]'); await idle();
     d = await data(); const lia = d.contacts.find((c) => c.name === 'Lía Sola'), tito = d.contacts.find((c) => c.name === 'Tito Compras');
     ok(lia && JSON.stringify(lia.rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'vCard: guarda el cargo como rol, sin rubro');
     ok(tito && JSON.stringify(tito.rubros) === JSON.stringify([{ name: '', role: 'Jefe de compras' }]) && tito.company === '', 'CSV: guarda el cargo aunque no haya empresa');
-    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'un cfo'); await p.press('#w-q', 'Enter'); await wait(500);
+    await p.goto(U + '#/quien'); await idle(); await p.fill('#w-q', 'un cfo'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('.card:has-text("Lía Sola")').count() >= 1, '¿Quién hace…? la encuentra por el cargo');
-    await p.goto(U + '#/contacto/' + lia.id); await wait(500);
+    await p.goto(U + '#/contacto/' + lia.id); await idle();
     ok(await p.locator('.tag:has-text("CFO")').count() === 1, 'la ficha muestra el cargo');
-    await p.goto(U + '#/editar/' + lia.id); await wait(500); await p.click('#fc button[type=submit]'); await wait(800);
+    await p.goto(U + '#/editar/' + lia.id); await idle(); await p.click('#fc button[type=submit]'); await idle();
     d = await data(); ok(JSON.stringify(d.contacts.find((c) => c.id === lia.id).rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'editar y guardar no le borra el cargo');
     await api('DELETE', `/api/contact/${lia.id}?hard=1`); await api('DELETE', `/api/contact/${tito.id}?hard=1`); // no cambian las cuentas del resto de la prueba
 
@@ -540,73 +590,73 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const mr = await fetch(U + 'api/hook/email?token=' + tk, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ From: 'Yo <yo@mio.com>', To: 'Ana <ana@abre.com>', Subject: 'Propuesta', TextBody: 'hola' }) });
     d = await data(); ok((await mr.json()).logged && d.interactions.some((i) => i.summary === 'Mail: Propuesta' && i.contactIds.includes(ana.id)) && !d.inboxs.some((i) => /Propuesta/.test(i.text || '')), 'mail tuyo en copia oculta: queda anotado sin pasar por la bandeja');
     const pia = await api('POST', '/api/contact', { name: 'Pía Chat', closeness: 3 });
-    await p.goto(U + '#/importar'); await p.reload(); await wait(800);
+    await p.goto(U + '#/importar'); await p.reload(); await idle();
     await p.fill('#wa-text', `[2/1/25, 10:00:00] Pía Chat: hola\n[${new Date(Date.now() - 864e5).toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric', year: '2-digit' })}, 18:00:00] Yo: dale`);
-    await p.click('[data-act=waparse]'); await wait(300);
+    await p.click('[data-act=waparse]'); await idle();
     ok(await p.locator('#wa1-res:has-text("Pía Chat")').count() === 1 && await p.locator('[data-act=wa1save]').count() === 1, 'chat 1 a 1: reconoce con quién es');
-    await p.click('[data-act=wa1save]'); await wait(800); d = await data();
+    await p.click('[data-act=wa1save]'); await idle(); d = await data();
     ok(d.interactions.some((i) => i.source === 'whatsapp' && i.contactIds.includes(pia.id) && i.date === days(-1)), 'queda anotado con la fecha del último mensaje');
-    await p.goto(U + '#/editar/' + edu.id); await wait(500); await p.fill('#f-co', 'Mercado Libre'); await p.fill('#f-pco', 'Globant'); await p.click('#fc button[type=submit]'); await wait(800);
+    await p.goto(U + '#/editar/' + edu.id); await idle(); await p.fill('#f-co', 'Mercado Libre'); await p.fill('#f-pco', 'Globant'); await p.click('#fc button[type=submit]'); await idle();
     d = await data(); ok(d.contacts.find((c) => c.id === edu.id).company === 'Mercado Libre', 'guarda la empresa');
-    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'globant'); await p.press('#w-q', 'Enter'); await wait(500);
+    await p.goto(U + '#/quien'); await idle(); await p.fill('#w-q', 'globant'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('.card:has-text("Edu Busca")').count() >= 1, '¿Quién hace…? encuentra a quien estuvo en una empresa');
 
     console.log('Objetivos, ronda y lo que te dio tu red');
-    await p.goto(U + '#/objetivos'); await wait(400); await p.click('[data-act=goaladd]'); await wait(300);
-    await p.fill('#g-title', 'Abrir un restaurante'); await p.fill('#g-q', 'cocina, gastronómico'); await p.click('#fgoal button[type=submit]'); await wait(900);
+    await p.goto(U + '#/objetivos'); await idle(); await p.click('[data-act=goaladd]'); await idle();
+    await p.fill('#g-title', 'Abrir un restaurante'); await p.fill('#g-q', 'cocina, gastronómico'); await p.click('#fgoal button[type=submit]'); await idle();
     d = await data(); const goal = d.goals.find((g) => g.title === 'Abrir un restaurante');
     ok(goal && /#\/objetivo\//.test(p.url()) && await p.locator('.section:has-text("Lo hacen")').count() === 1, 'objetivo: muestra quién lo hace');
-    await p.fill('#gn-text', 'vi dos locales'); await p.click('#fgoalnote button[type=submit]'); await wait(700);
+    await p.fill('#gn-text', 'vi dos locales'); await p.click('#fgoalnote button[type=submit]'); await idle();
     ok((await data()).goals.find((g) => g.id === goal.id).notes?.[0]?.text === 'vi dos locales', 'anota avances');
-    await p.goto(U + '#/hoy'); await wait(600); ok(await p.locator('.section:has-text("Tus objetivos")').count() === 1 && await p.locator('.card:has-text("Abrir un restaurante")').count() >= 1, 'Hoy muestra el próximo paso de cada objetivo');
-    await p.goto(U + '#/ronda'); await wait(500); const nR = await p.locator('[data-act=rondawrite]').count(); const nS = await p.locator('text=escrito ✓').count();
+    await p.goto(U + '#/hoy'); await idle(); ok(await p.locator('.section:has-text("Tus objetivos")').count() === 1 && await p.locator('.card:has-text("Abrir un restaurante")').count() >= 1, 'Hoy muestra el próximo paso de cada objetivo');
+    await p.goto(U + '#/ronda'); await idle(); const nR = await p.locator('[data-act=rondawrite]').count(); const nS = await p.locator('text=escrito ✓').count();
     ok(nR >= 1, 'la ronda propone gente para escribirle');
-    await p.click('[data-act=rondawrite] >> nth=0'); await wait(300); await p.click('#sheet [data-act=rcdone]'); await wait(900);
+    await p.click('[data-act=rondawrite] >> nth=0'); await idle(); await p.click('#sheet [data-act=rcdone]'); await idle();
     ok(await p.locator('[data-act=rondawrite]').count() === nR - 1 && await p.locator('text=escrito ✓').count() === nS + 1, 'al escribirle queda marcado en la ronda');
-    await p.goto(U + '#/dinamicas'); await wait(600); ok(await p.locator('.section:has-text("Lo que te dio tu red")').count() === 1, 'Dinámicas: lo que te dio tu red por trimestre');
+    await p.goto(U + '#/dinamicas'); await idle(); ok(await p.locator('.section:has-text("Lo que te dio tu red")').count() === 1, 'Dinámicas: lo que te dio tu red por trimestre');
 
     console.log('Red de un socio');
-    await p.goto(U + '#/ajustes/conexiones'); await wait(900);
+    await p.goto(U + '#/ajustes/conexiones'); await idle();
     const [dl] = await Promise.all([p.waitForEvent('download', { timeout: 8000 }).catch(() => null), p.click('[data-act=sharenet]')]);
     const sh = dl ? JSON.parse(require('fs').readFileSync(await dl.path(), 'utf8')) : null;
     ok(sh && sh.kind === 'red-share' && sh.people.length && !JSON.stringify(sh).includes('5555') && !JSON.stringify(sh).includes('ana@abre.com'), 'descarga tu red sin teléfonos ni mails');
     const anaH = sh?.people.find((x) => x.n === 'Ana Abre')?.h || [];
     const peerJson = JSON.stringify({ v: 1, kind: 'red-share', from: 'Socio Sur', at: days(0), people: [{ n: 'Lola Pérez', co: 'Fondo Pampa', ro: 'inversora', cl: 4, h: [] }, { n: 'Ana A.', cl: 5, h: anaH }] });
-    await p.setInputFiles('#peer-file', { name: 'red-socio.json', mimeType: 'application/json', buffer: Buffer.from(peerJson) }); await wait(1500);
+    await p.setInputFiles('#peer-file', { name: 'red-socio.json', mimeType: 'application/json', buffer: Buffer.from(peerJson) }); await idle();
     d = await data(); ok(d.peers.length === 1 && d.peers[0].people.length === 2, 'suma la red del socio');
-    await p.goto(U + '#/contacto/' + ana.id); await wait(800); ok(await p.locator('text=También lo conoce Socio Sur').count() === 1, 'en la ficha: a quién conocen los dos');
-    await p.goto(U + '#/quien'); await wait(300); await p.fill('#w-q', 'inversora'); await p.press('#w-q', 'Enter'); await wait(600);
+    await p.goto(U + '#/contacto/' + ana.id); await idle(); ok(await p.locator('text=También lo conoce Socio Sur').count() === 1, 'en la ficha: a quién conocen los dos');
+    await p.goto(U + '#/quien'); await idle(); await p.fill('#w-q', 'inversora'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('.section:has-text("En la red de Socio Sur")').count() === 1 && await p.locator('[data-act=peerask]').count() === 1, '¿Quién hace…? busca también en la red del socio');
 
     console.log('Papelera');
-    await p.goto(U + '#/contacto/' + dani.id); await wait(300); await p.click('[data-act=delcontact]'); await wait(900);
+    await p.goto(U + '#/contacto/' + dani.id); await idle(); await p.click('[data-act=delcontact]'); await idle();
     d = await data(); ok(d.trash.some((c) => c.id === dani.id) && !d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'borrar manda a la papelera y oculta sus vínculos');
-    await p.click('#toast button'); await wait(900); d = await data(); ok(d.contacts.some((c) => c.id === dani.id) && d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'deshacer lo recupera con sus vínculos');
+    await p.click('#toast button'); await idle(); d = await data(); ok(d.contacts.some((c) => c.id === dani.id) && d.relations.some((r) => r.a === dani.id || r.b === dani.id), 'deshacer lo recupera con sus vínculos');
 
     console.log('Invitados y red extendida');
     const lau = await api('POST', '/api/contact', { name: 'Laura Invitada', closeness: 3, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0100' }] });
     await api('POST', '/api/contact', { name: 'Carlos Común', closeness: 3, methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0300' }] });
-    await p.goto(U + '#/contacto/' + lau.id); await p.reload(); await wait(1200);
-    await p.click('[data-act=xinvite]'); await wait(300); await p.click('[data-act=xinvitego]'); await wait(800);
+    await p.goto(U + '#/contacto/' + lau.id); await p.reload(); await idle();
+    await p.click('[data-act=xinvite]'); await idle(); await p.click('[data-act=xinvitego]'); await idle();
     const inviteUrl = await p.locator('#xi-out [data-act=copy]').getAttribute('data-v').catch(() => '');
     ok(/\/sumate\/[\w-]{20,}$/.test(inviteUrl || ''), 'crea el link de invitación desde la ficha');
-    await p.click('[data-act=close]'); await wait(200);
-    const mctx = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
+    await p.click('[data-act=close]'); await idle();
+    const mctx = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const mp = await mctx.newPage();
     mp.on('pageerror', (e) => errs.push('invitada: ' + e.message)); mp.on('dialog', (dg) => dg.accept());
-    await mp.goto(inviteUrl); await mp.waitForTimeout(700);
+    await mp.goto(inviteUrl); await settle(mp);
     ok(await mp.locator('text=ve tu red').count() >= 1 && await mp.inputValue('#name') === 'Laura Invitada', 'la invitación muestra el aviso y su nombre');
-    await mp.fill('#email', 'Laura@Ejemplo.com'); await mp.fill('#pw', 'clave-larga-1'); await mp.click('button[type=submit]'); await mp.waitForTimeout(300);
+    await mp.fill('#email', 'Laura@Ejemplo.com'); await mp.fill('#pw', 'clave-larga-1'); await mp.click('button[type=submit]'); await settle(mp);
     ok((await mp.locator('#msg').innerText()).includes('aceptar'), 'sin aceptar el aviso no se crea la cuenta');
-    await mp.check('#ok'); await mp.click('button[type=submit]'); await mp.waitForURL(U, { timeout: 8000 }).catch(() => {}); await mp.waitForTimeout(1500);
+    await mp.check('#ok'); await mp.click('button[type=submit]'); await mp.waitForURL(U, { timeout: 8000 }).catch(() => {}); await settle(mp);
     const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
     const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
     // recorrido: la primera vez arranca solo, sobre la red de ejemplo, y al final la borra
     ok(await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
-    const seen = []; for (let k = 0; k < 12 && await mp.locator('.tour [data-tour=next]').count(); k++) { await mp.click('.tour [data-tour=next]'); await mp.waitForTimeout(700); seen.push(await mp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
+    const seen = []; for (let k = 0; k < 12 && await mp.locator('.tour [data-tour=next]').count(); k++) { await mp.click('.tour [data-tour=next]'); await settle(mp); seen.push(await mp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
     ok(seen.join(' ') === 'hoy hoy red dinamicas conectar conectar ideas copiloto hoy hoy:centro', 'el recorrido pasa por cada pantalla y encuentra qué resaltar (' + seen.join(' ') + ')');
-    await mp.click('.tour [data-tour=start]'); await mp.waitForTimeout(1500);
+    await mp.click('.tour [data-tour=start]'); await settle(mp);
     ok(await mp.locator('.tour').count() === 0 && await mp.locator('.ob-sample').count() === 0 && await mp.evaluate(() => localStorage.getItem('red.tour.done')) === 'true', 'al terminar borra los ejemplos y deja la guía');
-    await mp.reload(); await mp.waitForTimeout(1500);
+    await mp.reload(); await settle(mp);
     ok(await mp.locator('.tour').count() === 0, 'el recorrido no vuelve a arrancar solo');
     let md = (await mget('/api/all')).body;
     ok(await mp.locator('h1:has-text("Hola, Laura")').count() === 1 && await mp.locator('.ob .ob-step.cur:has-text("Traé tu agenda")').count() === 1, 'el primer día la guía saluda, y quien te invitó no cuenta como tu agenda');
@@ -614,9 +664,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(!JSON.stringify(md).includes('Carlos Común') && (md.members || []).length === 0, 'no ve los contactos de quien la invitó');
     ok((await mget('/api/admin')).status === 403, 'no entra a la administración');
     ok((await msend('POST', '/api/admin/invites', { name: 'Alguien Más' })).status === 403 && await mp.locator('[data-act=xinvite]').count() === 0, 'una invitada no puede invitar a nadie');
-    await mp.goto(U + '#/contacto/' + md.contacts[0].id); await mp.waitForTimeout(500);
+    await mp.goto(U + '#/contacto/' + md.contacts[0].id); await settle(mp);
     ok(await mp.locator('[data-act=xinvite]').count() === 0, 'ni ve el botón de invitar en una ficha');
-    await mp.goto(U + '#/hoy'); await mp.waitForTimeout(300);
+    await mp.goto(U + '#/hoy'); await settle(mp);
     await msend('POST', '/api/contact', { name: 'Inés Arquitecta', company: 'Estudio Sur', rubros: [{ name: 'Arquitectura', role: 'arquitecta de locales' }], canHelp: 'diseño de locales gastronómicos', city: 'Rosario', closeness: 4, notes: 'nota secreta', methods: [{ type: 'whatsapp', value: '+54 9 341 555 0199' }] });
     await msend('POST', '/api/contact', { name: 'Pedro Privado', private: true, closeness: 5 });
     await msend('POST', '/api/contact', { name: 'Carlos C.', closeness: 4, methods: [{ type: 'phone', value: '11 5555-0300' }] });
@@ -648,14 +698,14 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(vm.people.every((x) => !('vg' in x)) && (await api('GET', '/api/admin')).users[0].vigAsked === true, 'apagado, ya no lo ves');
     ok(!!(await api('POST', '/api/account/vig', { on: true })).error, 'quien administra no puede prenderlo por ella');
     { const c = new Client({ connectionString: process.env.DATABASE_URL }); await c.connect(); await c.query(`UPDATE items SET data = data - 'vig' || '{"notice":{"v":1}}'::jsonb WHERE kind='user'`); await c.end(); }
-    await mp.reload(); await mp.waitForTimeout(1500);
+    await mp.reload(); await settle(mp);
     ok(await mp.locator('.sheet:has-text("si estás en contacto")').count() === 1, 'a quien entró con el aviso viejo se le pregunta una vez');
-    await mp.click('[data-act=xvigask][data-v=on]'); await mp.waitForTimeout(500);
+    await mp.click('[data-act=xvigask][data-v=on]'); await settle(mp);
     d = await data(); vm = (d.members || [])[0];
     ok(vm.people.find((x) => x.co === 'Estudio Sur').vg === 'vigente' && (await mget('/api/me')).body.vigAsk === false, 'al aceptarlo lo ves, y no se le vuelve a preguntar');
     ok(((await mget('/api/account')).body.vig) === true, 'su cuenta dice que lo comparte');
-    await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500);
-    await p.fill('#xq', 'arquitecta'); await wait(400);
+    await p.goto(U + '#/extendida/buscar'); await p.reload(); await idle();
+    await p.fill('#xq', 'arquitecta'); await idle();
     ok(await p.locator('#xres .card:has-text("arquitecta de locales")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1 && await p.locator('#xres .card:has-text("Inés")').count() === 0, 'buscar en redes extendidas encuentra a su gente, sin decir cómo se llama');
     ok((await p.locator('#xres [data-act=peerask]').getAttribute('data-n')).includes('la persona de tu red que es arquitecta de locales'), 'la intro se pide describiendo a la persona');
     ok(await p.locator('#xres .card:has-text("arquitecta de locales"):has-text("hablaron hace poco")').count() === 1, 'dice si tu invitada está en contacto con esa persona');
@@ -670,7 +720,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const again = await api('POST', '/api/ext/ask', { member: vm.member, k: ines.k, why: 'otra vez' });
       let inbox = (await mget('/api/all')).body.extAsks.inbox;
       ok(!!ask.id && again.existing === true && again.id === ask.id && inbox.length === 1 && inbox[0].who.name === 'Inés Arquitecta' && inbox[0].why === 'Estoy armando un local', 'pedir la intro desde la app: a la invitada le llega a quién, aunque no se la hayas nombrado (y no se duplica)');
-      await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1200);
+      await mp.goto(U + '#/hoy'); await mp.reload(); await settle(mp);
       ok(await mp.locator('.card:has-text("te pide que le presentes a Inés Arquitecta") [data-act=extaskyes]').count() === 1, 'lo ve en Hoy, con el botón para presentar');
       const ans = await msend('POST', `/api/ext/ask/${ask.id}/answer`, { ok: true });
       const gi = (await mget('/api/all')).body.intros.find((i) => i.id === ans.body.intro);
@@ -696,9 +746,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(gC.seeks === 'lo que anotó la invitada' && gC.selfPending?.seeks === 'clientes en Chile' && sC.seeks === 'otra cosa' && !sC.selfPending, 'en otra red no se usa solo: queda para que su dueña diga si lo usa (y a la de 8 dígitos no le llega)');
       const l2 = (await msend('POST', `/api/contacts/${hers.id}/claim`, {})).body; const g = await pub(l2.token);
       ok(g.profile === null && !JSON.stringify(g).includes('Chile') && !('shared' in g), 'el link de otra red no muestra lo que contó por otro lado');
-      await mp.goto(U + '#/contacto/' + hers.id); await mp.reload(); await mp.waitForTimeout(900);
+      await mp.goto(U + '#/contacto/' + hers.id); await mp.reload(); await settle(mp);
       ok(await mp.locator('[data-act=selfpend][data-v=use]').count() === 1, 'la ficha muestra lo que llegó por otro lado con "Usar" y "No usar"');
-      await mp.click('[data-act=selfpend][data-v=use]'); await mp.waitForTimeout(700);
+      await mp.click('[data-act=selfpend][data-v=use]'); await settle(mp);
       gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
       ok(gC.seeks === 'clientes en Chile' && !gC.selfPending && !!gC.self, 'con "Usar" pasa a su ficha (y lo anterior queda para volver atrás)');
       await pub(l2.token, { canHelp: 'me hago pasar', seeks: 'algo falso', share: true }); // la invitada, por el link de su red
@@ -716,34 +766,34 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const ia = await mk({ name: 'Iara Abogada', canHelp: 'asesoría legal para sociedades', methods: [{ type: 'whatsapp', value: '+54 9 11 6666 1234' }] });
       const ib = await mk({ name: 'Ivo Emprende', seeks: 'abogado para armar la sociedad' });
       const sig = (await msend('POST', '/api/contact', { name: 'Iara A.', closeness: 3, methods: [{ type: 'phone', value: '11 6666-1234' }] })).body;
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
-      await p.evaluate(([a, b]) => { const el = document.createElement('button'); el.dataset.act = 'intro'; el.dataset.a = a; el.dataset.b = b; el.dataset.t = 'negocio'; el.dataset.why = 'Iara ofrece asesoría legal para sociedades, que Ivo busca.'; document.body.appendChild(el); el.click(); el.remove(); }, [ia.id, ib.id]); await wait(500);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle();
+      await p.evaluate(([a, b]) => { const el = document.createElement('button'); el.dataset.act = 'intro'; el.dataset.a = a; el.dataset.b = b; el.dataset.t = 'negocio'; el.dataset.why = 'Iara ofrece asesoría legal para sociedades, que Ivo busca.'; document.body.appendChild(el); el.click(); el.remove(); }, [ia.id, ib.id]); await idle();
       const ta = await p.inputValue('#ia-a'), tb = await p.inputValue('#ia-b');
       ok(!/\(Iara ofrece/.test(ta) && /Ivo busca asesoría legal para sociedades, que es lo tuyo/.test(ta) && /Iara tiene asesoría legal para sociedades, que vos buscás/.test(tb), 'el motivo de la intro le llega a cada uno dicho para él, no "Iara ofrece…, que Ivo busca"');
-      await p.click('[data-act=close] >> nth=0').catch(() => {}); await wait(200);
+      await p.click('[data-act=close] >> nth=0', { timeout: 2000 }).catch(() => {}); await idle();
       // recordar y archivar: Iara no contesta hace 12 días; Ivo ya dijo que sí
       const it = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'x', date: days(-12), status: 'consultando', askedAt: days(-12), aAsked: true, aAskedAt: days(-12), bAsked: true, bOk: true });
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle();
       const hc = p.locator('.card:has-text("Iara Abogada × Ivo Emprende")');
       ok(await hc.locator('[data-act=introremind]:has-text("Recordarle a Iara")').count() === 1 && await hc.locator('[data-act=introarchiveid]').count() === 1, 'si alguien no contesta, Hoy ofrece recordarle (y, pasados 10 días, archivar)');
-      await hc.locator('[data-act=introremind]').click(); await wait(500);
+      await hc.locator('[data-act=introremind]').click(); await idle();
       ok(/Pudiste ver lo de conocer a Ivo/.test(await p.inputValue('#rc-msg')) && !!(await data()).intros.find((x) => x.id === it.id).aRemindedAt, 'recordarle arma el mensaje y no lo vuelve a pedir por unos días');
-      await p.click('[data-act=close] >> nth=0').catch(() => {}); await p.goto(U + '#/hoy'); await p.reload(); await wait(900);
+      await p.click('[data-act=close] >> nth=0', { timeout: 2000 }).catch(() => {}); await p.goto(U + '#/hoy'); await p.reload(); await idle();
       ok(await p.locator('.card:has-text("Iara Abogada × Ivo Emprende") [data-act=introremind]').count() === 0, 'después de recordarle, no insiste enseguida');
-      await p.locator('.card:has-text("Iara Abogada × Ivo Emprende") [data-act=introarchiveid]').click(); await wait(700);
+      await p.locator('.card:has-text("Iara Abogada × Ivo Emprende") [data-act=introarchiveid]').click(); await idle();
       ok((await data()).intros.find((x) => x.id === it.id).status === 'descartada' && /^Hola Ivo! .*intro con Iara no se dio/.test(await p.inputValue('#rc-msg')), 'al archivar, un mensaje listo para Ivo, que había dicho que sí');
-      await p.click('[data-act=close] >> nth=0').catch(() => {});
+      await p.click('[data-act=close] >> nth=0', { timeout: 2000 }).catch(() => {});
       // lo que cuentan desde su link y "no me propongan más" en todas las redes
       const done = await api('POST', '/api/intro', { a: ia.id, b: ib.id, type: 'negocio', reason: 'Iara está desesperada por un socio', date: days(-20), status: 'hecha' });
       const ta2 = await api('POST', `/api/intro/${done.id}/optin`, { side: 'a' });
       ok((await (await fetch(U + 'api/public/optin/' + ta2.token)).json()).why === '', 'el link para contar cómo le fue no le muestra un motivo que habla de ella');
       await fetch(U + 'api/public/optin/' + ta2.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
-      await p.goto(U + '#/conectar'); await p.reload(); await wait(1000);
+      await p.goto(U + '#/conectar'); await p.reload(); await idle();
       const fc = p.locator('.card:has-text("Iara Abogada × Ivo Emprende"):has([data-act=introst])');
       ok(await fc.locator(':text("Iara contó que le sirvió")').count() === 1 && await fc.locator('[data-act=introst][data-v=dio_fruto].primary').count() === 1 && await fc.locator('[data-act=askoutcome]').count() === 1, 'lo que contó desde su link se ve en "¿Cómo salieron?", con "Dio fruto" a mano y para preguntarle al otro');
       await fetch(U + 'api/public/optin/' + ta2.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ never: true }) });
       ok((await data()).contacts.find((c) => c.id === ia.id).noOffer === true && (await mget('/api/all')).body.contacts.find((c) => c.id === sig.id).noOffer === true, '"no quiero que me propongan más" desde el link vale en todas las redes que la tienen con ese teléfono');
-      for (const c of [ia, ib]) await api('DELETE', `/api/contact/${c.id}?hard=1`); await msend('DELETE', `/api/contact/${sig.id}?hard=1`); await p.goto(back); await wait(600); }
+      for (const c of [ia, ib]) await api('DELETE', `/api/contact/${c.id}?hard=1`); await msend('DELETE', `/api/contact/${sig.id}?hard=1`); await p.goto(back); await idle(); }
     { // los contactos de ejemplo de un invitado no son gente de verdad: no aparecen en la red extendida de quien lo invitó
       const before = vm.people.length;
       const s1 = await msend('POST', '/api/contact', { name: 'Zulma Ejemplo', closeness: 4, company: 'Empresa De Muestra', rubros: [{ name: 'Finanzas', role: 'inversora' }], canHelp: 'capital de muestra', tags: ['ejemplo'] });
@@ -753,38 +803,38 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // la clave cambia de verdad si algo toca esas redes en el medio (el etiquetado automático llega por lotes): se
       // compara contra la clave que se acaba de recibir y, si cambió entre las dos llamadas, se vuelve a probar
       const all = (mk) => api('GET', '/api/all?since=' + encodeURIComponent(new Date(Date.now() - 1000).toISOString()) + '&trash=0&mk=' + encodeURIComponent(mk));
-      let stale, fresh; for (let k = 0; k < 5; k++) { stale = await all('clave-vieja'); fresh = await all(stale.membersKey); if (fresh.membersKey === stale.membersKey) break; await wait(300); }
+      let stale, fresh; for (let k = 0; k < 5; k++) { stale = await all('clave-vieja'); fresh = await all(stale.membersKey); if (fresh.membersKey === stale.membersKey) break; await idle(); }
       ok(Array.isArray(stale.members) && stale.members.length === 1 && fresh.membersKey === stale.membersKey && !('members' in fresh), 'quien tenía guardada la red extendida de antes la recibe de nuevo; si no cambió, no viaja');
       await msend('DELETE', `/api/contact/${s1.body.id}?hard=1`); }
-    await p.reload(); await wait(1500); await p.fill('#xq', 'arquitecta'); await wait(400);
+    await p.reload(); await idle(); await p.fill('#xq', 'arquitecta'); await idle();
     ok(await p.locator('#xres .card:has-text("Inés Arquitecta")').count() === 1 && await p.locator('#xres [data-act=peerask]').getAttribute('data-n') === 'Inés Arquitecta', 'y la intro se pide por nombre');
     ok((await msend('POST', '/api/account/names', { on: false })).status === 200, 'y los puede volver a apagar');
     d = await data(); vm = (d.members || [])[0];
     ok(vm.people.every((x) => !('n' in x)), 'apagado, los nombres dejan de viajar');
-    await p.reload(); await wait(1500);
-    await p.fill('#xq', ''); await p.click('[data-act=xchip][data-v=comun]'); await wait(500);
+    await p.reload(); await idle();
+    await p.fill('#xq', ''); await p.click('[data-act=xchip][data-v=comun]'); await idle();
     ok(await p.locator('#xres .card').count() === 1 && await p.locator('#xres [data-go^="contacto/"]').count() === 1, 'marca a quién ya tenés en tu red');
-    await p.click('[data-act=xchip][data-v=todos]'); await wait(200);
-    await p.goto(U + '#/extendida'); await wait(600);
+    await p.click('[data-act=xchip][data-v=todos]'); await idle();
+    await p.goto(U + '#/extendida'); await idle();
     ok(await p.locator('svg [data-act=xsel]').count() === 1 && await p.locator('svg [data-act=xperson]').count() === 2, 'el mapa muestra a tu invitada y a su gente');
-    await p.click('svg [data-act=xsel]'); await wait(300);
+    await p.click('svg [data-act=xsel]'); await idle();
     ok(await p.locator('text=te comparte').count() === 1, 'al tocarla ves cuánta gente te abre');
-    await p.goto(U + '#/extendida/' + lm.member); await wait(500);
+    await p.goto(U + '#/extendida/' + lm.member); await idle();
     ok(await p.locator('#xmres .card').count() === 2 && await p.locator('.section:has-text("En común")').count() === 1, 'la red de una invitada: su gente y a quién conocen los dos');
-    await p.goto(U + '#/admin'); await wait(1000);
+    await p.goto(U + '#/admin'); await idle();
     ok(await p.locator('.card:has-text("laura@ejemplo.com")').count() === 1, 'la administración lista a la invitada');
     ok((await msend('POST', '/api/ai/ask', { question: 'hola' })).status === 200, 'la invitada usa la IA');
-    await wait(300); let adm = await api('GET', '/api/admin');
+    await idle(); let adm = await api('GET', '/api/admin');
     ok(adm.users[0].usage.counted === 1 && adm.usage.total.calls >= 1, 'queda registrado cuánta IA usa cada uno');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: 1 });
     ok((await msend('POST', '/api/ai/ask', { question: 'hola de nuevo' })).status === 429, 'al llegar al tope de IA, se corta');
-    const dgs = await msend('POST', '/api/digest', {}); await msend('POST', '/api/ai/tag', { force: true }); await wait(300); adm = await api('GET', '/api/admin');
+    const dgs = await msend('POST', '/api/digest', {}); await msend('POST', '/api/ai/tag', { force: true }); await idle(); adm = await api('GET', '/api/admin');
     ok(dgs.status === 200 && adm.users[0].usage.counted === 1, 'con el tope alcanzado, el resumen pedido a mano sale sin gastar IA');
     await api('PUT', '/api/admin/users/' + lm.member, { aiCap: null }); await api('PUT', '/api/admin/settings', { aiCap: 0 });
     ok((await api('GET', '/api/admin')).settings.aiCap === 0 && (await msend('POST', '/api/ai/ask', { question: 'otra' })).status === 429, 'un tope general de 0 apaga la IA de los invitados');
     await api('PUT', '/api/admin/settings', { aiCap: 300 });
     ok((await msend('POST', '/api/ai/ask', { question: 'con tope en dólares' })).status === 200, 'con el tope de consultas repuesto, vuelve a usar la IA');
-    await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await wait(200);
+    await api('PUT', '/api/admin/settings', { aiCapUsd: '0.01' }); await idle();
     ok((await msend('POST', '/api/ai/ask', { question: 'otra más' })).status === 429, 'el tope en dólares por invitado también corta');
     await api('PUT', '/api/admin/settings', { aiCapUsd: '5' });
     console.log('Red PRO: la red de agentes');
@@ -792,7 +842,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const post = async (url, body) => { const r = await fetch(U + url.replace(/^\//, ''), { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body || {}) }); return { status: r.status, body: await r.json().catch(() => null) }; };
       ok(proDefault, 'en una instalación nueva, Red PRO viene prendida');
       ok((await proOf()).enabled === false && (await post('/api/pro/quest', { need: 'alguien de cocina para un restaurante' })).status === 403 && (await mget('/api/me')).body.pro === false, 'con PRO apagado la red de agentes no existe (LITE)');
-      await p.goto(U + '#/conectar'); await wait(400);
+      await p.goto(U + '#/conectar'); await idle();
       ok(await p.locator('[data-go=agentes]').count() === 0, 'ni aparece en la app');
       await put('/api/admin/settings', { pro: true });
       ok((await mget('/api/me')).body.pro === true && (await proOf()).enabled === true && (await proOf()).mode === 'ask', 'al prenderla, cada uno arranca en "me pregunta antes"');
@@ -945,12 +995,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const qv = mine.quests.find((q) => /vinos/.test(q.need));
         inb = (await mget('/api/pro')).body.inbox; const bl = inb.find((x) => x.kind === 'pre' && /vinos/.test(x.need));
         ok(qv && qv.offers.length === 0 && !!bl && bl.blind === true && bl.candidates.length === 0 && !JSON.stringify(mine.quests).includes('Bare'), 'si nadie encaja y la red es casi toda nombre y teléfono, le pregunta a la dueña si conoce a alguien (quien busca no ve nada)');
-        await mp.goto(U + '#/agentes'); await mp.reload(); await wait(1500);
+        await mp.goto(U + '#/agentes'); await mp.reload(); await idle();
         const card = mp.locator('[data-act=pro-open]', { hasText: 'vinos' });
         ok(await card.count() === 1 && /Conocés a alguien/.test(await card.innerText()), 'en su pantalla aparece como "¿Conocés a alguien?"');
-        await card.click(); await wait(400);
+        await card.click(); await idle();
         await mp.fill('#pro-who', 'Nico Bare'); await mp.fill('#pro-what', 'importa vinos de Mendoza');
-        await mp.locator('[data-act=pro-answer][data-blind="1"]').click(); await wait(1200);
+        await mp.locator('[data-act=pro-answer][data-blind="1"]').click(); await idle();
         mine = await proOf(); const ov = mine.quests.find((q) => /vinos/.test(q.need)).offers[0];
         const nico = (await mget('/api/all')).body.contacts.find((c) => c.name === 'Nico Bare');
         ok(ov && ov.state === 'disponible' && ov.strength === 'conocido' && !JSON.stringify(mine.quests).includes('Nico'), 'al elegir a alguien aparece el camino, como "conocido", sin el nombre');
@@ -964,12 +1014,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
       ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
       // pantallas
-      await p.goto(U + '#/agentes'); await p.reload(); await wait(1800);
+      await p.goto(U + '#/agentes'); await p.reload(); await idle();
       const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
-      await p.goto(U + '#/agentes/ajustes'); await wait(1200);
+      await p.goto(U + '#/agentes/ajustes'); await idle();
       ok(mainOk && await p.locator('.pro-tag').count() >= 1 && await p.locator('[data-act=pro-mode].on:has-text("Responde solo")').count() === 1, 'la red de agentes muestra búsquedas y caminos; las reglas están en "Tu agente"');
-      await p.goto(U + '#/agentes'); await wait(800);
-      await p.goto(U + '#/conectar'); await wait(600);
+      await p.goto(U + '#/agentes'); await idle();
+      await p.goto(U + '#/conectar'); await idle();
       ok(await p.locator('[data-go=agentes]').count() >= 1, 'con PRO hay acceso desde Conectar');
       // copiloto y conector
       { const mk = await api('POST', '/api/tokens', { name: 'Claude', scope: 'mcp' }); const rpc = (body) => fetch(U + 'mcp/' + mk.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -987,7 +1037,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const srvB = spawn(process.execPath, [path.join(__dirname, '..', '..', 'server.js')], { env: { ...process.env, DATABASE_URL: dbB, PORT: String(PB), APP_PASSWORD: PW, ANTHROPIC_API_KEY: '', PRO_NOISE: '0', PRO_SYNC_MS: '0', FED_ALLOW_LOCAL: '1', CALENDAR_ICS_URL: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
       let logB = ''; srvB.stdout.on('data', (x) => (logB += x)); srvB.stderr.on('data', (x) => (logB += x));
       try {
-        for (let i = 0; i < 100 && !/escuchando/.test(logB); i++) await wait(100);
+        for (let i = 0; i < 100 && !/escuchando/.test(logB); i++) await idle();
         let ck = ''; const apiB = async (method, url, body) => { const r = await fetch(UB + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; return { status: r.status, body: await r.json().catch(() => null) }; };
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
@@ -1016,8 +1066,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
         // la persona presentada dice que sí desde su link, en un navegador: ahí se crea su propia clave, que la instalación no tiene
-        const tc = await browser.newContext({ locale: 'es-AR' }); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('si: ' + e.message));
-        await tp.goto(UB + 'si/' + itB.optin.b.token); await tp.waitForTimeout(700); await tp.click('button[data-a=si]'); await tp.waitForTimeout(900);
+        const tc = await newCtx({ locale: 'es-AR' }); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('si: ' + e.message));
+        await tp.goto(UB + 'si/' + itB.optin.b.token); await settle(tp); await tp.click('button[data-a=si]'); await settle(tp);
         const itB2 = (await apiB('GET', '/api/all')).body.intros.find((i) => i.id === itB.id);
         ok(itB2.optin.b.answer === 'si' && /^[\w-]{43}$/.test(itB2.optin.b.key || '') && !/priv/i.test(JSON.stringify(itB2.optin.b)), 'al decir que sí, el navegador de la persona presentada crea su clave y manda solo la parte pública');
         await apiB('PUT', '/api/intro/' + itB.id, { ...itB2, bOk: true, status: 'hecha' }); mine = await proOf(); const rd = mine.quests[0].offers.find((o) => o.id === ro.id);
@@ -1046,7 +1096,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const vA = await verify(U, rA.text), vB = await verify(UB, rA.text);
           ok(vA.valid === true && vA.issuedBy === UB.slice(0, -1) && vA.countersigned.seeker === true && vB.valid === true && !vB.issuedBy && (await verify(U, rA.text.replace(/^(.{30})./, (m0, a) => a + (m0[30] === 'A' ? 'B' : 'A')))).valid === false, 'el recibo se comprueba en cualquiera de las dos instalaciones');
           // la persona presentada cuenta que le sirvió, desde el mismo navegador: firma con su clave
-          await tp.goto(UB + 'si/' + itB.optin.b.token); await tp.waitForTimeout(800); await tp.click('button[data-o=si]'); await tp.waitForTimeout(1500);
+          await tp.goto(UB + 'si/' + itB.optin.b.token); await settle(tp); await tp.click('button[data-o=si]'); await settle(tp);
           prB = (await apiB('GET', '/api/pro')).body; rB = prB.receipts[0]; mine = await proOf(); mine = await proOf(); const rA2 = mine.receipts.find((r) => r.foreign);
           const full = await verify(UB, rB.text);
           ok(rB.signed.targetOwn === true && rB.signed.target === true && !!rB.targetOwnKey && full.countersigned.targetOwn === true && full.countersigned.seeker === true, 'la persona presentada firma el recibo con su propia clave, la que quedó en su navegador');
@@ -1073,13 +1123,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
             if (x.kind === 'hold') { const acc = await post('/api/pro/answer', { q: x.q, o: x.o, ok: true, candidate: x.candidates[0].id }); const it = (await api('GET', '/api/all')).intros.find((i) => i.id === acc.body.intro);
               await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: 'si' }) });
               await api('PUT', '/api/intro/' + it.id, { ...(await api('GET', '/api/all')).intros.find((i) => i.id === it.id), bOk: true, status: 'hecha' }); }
-          } } catch (_) { /* se vuelve a intentar */ } await wait(300); } })();
+          } } catch (_) { /* se vuelve a intentar */ } await idle(); } })();
         const r = await runConformance({ target: U.slice(0, -1), code, allowLocal: true, waitMs: 40000, full: { need: 'alguien que haga auditorías de conformidad de protocolos' }, onStep: (x) => steps.push(x) });
         done = true; await drive;
         ok(r.failed === 0 && r.passed >= 24 && r.results.some((x) => x.id === 'full-receipt' && x.status === 'pass'), 'Red pasa el corredor de conformidad, de la tarjeta al recibo contrafirmado' + (r.failed ? ': ' + r.results.filter((x) => x.status === 'fail').map((x) => x.id + ' (' + x.detail + ')').join('; ') : ''));
         ok(!(await proOf()).links.some((l) => l.name === 'WPP conformance runner'), 'y al terminar, el corredor corta el vínculo'); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
-      await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
+      await p.goto(U + '#/conectar'); await p.reload(); await idle();
       ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
 
     ok((await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'corta' })).status === 400 && (await msend('POST', '/api/account/password', { current: 'clave-larga-1', next: 'clave-larga-1' })).status === 200, 'la invitada puede cambiar su contraseña');
@@ -1087,7 +1137,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok((await mget('/api/all')).status === 401, 'con el acceso en pausa no entra');
     await api('PUT', '/api/admin/users/' + lm.member, { status: 'active' });
     ok((await mget('/api/all')).status === 200, 'al devolverle el acceso vuelve a entrar');
-    const lg = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lg.goto(U); await lg.waitForTimeout(500);
+    const lg = await (await newCtx({ locale: 'es-AR' })).newPage(); await lg.goto(U); await settle(lg);
     const st1 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'mala' }) }).then((r) => r.status));
     const st2 = await lg.evaluate(() => fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'laura@ejemplo.com', password: 'clave-larga-1' }) }).then((r) => r.status));
     const who = await lg.evaluate(() => fetch('/api/me').then((r) => r.json()));
@@ -1108,11 +1158,11 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let md2 = (await mget('/api/all')).body; const hc = md2.contacts.find((c) => c.host);
       const ya = (await msend('POST', '/api/contact', { name: hc.name, closeness: 3, company: 'Su empresa' })).body;
       await msend('POST', '/api/interaction', { date: '2026-09-01', contactIds: [hc.id], summary: 'charla con quien me invitó' });
-      await mp.goto(U + '#/ajustes/cuenta'); await mp.reload(); await mp.waitForTimeout(1500);
+      await mp.goto(U + '#/ajustes/cuenta'); await mp.reload(); await settle(mp);
       ok(await mp.locator('[data-act=xhost]').count() === 1 && await mp.locator('text=Parece que ya tenías otra ficha suya').count() === 1, 'la invitada ve quién es en su red quien la invitó, y si parece tener otra ficha suya');
-      await mp.click('[data-act=xhost]'); await mp.waitForTimeout(300);
+      await mp.click('[data-act=xhost]'); await settle(mp);
       ok(await mp.locator(`.cpick[data-cp="xh-c"] .cp-chip:has-text("${hc.name}")`).count() === 1 && await mp.locator('#xh-merge').count() === 1, 'y puede elegir esa ficha');
-      await mp.click('[data-act=close]'); await mp.waitForTimeout(200);
+      await mp.click('[data-act=close]'); await settle(mp);
       ok((await api('PUT', '/api/account/host', { contactId: 1 })).error === 'Esto es para quien fue invitado', 'quien administra no tiene "quien te invitó"');
       const hr = await msend('PUT', '/api/account/host', { contactId: ya.id }); md2 = (await mget('/api/all')).body; const nh = md2.contacts.find((c) => c.host);
       ok(hr.status === 200 && hr.body.merged === 1 && nh && nh.id === ya.id && md2.contacts.filter((c) => c.host).length === 1 && !md2.contacts.find((c) => c.id === hc.id) && nh.closeness === 4 && md2.interactions.some((i) => /quien me invitó/.test(i.summary) && i.contactIds.includes(ya.id)), 'uniendo, queda una sola ficha de quien la invitó, con sus encuentros');
@@ -1127,10 +1177,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let sd = (await mget('/api/account/seeds')).body;
       ok(sd && sd.list.map((x) => x.n).join('|') === 'Juan Común|Beto Presentado' && !/4444|nota de juan|Pía|"id"/.test(JSON.stringify(sd)), 'a la invitada se le sugiere a quién marcaste que conoce: solo nombres, sin privados ni a quien ya tiene');
       ok(!/Nadia|Ezequiel|Sin Origen/.test(JSON.stringify(sd)), 'solo lo que marcaste vos: no los vínculos que salen solos de un encuentro, un grupo de WhatsApp o sin origen');
-      await mp.goto(U + '#/hoy'); await mp.reload(); await mp.waitForTimeout(1500);
+      await mp.goto(U + '#/hoy'); await mp.reload(); await settle(mp);
       ok(await mp.locator('[data-act=xseeds]').count() === 1, 'lo ve en Hoy');
-      await mp.click('[data-act=xseeds]'); await mp.waitForTimeout(300);
-      await mp.locator('input[name=xseed]').nth(1).uncheck(); await mp.click('[data-act=xseedsgo]:not([data-v])'); await mp.waitForTimeout(1200);
+      await mp.click('[data-act=xseeds]'); await settle(mp);
+      await mp.locator('input[name=xseed]').nth(1).uncheck(); await mp.click('[data-act=xseedsgo]:not([data-v])'); await settle(mp);
       md2 = (await mget('/api/all')).body; const nj = md2.contacts.find((c) => c.name === 'Juan Común'); const hostNow = md2.contacts.find((c) => c.host);
       ok(nj && !nj.phone && !nj.notes.includes('nota de juan') && !md2.contacts.some((c) => c.name === 'Beto Presentado') && md2.relations.some((r) => [+r.a, +r.b].includes(nj.id) && [+r.a, +r.b].includes(hostNow.id)), 'al tildarla se crea su ficha (solo el nombre) y el vínculo con quien la invitó');
       ok((await mget('/api/account/seeds')).body.list.length === 0 && await mp.locator('[data-act=xseeds]').count() === 0, 'lo agregado o descartado no se vuelve a sugerir');
@@ -1140,19 +1190,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let od = await data(); let lmem = od.members.find((x) => x.member === lm.member);
       ok(lmem.seedN === 4 && lmem.people.filter((x) => x.s).length === 1 && lmem.people.find((x) => x.s).m === juan.id && !lmem.people.some((x) => x.n), 'quien la invitó ve a quién sumó de los que le sugirió, como en común y sin que viajen nombres');
       ok(!JSON.stringify((await mget('/api/all')).body.members || []).includes('"s":1'), 'eso lo ve solo quien la invitó');
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(1800);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle();
       ok(await p.locator(`button.banner[data-go="extendida/${lm.member}"]:has-text("Juan")`).count() === 1, 'y se lo avisa en Hoy');
-      await p.click(`button.banner[data-go="extendida/${lm.member}"]`); await wait(900);
+      await p.click(`button.banner[data-go="extendida/${lm.member}"]`); await idle();
       ok(await p.locator('.card:has-text("Sumó a") .tag:has-text("Juan Común")').count() === 1 && await p.locator('#xmres .card:has-text("porque marcaste que se conocen")').count() === 1, 'en su red figura quiénes sumó por tu sugerencia');
-      await p.goto(U + '#/hoy'); await wait(700);
+      await p.goto(U + '#/hoy'); await idle();
       ok(await p.locator(`button.banner[data-go="extendida/${lm.member}"]`).count() === 0, 'una vez visto, el aviso de Hoy se va');
       // versión nueva: si el servidor sirve otra versión que la de la página abierta, avisa y pide actualizar
       const build = await p.evaluate(() => document.querySelector('meta[name="red-build"]').content);
       ok(/^[0-9a-f]{12}$/.test(build) && (await p.evaluate(() => fetch('/api/version').then((r) => r.json()))).build === build && await p.locator('#upd').count() === 0, 'la página sabe con qué versión se armó y, si es la del servidor, no avisa nada');
       await p.evaluate(() => { document.querySelector('meta[name="red-build"]').content = 'vieja'; return fetch('/api/all'); }); await api('GET', '/api/settings').catch(() => {});
-      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await wait(600);
+      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await idle();
       ok(await p.locator('#upd:has-text("Hay una versión nueva")').count() === 1 && await p.locator('#upd .upd-go').count() === 1, 'si quedó vieja, aparece el aviso de versión nueva con el botón para actualizar');
-      await p.click('#upd .upd-go'); await wait(2000);
+      await p.click('#upd .upd-go'); await idle();
       ok(await p.locator('#upd').count() === 0 && await p.evaluate(() => document.querySelector('meta[name="red-build"]').content) === build, 'al actualizar se recarga con la versión nueva y el aviso se va');
       // la misma persona sin teléfono ni mail en común: se cruza por el nombre, con un % de certeza
       const fran = await api('POST', '/api/contact', { name: 'Francisco Lejano', closeness: 2 }); const marta = await api('POST', '/api/contact', { name: 'Marta Similar', closeness: 2 }); await api('POST', '/api/contact', { name: 'Martín Distinto', closeness: 2 });
@@ -1162,9 +1212,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(!by('Similares SRL').m && !by('Similares SRL').pm && !by('Distintos').m && !by('Distintos').pm, 'sin ver los nombres solo se dice lo casi seguro; Martín y Martina no son la misma persona');
       await msend('POST', '/api/account/names', { on: true }); od = await data(); lmem = od.members.find((x) => x.member === lm.member);
       ok(by('Similares SRL').pm === marta.id && by('Similares SRL').c >= 60 && by('Similares SRL').c < 88 && !by('Similares SRL').m && !by('Distintos').pm, 'si muestra los nombres, un nombre parecido se ofrece como "puede que ya la conozcas"');
-      await p.goto(U + '#/extendida/buscar'); await p.reload(); await wait(1500); await p.click('[data-act=xchip][data-v=quizas]'); await wait(400);
+      await p.goto(U + '#/extendida/buscar'); await p.reload(); await idle(); await p.click('[data-act=xchip][data-v=quizas]'); await idle();
       ok(await p.locator('#xres .card').count() === 1 && await p.locator('#xres .card:has-text("se parece a")').count() === 1 && await p.locator('#xres [data-act=peerask]').count() === 1, 'en la búsqueda avisa antes de pedir la intro');
-      await p.click('#xres [data-act=xsame]:has-text("Es la misma")'); await wait(1500);
+      await p.click('#xres [data-act=xsame]:has-text("Es la misma")'); await idle();
       od = await data(); lmem = od.members.find((x) => x.member === lm.member);
       ok(by('Similares SRL').m === marta.id && !by('Similares SRL').c && await p.locator('#xres .card:has-text("se parece a")').count() === 0 && await p.locator('#xres [data-act=peerask]').count() === 0, '"Es la misma" la deja como en común y ya no se ofrece para una intro');
       ok((await api('POST', '/api/ext/same', { ks: [by('Lejanos SA').k], id: 0 })).ok && !(lmem = (await data()).members.find((x) => x.member === lm.member), by('Lejanos SA')).m && !by('Lejanos SA').pm, '"No es" la vuelve a dejar como nueva y no se pregunta más');
@@ -1192,15 +1242,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(noraHost && noraHost.name === 'Gus' && noraHost.email === 'gus@ejemplo.com' && noraHost.city === 'Rosario' && noraHost.company === 'Otra empresa' && nd.contacts.length === 1, 'quien acepta arranca con tu ficha: tu nombre y lo que elegiste compartir');
       ok(acc.status === 200 && nu && nu.contactId === nora.id && d.contacts.filter((c) => /Nora/.test(c.name)).length === 1 && d.contacts.find((c) => c.id === nora.id).memberId === nu.id && d.contacts.find((c) => c.id === nora.id).closeness === 4, 'al aceptarla queda atada a esa ficha, como Cercano, sin crear otra');
       // pantallas
-      await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
+      await p.goto(U + '#/admin'); await p.reload(); await idle();
       ok(await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
       ok(await p.inputValue('#hc-name') === 'Gus' && await p.inputValue('#hc-email') === 'gus@ejemplo.com', 'en Administración ves cómo te ven tus invitados');
-      await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await wait(300);
+      await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await idle();
       ok(await p.locator('.cpick[data-cp="xu-c"] .cp-chip:has-text("Nora N.")').count() === 1 && await p.locator('#xu-merge').count() === 1 && await p.locator('[data-act=xulink]').count() === 1, 'en Opciones se elige su ficha');
-      await p.click('[data-act=close]'); await wait(200);
-      await p.click('[data-act=xinvite]'); await wait(300);
+      await p.click('[data-act=close]'); await idle();
+      await p.click('[data-act=xinvite]'); await idle();
       ok(await p.locator('.cpick[data-cp="xi-c"]').count() === 1, 'al invitar a alguien se puede elegir su ficha');
-      await p.click('[data-act=close]'); await wait(200);
+      await p.click('[data-act=close]'); await idle();
       await api('DELETE', '/api/admin/users/' + nu.id); }
     await api('DELETE', '/api/admin/users/' + lm.member);
     d = await data();
@@ -1210,58 +1260,59 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     console.log('Sincronización liviana');
     await api('PUT', `/api/contact/${caro.id}`, { ...d.contacts.find((c) => c.id === caro.id), name: 'Caro Renombrada' });
     await api('DELETE', `/api/request/${d.requests[0].id}`);
-    allReqs.length = 0; await p.goto(U + '#/buscar'); await p.reload(); await wait(1200);
+    allReqs.length = 0; await p.goto(U + '#/buscar'); await p.reload(); await idle();
     ok(allReqs.some((u) => /since=/.test(u)), 'al volver a abrir pide solo los cambios');
     ok(await p.locator('#results:has-text("Caro Renombrada")').count() === 1, 'trae el cambio hecho en otro lado');
-    await p.goto(U + '#/conectar'); await wait(400); ok(await p.locator('.section:has-text("Pedidos abiertos · 0")').count() === 1, 'lo borrado en otro lado desaparece');
+    await p.goto(U + '#/conectar'); await idle(); ok(await p.locator('.section:has-text("Pedidos abiertos · 0")').count() === 1, 'lo borrado en otro lado desaparece');
 
     console.log('Encuentro: crear a la persona ahí mismo');
-    await p.goto(U + '#/encuentro'); await wait(500); await p.fill('#e-who-q', 'Zoe Recién'); await wait(200); await p.click('[data-act=cpnew]'); await wait(700);
-    await p.click('[data-act=edate][data-v="1"]'); await p.fill('#e-sum', 'Café en el centro'); await p.click('#fe button[type=submit]'); await wait(900);
+    await p.goto(U + '#/encuentro'); await idle(); await p.fill('#e-who-q', 'Zoe Recién'); await idle(); await p.click('[data-act=cpnew]'); await idle();
+    await p.click('[data-act=edate][data-v="1"]'); await p.fill('#e-sum', 'Café en el centro'); await p.click('#fe button[type=submit]'); await idle();
     { const dd = await p.evaluate(() => fetch('/api/all').then((r) => r.json())); const z = dd.contacts.find((c) => c.name === 'Zoe Recién'); const it = z && dd.interactions.find((i) => (i.contactIds || []).includes(z.id));
       ok(z && it && it.summary === 'Café en el centro' && it.date === days(-1), 'encuentro con alguien nuevo: se crea el contacto y queda el encuentro de ayer');
       ok(z && (await p.evaluate(() => location.hash)) === '#/contacto/' + z.id && await p.locator('.add-row [data-act=addfavor]').count() === 1 && await p.locator('[data-act=xinvite]').count() === 1, 'la ficha nueva junta lo vacío en "Sumar a la ficha" y ya ofrece invitar'); }
 
     console.log('¿Lo mandaste? y cómo escribís');
     { const tap = (attrs) => p.evaluate((a) => { const b = document.createElement('button'); Object.entries(a).forEach(([k, v]) => b.setAttribute('data-' + k, v)); b.style.display = 'none'; document.body.appendChild(b); b.click(); b.remove(); }, attrs);
-      await p.goto(U + '#/hoy'); await wait(600);
+      await p.goto(U + '#/hoy'); await idle();
       await p.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
-      const back = async () => { await wait(1700); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await wait(700); }; // volver de WhatsApp
+      // volver de WhatsApp: la app solo pregunta si pasó al menos 1,5 s desde que se abrió (si no, todavía no se fue), así que se deja pasar ese tiempo y nada más
+      const back = async () => { await idle(); const at = await p.evaluate(() => { try { return JSON.parse(localStorage.getItem('red.sentq')).at; } catch { return 0; } }); await sleep(Math.max(0, at + 1600 - Date.now())); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await idle(); };
       const styles = () => api('GET', '/api/style');
-      await tap({ act: 'reconnect', id: edu.id }); await wait(300);
-      await p.fill('#rc-msg', 'Che Edu! ¿Cómo va eso? Te mando un abrazo grande 🙌 y escribime a edu@busca-e2e.com'); await p.click('[data-act=wa][data-src=rc-msg]'); await wait(500);
+      await tap({ act: 'reconnect', id: edu.id }); await idle();
+      await p.fill('#rc-msg', 'Che Edu! ¿Cómo va eso? Te mando un abrazo grande 🙌 y escribime a edu@busca-e2e.com'); await p.click('[data-act=wa][data-src=rc-msg]'); await idle();
       const st1 = await styles();
       ok(/wa\.me\/5491155550/.test((await p.evaluate(() => window.__opened)).join(' ')) || (await p.evaluate(() => window.__opened)).length === 1, 'Enviar por WhatsApp abre WhatsApp');
       ok(st1.samples.length === 1 && /abrazo grande/.test(st1.samples[0].final) && /\[nombre\]/.test(st1.samples[0].final) && /\[mail\]/.test(st1.samples[0].final) && !/Edu|busca-e2e/.test(st1.samples[0].final) && st1.samples[0].kind === 'reconnect', 'cambiaste el borrador: queda como ejemplo de tu estilo, sin nombres ni mails');
       await back();
       ok(await p.locator('#sentq:has-text("¿Le mandaste el mensaje a Edu?")').count() === 1, 'al volver de WhatsApp pregunta si lo mandaste');
-      await p.click('#sentq [data-v="1"]'); await wait(800);
+      await p.click('#sentq [data-v="1"]'); await idle();
       { const dd = await data(); ok(dd.interactions.some((i) => (i.contactIds || []).includes(edu.id) && i.date === days(0) && /^Le escribí: Che Edu/.test(i.summary || '')) && await p.locator('#rc-msg').count() === 0 && await p.locator('#sentq').count() === 0, '"Sí" lo anota como "Ya le escribí" y cierra el panel'); }
       // sin cambios no aprende nada; cerrar la barra no anota nada
       const wrote = async (id) => (await data()).interactions.filter((i) => (i.contactIds || []).includes(id) && /^Le escribí/.test(i.summary || '')).length; const w0 = await wrote(caro.id);
-      await tap({ act: 'reconnect', id: caro.id }); await wait(300); await p.click('[data-act=wa][data-src=rc-msg]'); await wait(400);
+      await tap({ act: 'reconnect', id: caro.id }); await idle(); await p.click('[data-act=wa][data-src=rc-msg]'); await idle();
       ok((await styles()).samples.length === 1, 'el borrador mandado tal cual no cuenta como ejemplo');
-      await back(); await p.click('#sentq .upd-x'); await wait(300);
+      await back(); await p.click('#sentq .upd-x'); await idle();
       ok(await wrote(caro.id) === w0 && await p.locator('#sentq').count() === 0, 'cerrar la pregunta no anota nada');
-      await p.click('[data-act=close]').catch(() => {}); await wait(200);
+      await p.click('[data-act=close]', { timeout: 2000 }).catch(() => {}); await idle();
       // Claude redacta con tus ejemplos
-      const n0 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await wait(300); await p.click('[data-act=rcai]'); await wait(1500);
+      const n0 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await idle(); await p.click('[data-act=rcai]'); await idle();
       const rsys = calls.slice(n0).map((c) => c.allSys).join(' ');
       ok(/CÓMO ESCRIBE EL USUARIO/.test(rsys) && /abrazo grande/.test(rsys) && !/busca-e2e/.test(rsys), 'Claude redacta con tus ejemplos de estilo');
       ok(await p.inputValue('#rc-msg') === 'Hola, te escribo por lo que hablamos.', 'el borrador de Claude queda en el mensaje');
-      await p.click('[data-act=close]'); await wait(200);
+      await p.click('[data-act=close]'); await idle();
       // intro: tocar WhatsApp la marca como preguntada; "No" lo deshace
-      await tap({ act: 'intro', a: ana.id, b: edu.id, t: 'negocio', why: 'prueba' }); await wait(400); await p.click('[data-act=wa][data-src=ia-a]'); await wait(1000);
+      await tap({ act: 'intro', a: ana.id, b: edu.id, t: 'negocio', why: 'prueba' }); await idle(); await p.click('[data-act=wa][data-src=ia-a]'); await idle();
       const pairI = async () => (await data()).intros.find((i) => [i.a, i.b].sort().join() === [ana.id, edu.id].sort().join());
       const i1 = await pairI(); const sd = i1 && +i1.a === ana.id ? 'a' : 'b';
       ok(i1 && i1[sd + 'Asked'] === true, 'intro: al tocar WhatsApp queda como preguntada');
       await back(); ok(await p.locator('#sentq:has-text("Ana")').count() === 1, 'intro: también pregunta si lo mandaste');
-      await p.click('#sentq [data-v="0"]'); await wait(900);
+      await p.click('#sentq [data-v="0"]'); await idle();
       { const i2 = await pairI(); ok(i2 && i2[sd + 'Asked'] === false, 'intro: "No" deja como que todavía no le preguntaste'); }
-      await p.click('[data-act=close]').catch(() => {}); await wait(200);
+      await p.click('[data-act=close]', { timeout: 2000 }).catch(() => {}); await idle();
       // apagarlo borra lo aprendido y Claude ya no ve ejemplos
       await api('PUT', '/api/settings', { styleLearn: false }); const off = await styles();
-      const n1 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await wait(300); await p.click('[data-act=rcai]'); await wait(1500);
+      const n1 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await idle(); await p.click('[data-act=rcai]'); await idle();
       ok(off.on === false && off.samples.length === 0 && !/CÓMO ESCRIBE EL USUARIO/.test(calls.slice(n1).map((c) => c.allSys).join(' ')), 'apagar "Aprender cómo escribís" borra los ejemplos y Claude no los ve');
       await p.click('[data-act=close]'); await api('PUT', '/api/settings', { styleLearn: true });
     }
@@ -1270,23 +1321,23 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     { await api('PUT', '/api/settings', { meetLink: true }); const ml = (await data()).settings.meetLink;
       ok(ml && ml.enabled && /^[\w-]{16}$/.test(ml.token), 'se crea el link del QR');
       const ev = await api('POST', '/api/gathering', { title: 'Meetup QR', date: days(0), attendees: [], met: [] });
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(1200); await p.goto(U + '#/qr'); await wait(800);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle(); await p.goto(U + '#/qr'); await idle();
       ok(await p.locator('#meet-qr svg path').count() === 1 && await p.locator('.chip.on:has-text("Meetup QR")').count() === 1 && (await p.textContent('.sheet code')).includes(`/conoceme/${ml.token}?e=${ev.id}`), 'el QR se abre con el evento de hoy elegido');
-      const vc = await browser.newContext({ locale: 'es-AR', viewport: { width: 390, height: 844 } }); const vp = await vc.newPage(); vp.on('pageerror', (e) => errs.push('conoceme: ' + e.message));
-      await vp.goto(U + `conoceme/${ml.token}?e=${ev.id}`); await vp.waitForTimeout(800);
+      const vc = await newCtx({ locale: 'es-AR', viewport: { width: 390, height: 844 } }); const vp = await vc.newPage(); vp.on('pageerror', (e) => errs.push('conoceme: ' + e.message));
+      await vp.goto(U + `conoceme/${ml.token}?e=${ev.id}`); await settle(vp);
       ok(/Nos conocimos en Meetup QR/.test(await vp.textContent('#lead')), 'quien lo escanea ve en qué evento se conocieron');
-      await vp.fill('#name', 'Pía Escaneó'); await vp.click('button[type=submit]'); await vp.waitForTimeout(300);
+      await vp.fill('#name', 'Pía Escaneó'); await vp.click('button[type=submit]'); await settle(vp);
       ok(/teléfono o un mail/.test(await vp.textContent('#msg')), 'pide un teléfono o un mail');
-      await vp.fill('#phone', '+54 9 11 4444 1234'); await vp.fill('#role', 'abogada laboral'); await vp.fill('#seeks', 'clientes pyme'); await vp.click('button[type=submit]'); await vp.waitForTimeout(800);
+      await vp.fill('#phone', '+54 9 11 4444 1234'); await vp.fill('#role', 'abogada laboral'); await vp.fill('#seeks', 'clientes pyme'); await vp.click('button[type=submit]'); await settle(vp);
       ok(/tus datos/.test(await vp.textContent('main')), 'al mandar le confirma');
-      await wait(5500);
+      await shows(p, '#meet-got:has-text("Pía Escaneó te dejó sus datos")', 8000); // la pantalla del QR consulta cada 5 s
       ok(await p.locator('#meet-got:has-text("Pía Escaneó te dejó sus datos")').count() === 1, 'mientras mostrás el QR ves quién te dejó sus datos');
-      await p.click('.sheet [data-act=close]'); await wait(1200);
+      await p.click('.sheet [data-act=close]'); await idle();
       { const dd = await data(); const pia = dd.contacts.find((c) => c.name === 'Pía Escaneó'); const g = dd.gatherings.find((x) => x.id === ev.id);
         ok(pia && pia.source === 'qr' && pia.closeness === 2 && pia.seeks === 'clientes pyme' && /abogada laboral/.test(JSON.stringify(pia.rubros)) && (pia.methods || []).some((m) => m.type === 'whatsapp') && pia.self, 'queda como contacto nuevo con lo que contó');
         ok(pia && g && g.attendees.includes(pia.id) && g.met.includes(pia.id) && dd.interactions.some((i) => (i.contactIds || []).includes(pia.id) && i.summary === 'En Meetup QR'), 'queda anotada en el evento, como alguien con quien hablaste');
         ok(await p.locator('.card:has-text("Te dejaron sus datos con tu QR"):has-text("Pía Escaneó")').count() === 1, 'Hoy muestra a quién llegó por el QR');
-        await p.click('.card:has-text("Te dejaron sus datos con tu QR") [data-act=qrseen]'); await wait(300);
+        await p.click('.card:has-text("Te dejaron sus datos con tu QR") [data-act=qrseen]'); await idle();
         ok(await p.locator('.card:has-text("Te dejaron sus datos con tu QR")').count() === 0, '"Listo" lo saca de Hoy');
         const n = dd.contacts.length;
         const r = await fetch(U + 'api/public/meet/' + ml.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ana Impostora', phone: '+54 9 11 5555 0001', seeks: 'otra cosa' }) });
@@ -1300,48 +1351,48 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     }
 
     console.log('Idioma');
-    { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await q.waitForTimeout(700); return q; };
+    { const open = async (locale) => { const c = await newCtx({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await settle(q); return q; };
       const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);
       const es = await open('es-MX'); ok(await es.evaluate(() => document.documentElement.lang) === 'es' && /Contraseña/.test(await html(es)), 'con el sistema en español (de cualquier país) la app está en español');
       const fr = await open('fr-FR'); ok(await fr.evaluate(() => document.documentElement.lang) === 'en' && /Password/.test(await html(fr)) && !/Contraseña/.test(await html(fr)), 'con el sistema en otro idioma (francés) la app está en inglés');
-      const en = await open('en-US'); await en.fill('#pw', 'mala'); await en.click('#flogin button'); await en.waitForTimeout(700);
+      const en = await open('en-US'); await en.fill('#pw', 'mala'); await en.click('#flogin button'); await settle(en);
       ok(/Wrong password/.test(await text(en)), 'los errores del servidor llegan en inglés');
-      await en.fill('#pw', PW); await en.click('#flogin button'); await en.waitForTimeout(1500);
+      await en.fill('#pw', PW); await en.click('#flogin button'); await settle(en);
       const home = await text(en); ok(/Today/.test(home) && /Connect/.test(home) && !/\bHoy\b/.test(home) && !/Conectar/.test(home), 'en inglés: la navegación y Hoy están traducidos');
-      await en.goto(U + '#/contacto/' + beto.id); await en.waitForTimeout(700); const ficha = await text(en);
+      await en.goto(U + '#/contacto/' + beto.id); await settle(en); const ficha = await text(en);
       ok(/Beto Local/.test(ficha) && /cocina|contador|local/.test(ficha) && !/[¿¡]/.test(ficha), 'en inglés: la ficha muestra los datos tal como se cargaron y la interfaz no deja texto en español');
-      await en.goto(U + '#/ajustes'); await en.waitForTimeout(700);
-      for (const h of ['#/ajustes', '#/ajustes/cuenta', '#/red', '#/conectar', '#/dinamicas', '#/buscar']) { await en.goto(U + h); await en.waitForTimeout(600); const t = await text(en); ok(!/[¿¡]|\b(Guardar|Ajustes|Borrar|Pendientes?|Encuentros?|Cercan[oa]s?|Todavía|Tocá|Elegí)\b/.test(t), 'en inglés: ' + h + ' sin texto en español'); }
-      await en.goto(U + '#/ajustes/cuenta'); await en.waitForTimeout(700);
+      await en.goto(U + '#/ajustes'); await settle(en);
+      for (const h of ['#/ajustes', '#/ajustes/cuenta', '#/red', '#/conectar', '#/dinamicas', '#/buscar']) { await en.goto(U + h); await settle(en); const t = await text(en); ok(!/[¿¡]|\b(Guardar|Ajustes|Borrar|Pendientes?|Encuentros?|Cercan[oa]s?|Todavía|Tocá|Elegí)\b/.test(t), 'en inglés: ' + h + ' sin texto en español'); }
+      await en.goto(U + '#/ajustes/cuenta'); await settle(en);
       ok(await en.locator('[data-act=lang]').count() === 3 && await en.locator('[data-act=lang].on').getAttribute('data-v') === '', 'Ajustes ofrece Automático, Español e English, y arranca en automático');
-      await en.click('[data-act=lang][data-v=es]'); await en.waitForTimeout(1500);
+      await en.click('[data-act=lang][data-v=es]'); await settle(en);
       ok(await en.evaluate(() => document.documentElement.lang) === 'es' && /idioma/i.test(await text(en)) && !/language/i.test(await text(en)) && await en.evaluate(() => localStorage.getItem('red.lang')) === 'es', 'elegir Español a mano le gana al idioma del sistema');
-      await en.goto(U + '#/ajustes/cuenta'); await en.waitForTimeout(700); await en.click('[data-act=lang][data-v=""]'); await en.waitForTimeout(1500);
+      await en.goto(U + '#/ajustes/cuenta'); await settle(en); await en.click('[data-act=lang][data-v=""]'); await settle(en);
       ok(await en.evaluate(() => document.documentElement.lang) === 'en' && await en.evaluate(() => localStorage.getItem('red.lang')) === null, 'Automático vuelve a seguir al sistema');
       const man = (q) => q.evaluate(() => fetch('/manifest.json').then((r) => r.json()));
       const mEn = await man(en), mEs = await man(es);
       ok(mEn.lang === 'en' && /your network/.test(mEn.name) && mEn.shortcuts[0].name === 'Log a meeting' && mEn.icons.length === mEs.icons.length && /tu red/.test(mEs.name) && mEs.shortcuts[0].name === 'Registrar encuentro', 'el manifest (nombre de la app instalada y accesos directos) sale en el idioma de cada uno');
       ok(await en.evaluate(() => document.querySelector('meta[name=description]').content.includes('Your network')), 'la descripción de la página también');
-      const pub = await open('en-GB'); await pub.goto(U + 'no-ofrecer'); await pub.waitForTimeout(600);
+      const pub = await open('en-GB'); await pub.goto(U + 'no-ofrecer'); await settle(pub);
       ok(/Stop suggesting me/.test(await text(pub)) && !/propongan/.test(await text(pub)), 'las páginas públicas también salen en inglés'); }
 
     console.log('Mail: Gmail, solo metadatos');
-    { const wait2 = (ms) => new Promise((r) => setTimeout(r, ms)); const nav = (u) => fetch(U + u, { headers: { cookie }, redirect: 'manual' });
+    { const nav = (u) => fetch(U + u, { headers: { cookie }, redirect: 'manual' });
       const st = await api('GET', '/api/mail'); ok(st.providers.gmail && !st.providers.outlook && !st.connected, 'ofrece Gmail (configurado) y no Outlook (sin credenciales)');
       const loc = new URL((await nav('api/mail/connect/gmail')).headers.get('location'));
       ok(loc.searchParams.get('scope') === 'https://www.googleapis.com/auth/gmail.metadata' && loc.searchParams.get('access_type') === 'offline' && /\/api\/mail\/callback$/.test(loc.searchParams.get('redirect_uri')), 'pide solo el permiso de metadatos');
       ok(/mail=vencido/.test((await nav('api/mail/callback?code=x&state=inventado')).headers.get('location')), 'un pedido de conexión que no salió de acá no conecta nada');
       const juan = await api('POST', '/api/contact', { name: 'Mara Correo', closeness: 2, methods: [{ type: 'email', value: 'mara@correo-e2e.com' }] });
       ok(/mail=ok/.test((await nav('api/mail/callback?code=abc&state=' + loc.searchParams.get('state'))).headers.get('location')), 'vuelve conectado');
-      await wait2(1500);
-      let rows = (await api('GET', '/api/all')).interactions.filter((i) => i.source === 'gmail');
+      const gmailRows = async () => (await api('GET', '/api/all')).interactions.filter((i) => i.source === 'gmail');
+      let rows = await until(async () => { const r = await gmailRows(); return r.length && r[0].count === 2 ? r : null; }) || await gmailRows(); // la importación sigue en el servidor
       ok(rows.length === 1 && rows[0].contactIds.length === 1 && rows[0].contactIds[0] === juan.id && rows[0].count === 2 && [days(-1), days(0)].includes(rows[0].date), 'anota una fila por contacto y por mes: con quién te escribiste y cuándo');
       ok(ext.gmail.filter((u) => /\/messages\/m/.test(u)).every((u) => /format=metadata/.test(u)) && !ext.gmail.some((u) => /subject|format=(full|raw)/i.test(u)), 'nunca pide el asunto ni el texto de un mail');
       const again = await api('POST', '/api/mail/sync'); rows = (await api('GET', '/api/all')).interactions.filter((i) => i.source === 'gmail');
       ok(again.messages === 0 && rows.length === 1 && rows[0].count === 2, 'leer de nuevo no vuelve a contar los mismos mails');
       const conn = (await api('GET', '/api/mail')).connected; ok(conn && conn.email === 'yo@red.com' && conn.provider === 'gmail' && !('token' in conn), 'el estado muestra la cuenta, nunca el permiso guardado');
       ok(!JSON.stringify((await api('GET', '/api/all')).settings).includes('rt-'), 'el permiso guardado no viaja a la app');
-      await p.goto(U + '#/ajustes/conexiones'); await p.waitForTimeout(1200); ok(/yo@red\.com/.test(await p.locator('.section:has-text("Gmail") + .card').innerText()), 'Ajustes muestra el mail conectado');
+      await p.goto(U + '#/ajustes/conexiones'); await settle(p); ok(/yo@red\.com/.test(await p.locator('.section:has-text("Gmail") + .card').innerText()), 'Ajustes muestra el mail conectado');
       await api('DELETE', '/api/mail'); ok(!(await api('GET', '/api/mail')).connected && (await api('GET', '/api/all')).interactions.some((i) => i.source === 'gmail'), 'desconectar borra el permiso y deja lo ya anotado'); }
 
     console.log('Discord: bot de la comunidad');
@@ -1362,8 +1413,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       let intro = (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord');
       ok(intro && intro.status === 'consultando' && intro.aOk === true, 'la presentación queda como intro en curso');
       ok(/no es tuyo/.test((await click('111', dm.components[0].components[0].custom_id)).j.data.content), 'quien pidió no puede contestar por la otra persona');
-      const yes = await click('222', dm.components[0].components[0].custom_id); await new Promise((r) => setTimeout(r, 400));
-      intro = (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord');
+      const yes = await click('222', dm.components[0].components[0].custom_id);
+      intro = await until(async () => { const x = (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord'); return x && x.status === 'hecha' ? x : null; }) || (await api('GET', '/api/all')).intros.find((i) => i.source === 'discord');
       ok(/<@111>/.test(yes.j.data.content) && ext.dms.some((d) => d.to === '111' && /<@222>/.test(d.content)) && intro.status === 'hecha' && intro.bOk === true, 'cuando dice que sí, los dos reciben el nombre del otro y la intro queda hecha');
       ok(/Ya le pregunté|no encuentro|única/.test((await cmd('111', 'Uno Diseño', 'match')).j.data.content), 'no vuelve a proponer a la misma persona');
       await api('POST', '/api/discord/register'); const info = await api('GET', '/api/discord');
@@ -1379,32 +1430,32 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await api('POST', '/api/interaction', { date: days(-15), contactIds: [ni.id], summary: 'llamada' });
       await api('POST', '/api/inbox', { type: 'calendar', title: 'Reunión', date: days(-2), contactIds: [ni.id], attendees: ['Ni Calendario'] });
       await api('PUT', '/api/admin/settings', { pro: true });
-      await p.goto(U + '#/hoy'); await p.reload(); await wait(1200);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle();
       ok(await p.locator('.banner[data-act=closereview]:has-text("más cercanas de lo que dice tu agenda")').count() === 1, 'Hoy avisa cuando hay gente que parece más cercana de lo que dice la agenda');
-      await p.click('.banner[data-act=closereview]'); await wait(400);
+      await p.click('.banner[data-act=closereview]'); await idle();
       const row = (n) => p.locator(`#fclose label:has-text("${n}")`);
       ok(/Cercano/.test(await row('Lu Seguido').innerText()) && /5 encuentros/.test(await row('Lu Seguido').innerText()) && /Colega/.test(await row('Mo Dosveces').innerText()) && /sin registrar/.test(await row('Ni Calendario').innerText()), 'propone cuánto subir a cada uno y por qué (encuentros, reuniones del calendario)');
-      await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await wait(900);
+      await row('Ni Calendario').locator('input').uncheck(); await p.click('#fclose button[type=submit]'); await idle();
       const dd = await data(); const got = (id) => dd.contacts.find((c) => c.id === id);
       ok(got(lu.id).closeness === 4 && got(mo.id).closeness === 3 && got(ni.id).closeness === 2 && [lu, mo, ni].every((c) => got(c.id).closenessAt === require('../../lib.js').localDate()), 'al confirmar sube a los tildados y no toca al que destildaste'); // la fecha del servidor (APP_TZ), no la de esta máquina
       ok(!(await p.evaluate(() => window.RedApp.closeSugs().map((x) => x.id))).some((id) => [lu.id, mo.id, ni.id].includes(id)), 'no vuelve a preguntar por quien ya revisaste');
-      await p.goto(U + '#/agentes'); await wait(1200);
+      await p.goto(U + '#/agentes'); await idle();
       const card = p.locator('.card:has-text("Puede ofrecer a")');
       ok(await p.locator('.section:has-text("Tu agente hoy")').count() === 1 && await card.count() === 1 && /de tus \d+ contactos/.test(await card.innerText()), 'la red de agentes muestra a cuántos de los tuyos puede ofrecer tu agente'); }
 
     console.log('Comunidad, decidir con un toque y el pulso');
     { await api('PUT', '/api/admin/settings', { pro: true });
-      await p.goto(U + '#/admin'); await p.reload(); await wait(1200);
-      await p.fill('#xc-name', 'Cohorte Otoño'); await p.fill('#xc-max', '3'); await p.click('[data-act=xcomnew]'); await wait(900);
+      await p.goto(U + '#/admin'); await p.reload(); await idle();
+      await p.fill('#xc-name', 'Cohorte Otoño'); await p.fill('#xc-max', '3'); await p.click('[data-act=xcomnew]'); await idle();
       const adm = await api('GET', '/api/admin'); const comUrl = U + adm.community.path.replace(/^\//, '');
       ok(adm.community.name === 'Cohorte Otoño' && adm.community.max === 3 && adm.community.uses === 0 && await p.locator('.card:has-text("Cohorte Otoño")').count() === 1, 'quien organiza crea un solo link para toda la comunidad');
       ok(adm.invites.every((i) => !/Cohorte/.test(i.name)), 'el link de la comunidad no se mezcla con las invitaciones personales');
       // dos personas se suman con el mismo link
       const join = async (name, email) => {
-        const c = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
-        await pg.goto(comUrl); await pg.waitForTimeout(600);
+        const c = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(name + ': ' + e.message));
+        await pg.goto(comUrl); await settle(pg);
         const notice = await pg.locator('main').innerText();
-        await pg.check('#ok'); await pg.fill('#name', name); await pg.fill('#email', email); await pg.fill('#pw', 'clave-larga-1'); await pg.click('button[type=submit]'); await pg.waitForURL(U, { timeout: 8000 }).catch(() => {}); await pg.waitForTimeout(1200);
+        await pg.check('#ok'); await pg.fill('#name', name); await pg.fill('#email', email); await pg.fill('#pw', 'clave-larga-1'); await pg.click('button[type=submit]'); await pg.waitForURL(U, { timeout: 8000 }).catch(() => {}); await settle(pg);
         const get = (u) => pg.evaluate((x) => fetch(x).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), u);
         const send = (m, u, b) => pg.evaluate(([m2, x, bb]) => fetch(x, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(bb) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [m, u, b]);
         return { c, pg, get, send, notice };
@@ -1427,44 +1478,44 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await cami.send('POST', '/api/account/share', { on: true });
       ok((await cami.get('/api/pro')).body.community === true && (await cami.get('/api/pro')).body.peers.some((x) => x.name === 'Dino Conoce'), 'los agentes de la comunidad se hablan entre sí desde el primer minuto');
       // Cami busca desde la bienvenida; el agente de Dino le pregunta antes, con un link para decidir de un toque
-      await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await cami.pg.waitForTimeout(1500);
+      await cami.pg.fill('#w-need', 'un abogado tributario en Madrid'); await cami.pg.click('#fwelcome button[type=submit]'); await settle(cami.pg);
       ok(await cami.pg.locator('text=Paso 2 de 3').count() === 1 && await cami.pg.locator('#w-self').count() === 1 && /Pedir una referencia/.test(await cami.pg.innerText('.wrap')) && !!(await cami.get('/api/pro')).body.quests[0].standing, 'pide algo en la bienvenida: sin camino a la vista queda en pie, y ve qué más hace su agente');
-      await cami.pg.click('[data-act=pro-welcome-next]'); await cami.pg.waitForTimeout(600);
+      await cami.pg.click('[data-act=pro-welcome-next]'); await settle(cami.pg);
       ok(await cami.pg.locator('text=Paso 3 de 3').count() === 1 && await cami.pg.locator('[data-act=pro-welcome-import]').count() === 1 && (await cami.get('/api/pro')).body.self.on === false, 'después le propone traer su agenda para ayudar a los demás (y si no contó en qué ayuda, no queda prendido nada)');
-      await cami.pg.click('[data-act=pro-welcome-done]'); await cami.pg.waitForTimeout(600);
+      await cami.pg.click('[data-act=pro-welcome-done]'); await settle(cami.pg);
       ok(await cami.pg.evaluate(() => location.hash) === '#/hoy' && (await cami.get('/api/me')).body.welcome === false, '"Más tarde" lo deja en Hoy, y la bienvenida no vuelve');
-      await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await cami.pg.waitForTimeout(1200);
+      await cami.pg.goto(U + '#/hoy'); await cami.pg.reload(); await settle(cami.pg);
       ok(await cami.pg.locator('.ob:has-text("Tu agente en un minuto")').count() === 1 && await cami.pg.locator('.ob:has-text("de 4")').count() === 1 && await cami.pg.locator('.ob [data-act=pro-goself]').count() === 1 && await cami.pg.locator('nav [data-go=agentes]').count() === 1 && await cami.pg.locator('nav [data-go=dinamicas], nav [data-go=ideas]').count() === 0, 'quien entra por la comunidad ve la app enfocada: cuatro pasos, hasta su primer pedido y en qué puede ayudar');
-      await cami.pg.goto(U + '#/ideas'); await cami.pg.waitForTimeout(500);
+      await cami.pg.goto(U + '#/ideas'); await settle(cami.pg);
       ok((await cami.pg.evaluate(() => location.hash)) === '#/hoy', 'lo que no lleva a una presentación no aparece');
       let din = (await dino.get('/api/pro')).body; const pre = din.inbox.find((x) => x.kind === 'pre');
       ok(!!pre && /^\/ok\/[\w-]+\.[\w-]{22}$/.test(pre.link) && pre.candidates.some((c) => c.name === 'Fer Fiscal') && !pre.candidates.some((c) => c.name === 'Gala Privada'), 'a quien conoce le llega el pedido con su link de un toque');
-      const anon = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
-      await ap.goto(U + pre.link.slice(1)); await ap.waitForTimeout(700);
+      const anon = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const ap = await anon.newPage(); ap.on('pageerror', (e) => errs.push('ok: ' + e.message));
+      await ap.goto(U + pre.link.slice(1)); await settle(ap);
       ok(await ap.locator('h1:has-text("Tu agente necesita tu OK")').count() === 1 && /abogado tributario/.test(await ap.innerText('main')) && /Fer Fiscal/.test(await ap.innerText('main')), 'el link abre la decisión sin entrar a la app');
-      await ap.click('button[data-c=yes]'); await ap.waitForTimeout(800);
+      await ap.click('button[data-c=yes]'); await settle(ap);
       let cq = (await cami.get('/api/pro')).body.quests[0]; const of = cq.offers.find((o) => o.by === 'Dino Conoce');
       ok(await ap.locator('h1:has-text("Listo")').count() === 1 && of && of.state === 'disponible' && !JSON.stringify(cq).includes('Fer'), 'con un toque le dice que hay camino, sin revelar a nadie');
-      await ap.reload(); await ap.waitForTimeout(600);
+      await ap.reload(); await settle(ap);
       ok(await ap.locator('h1:has-text("Ya está decidido")').count() === 1, 'el mismo link no decide dos veces');
       const bad = pre.link.slice(0, -3) + (pre.link.slice(-3) === 'AAA' ? 'BBB' : 'AAA');
       ok((await ap.evaluate((u) => fetch('/api/public/decide/' + u.split('/').pop()).then((r) => r.status), bad)) === 404, 'un link tocado no sirve');
       // Cami elige el camino; Dino presenta con un toque y le queda el mensaje listo para mandar por WhatsApp
       await cami.send('POST', `/api/pro/quest/${cq.id}/pick`, { o: of.id });
       din = (await dino.get('/api/pro')).body; const hold = din.inbox.find((x) => x.kind === 'hold');
-      await ap.goto(U + hold.link.slice(1)); await ap.waitForTimeout(700);
+      await ap.goto(U + hold.link.slice(1)); await settle(ap);
       ok(await ap.locator('h1:has-text("Te piden una presentación")').count() === 1 && await ap.locator('input[name=cand]:checked').count() === 1, 'para presentar, propone a quién (ya elegido el primero)');
-      await ap.click('button[data-c=yes]'); await ap.waitForTimeout(1000);
+      await ap.click('button[data-c=yes]'); await settle(ap);
       const wa = await ap.locator('#wa').getAttribute('href').catch(() => '');
       ok(await ap.locator('h1:has-text("Falta un paso")').count() === 1 && /^https:\/\/wa\.me\/34600111222\?text=/.test(wa || '') && /%2Fsi%2F/.test(wa || ''), 'al aceptar, el mensaje queda listo para mandar por WhatsApp con el link para que responda');
       const it = (await dino.get('/api/all')).body.intros.find((i) => i.source === 'agentes');
       ok(it && it.status === 'consultando' && it.aOk === true, 'la intro queda armada en la Red de quien presenta');
       // la persona dice que sí, la presentan, y a Cami le sirvió: eso es lo que mide el pulso
-      await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(600); await ap.click('button[data-a=si]'); await ap.waitForTimeout(600);
+      await ap.goto(U + 'si/' + it.optin.b.token); await settle(ap); await ap.click('button[data-a=si]'); await settle(ap);
       ok(await ap.locator('#join:has-text("Sumarme a Cohorte Otoño")').count() === 1, 'a quien presentan por la red de agentes se le ofrece su propio agente, en la comunidad');
-      await ap.click('#join'); await ap.waitForURL(/\/sumate\/.*via=/, { timeout: 5000 }).catch(() => {}); await ap.waitForTimeout(700);
+      await ap.click('#join'); await ap.waitForURL(/\/sumate\/.*via=/, { timeout: 5000 }).catch(() => {}); await settle(ap);
       ok(await ap.inputValue('#name') === 'Fer Fiscal', 'llega a sumarse con su nombre ya puesto');
-      await ap.check('#ok'); await ap.fill('#email', 'fer@fiscal.com'); await ap.fill('#pw', 'clave-larga-1'); await ap.click('button[type=submit]'); await ap.waitForURL(U, { timeout: 8000 }).catch(() => {}); await ap.waitForTimeout(1200);
+      await ap.check('#ok'); await ap.fill('#email', 'fer@fiscal.com'); await ap.fill('#pw', 'clave-larga-1'); await ap.click('button[type=submit]'); await ap.waitForURL(U, { timeout: 8000 }).catch(() => {}); await settle(ap);
       { const fer = await ap.evaluate(() => fetch('/api/all').then((r) => r.json()));
         ok(fer.contacts.some((c) => c.name === 'Dino Conoce' && c.peerNode) && fer.contacts.some((c) => c.name === 'Cami Busca'), 'en su red nueva ya están quien la presentó y quien la buscaba'); }
       await dino.send('PUT', '/api/intro/' + it.id, { ...(await dino.get('/api/all')).body.intros.find((i) => i.id === it.id), status: 'hecha' });
@@ -1475,7 +1526,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(pl && pl.thisWeek >= 1 && pl.weeks.length === 8 && pl.hoursToYes != null && pl.hoursToYes < 48 && pl.answerRate > 0, 'el pulso cuenta las intros que dieron fruto esta semana, cuánto tardó el sí y quién contesta');
       ok(!(await cami.get('/api/pro')).body.pulse, 'el pulso lo ve solo quien administra');
       ok(pl.saidYes >= 1 && pl.joined >= 1 && pl.joinRate > 0, 'el pulso cuenta cuántos presentados se suman: así crece la red');
-      await p.goto(U + '#/agentes'); await p.reload(); await wait(1500);
+      await p.goto(U + '#/agentes'); await p.reload(); await idle();
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
       // recibos: la presentación dio fruto, y los que participaron tienen su recibo firmado
       { const rc = (await cami.get('/api/pro')).body.receipts || []; const rd = (await dino.get('/api/pro')).body.receipts || [];
@@ -1485,9 +1536,9 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const t = rc[0].text; const bad = t.slice(0, 30) + (t[30] === 'A' ? 'B' : 'A') + t.slice(31);
         const v2 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: bad }) })).json();
         ok(v.valid === true && v.receipt.connector === 'Dino Conoce' && v2.valid === false, 'cualquiera con el recibo comprueba que es auténtico; uno tocado no pasa');
-        await ap.goto(U + 'si/' + it.optin.b.token); await ap.waitForTimeout(700);
+        await ap.goto(U + 'si/' + it.optin.b.token); await settle(ap);
         ok(await ap.locator('text=Tu recibo de esta presentación').count() === 1 && (await ap.inputValue('textarea[readonly]')) === rc[0].text, 'la persona presentada también tiene su copia, en su link');
-        await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
+        await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await idle();
         ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba');
         // contrafirmas: quien buscó firma al decir que dio fruto; la persona presentada, cuando dice que le sirvió
         ok(rc[0].v === 4 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
@@ -1503,14 +1554,14 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await cami.send('POST', '/api/pro/quest', { need: 'alguien de marketing de crecimiento' });
         const pre = (await dino.get('/api/pro')).body.inbox.find((x) => x.kind === 'pre' && x.self);
         ok(!!pre && !(await cami.get('/api/pro')).body.quests[0].offers.some((o) => o.self), 'a quien contó que hace eso le llega primero, y quien busca no sabe nada todavía');
-        const spc = await browser.newContext({ locale: 'es-AR' }); const sp = await spc.newPage(); await sp.goto(U + pre.link.slice(1)); await sp.waitForTimeout(600);
+        const spc = await newCtx({ locale: 'es-AR' }); const sp = await spc.newPage(); await sp.goto(U + pre.link.slice(1)); await settle(sp);
         ok(await sp.locator('h1:has-text("Alguien busca a alguien como vos")').count() === 1 && await sp.locator('text=Fer Fiscal').count() === 0, 'decide con un toque, sin mostrar sus contactos');
-        await sp.click('button[data-c=yes]'); await sp.waitForTimeout(600);
+        await sp.click('button[data-c=yes]'); await settle(sp);
         let q = (await cami.get('/api/pro')).body.quests[0]; const so = q.offers.find((o) => o.self);
         ok(so && so.state === 'disponible' && so.by === 'Dino Conoce' && !so.revealed, 'con su OK, quien busca ve que puede ayudar, todavía sin su mail');
         await cami.send('POST', `/api/pro/quest/${q.id}/pick`, { o: so.id });
         const hold = (await dino.get('/api/pro')).body.inbox.find((x) => x.kind === 'hold' && x.self);
-        await sp.goto(U + hold.link.slice(1)); await sp.waitForTimeout(600); await sp.click('button[data-c=yes]'); await sp.waitForTimeout(600);
+        await sp.goto(U + hold.link.slice(1)); await settle(sp); await sp.click('button[data-c=yes]'); await settle(sp);
         q = (await cami.get('/api/pro')).body.quests[0]; const done2 = q.offers.find((o) => o.self);
         ok(done2.state === 'hecha' && done2.revealed.contact === 'dino@comunidad.com', 'y solo si lo eligen y vuelve a decir que sí, le pasamos su mail');
         await spc.close(); }
@@ -1537,10 +1588,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await cami.c.close(); await dino.c.close(); await anon.close(); }
     console.log('Agenda importada: a quién completar primero');
     { const vcf = ['Abel (plomero)|BDAY:1980-01-01', 'Adelina Agenda|', 'Yago Cumple|BDAY:1990-03-04', 'Zulema Favorita|CATEGORIES:myContacts,starred'].map((x, i) => { const [fn, extra] = x.split('|'); return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nTEL:+54 9 11 4000 00${i}0\n${extra ? extra + '\n' : ''}END:VCARD`; }).join('\n');
-      await p.goto(U + '#/importar'); await wait(500);
-      await p.setInputFiles('#imp-file', { name: 'agenda.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await wait(800); await p.click('[data-act=impsave]'); await wait(1200);
+      await p.goto(U + '#/importar'); await idle();
+      await p.setInputFiles('#imp-file', { name: 'agenda.vcf', mimeType: 'text/vcard', buffer: Buffer.from(vcf) }); await idle(); await p.click('[data-act=impsave]'); await idle();
       ok((await data()).contacts.find((c) => c.name === 'Zulema Favorita')?.starred === true, 'el favorito de Google queda marcado al importar');
-      await p.goto(U + '#/cercanos'); await wait(500);
+      await p.goto(U + '#/cercanos'); await idle();
       const names = (await p.$$eval('#cerc-list .cerc', (xs) => xs.map((x) => x.dataset.name))).filter((x) => /^(abel \(plomero|adelina agenda|yago cumple|zulema favorita)/.test(x)).map((x) => x.split(' ')[0]);
       ok(JSON.stringify(names) === JSON.stringify(['zulema', 'yago', 'adelina', 'abel']), 'Tus más cercanos, recién importada la agenda: favoritos y con cumpleaños primero, los servicios al fondo (no por orden alfabético): ' + names.join(',')); }
 
@@ -1550,10 +1601,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok((await fetch(U + 'crear')).status === 404 && (await J('', 'POST', '/api/public/crear', { accept: true, community: 'X', name: 'X', email: 'x@x.com', password: 'clave-larga-1' })).status === 404, 'la página pública para crear comunidades está apagada hasta que quien administra la prende');
       await api('PUT', '/api/admin/settings', { openComms: true });
       // Olga no tiene cuenta: crea la suya y su comunidad en un paso
-      const oc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const op = await oc.newPage(); op.on('pageerror', (e) => errs.push('crear: ' + e.message)); op.on('dialog', (dg) => dg.accept());
-      await op.goto(U + 'crear'); await op.waitForTimeout(600);
+      const oc = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const op = await oc.newPage(); op.on('pageerror', (e) => errs.push('crear: ' + e.message)); op.on('dialog', (dg) => dg.accept());
+      await op.goto(U + 'crear'); await settle(op);
       ok(/Nadie ve la red de nadie/.test(await op.innerText('main')) && /servidor de/.test(await op.innerText('main')), 'la página dice que nadie ve la red de nadie y en qué servidor quedan los datos');
-      await op.check('#ok'); await op.fill('#comm', 'Ex Compañeros'); await op.fill('#name', 'Olga Organiza'); await op.fill('#email', 'olga@ex.com'); await op.fill('#pw', 'clave-larga-1'); await op.click('button[type=submit]'); await op.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 8000 }).catch(() => {}); await op.waitForTimeout(1200);
+      await op.check('#ok'); await op.fill('#comm', 'Ex Compañeros'); await op.fill('#name', 'Olga Organiza'); await op.fill('#email', 'olga@ex.com'); await op.fill('#pw', 'clave-larga-1'); await op.click('button[type=submit]'); await op.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 8000 }).catch(() => {}); await settle(op);
       const og = (u) => op.evaluate((x) => fetch(x).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), u);
       const os = (m2, u, b) => op.evaluate(([mm, x, bb]) => fetch(x, { method: mm, headers: { 'content-type': 'application/json' }, body: JSON.stringify(bb || {}) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [m2, u, b]);
       let opro = (await og('/api/pro')).body; const ex = (opro.comms || [])[0];
@@ -1561,7 +1612,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // Pepe se suma con el link
       const info = await J('', 'GET', '/api/public/invite/' + ex.path.split('/').pop());
       ok(info.body.hosted === true && info.body.from === 'Olga Organiza' && info.body.community === 'Ex Compañeros', 'el link dice quién organiza y que es una comunidad creada por un miembro');
-      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + ex.path.slice(1)); await pg.waitForTimeout(600); const t = await pg.innerText('main');
+      { const pc = await newCtx({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + ex.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
         ok(/Nadie ve tu red en la app/.test(t) && !/ve tu red, sin nombres/.test(t), 'a quien se suma se le dice que nadie ve su red (ni quien organiza)'); await pc.close(); }
       const pepe = await J('', 'POST', '/api/public/invite/' + ex.path.split('/').pop(), { accept: true, name: 'Pepe Nuevo', email: 'pepe@ex.com', password: 'clave-larga-1' }, '10.7.0.1');
       const P1 = (await J(pepe.cookie, 'GET', '/api/pro')).body;
@@ -1577,12 +1628,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(opro.pulseMine === true && opro.pulse && opro.pulse.weeks.length === 8 && opro.pulse.quests >= 1, 'quien organiza ve el pulso de su comunidad: solo cuentas');
       // Pepe crea la suya y Olga se suma con la cuenta que ya tiene
       const am = await J(pepe.cookie, 'POST', '/api/comms', { name: 'Amigos de Pepe', max: 10, days: 5 });
-      await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(700);
+      await op.goto(U + am.body.path.slice(1)); await settle(op);
       ok(am.status === 200 && await op.locator('#joinme').count() === 1 && await op.locator('#pw').count() === 0, 'cualquier miembro crea una comunidad; quien ya tiene cuenta no tiene que hacerse otra');
-      await op.click('#joinme'); await op.waitForURL(/#\/agentes/, { timeout: 6000 }).catch(() => {}); await op.waitForTimeout(1200);
-      opro = (await og('/api/pro')).body; await op.goto(U + '#/agentes/ajustes'); await op.waitForTimeout(1200);
+      await op.click('#joinme'); await op.waitForURL(/#\/agentes/, { timeout: 6000 }).catch(() => {}); await settle(op);
+      opro = (await og('/api/pro')).body; await op.goto(U + '#/agentes/ajustes'); await settle(op);
       ok(opro.comms.length === 2 && opro.comms.some((c) => c.name === 'Amigos de Pepe' && !c.mine) && await op.locator('.card:has-text("Amigos de Pepe")').count() >= 1 && await op.locator('.card:has-text("la organizás vos")').count() >= 1, 'una persona puede estar en varias comunidades y las ve en la red de agentes');
-      await op.goto(U + am.body.path.slice(1)); await op.waitForTimeout(600);
+      await op.goto(U + am.body.path.slice(1)); await settle(op);
       ok(/Ya sos parte de esta comunidad/.test(await op.innerText('main')), 'abrir de nuevo el link no la suma dos veces');
       // salir, y los límites
       const amId = opro.comms.find((c) => c.name === 'Amigos de Pepe').id;
@@ -1633,7 +1684,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           await J(pepe.cookie, 'POST', '/api/pro/answer', { q: pin.q, o: pin.o, ok: true });
           const bo = (await apiB('GET', '/api/pro')).body.quests.find((q) => /filial/.test(q.need)).offers;
           ok(bo.length === 1 && bo[0].by === 'Ex Compañeros' && bo[0].state === 'disponible' && bo[0].hops === 1, 'y del otro lado ven un camino por la comunidad, no por una persona');
-        } finally { srvB.kill(); await new Promise((r) => setTimeout(r, 300)); } }
+        } finally { if (srvB.exitCode === null) { const gone = new Promise((r) => srvB.once('exit', r)); srvB.kill(); await gone; } } }
       await api('PUT', '/api/admin/settings', { openComms: false });
       ok((await fetch(U + 'crear')).status === 404, 'al apagarla, la página pública deja de existir');
       await oc.close(); }
@@ -1642,15 +1693,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     { await api('PUT', '/api/admin/settings', { pro: true, openComms: true });
       const J = (ck, method, url, body, ip) => fetch(U + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', ...(ck ? { cookie: ck } : {}), ...(ip ? { 'x-forwarded-for': ip } : {}) }, body: body ? JSON.stringify(body) : undefined }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null), cookie: (r.headers.get('set-cookie') || '').split(';')[0] }));
       // la idea en el mapa sigue mostrando su tarjeta (no la de los primeros pasos de la red de agentes)
-      { const idea = await api('POST', '/api/idea', { title: 'Idea para el mapa', needs: [{ label: 'cocina' }] }); await p.goto(U + '#/ideas'); await p.reload(); await wait(1200);
-        await p.click(`[data-act=ideamap][data-id="${idea.id}"]`); await wait(900);
+      { const idea = await api('POST', '/api/idea', { title: 'Idea para el mapa', needs: [{ label: 'cocina' }] }); await p.goto(U + '#/ideas'); await p.reload(); await idle();
+        await p.click(`[data-act=ideamap][data-id="${idea.id}"]`); await idle();
         ok(await p.locator('.card.focus:has-text("Idea en el mapa")').count() === 1 && await p.locator('.card.focus:has-text("Idea para el mapa")').count() === 1, '"Ver en el mapa" de una idea muestra la tarjeta de la idea');
-        await p.click('[data-act=ideaclose]').catch(() => {}); }
+        await p.click('[data-act=ideaclose]', { timeout: 2000 }).catch(() => {}); }
       const rita = await J('', 'POST', '/api/public/crear', { accept: true, community: 'Raíz', name: 'Rita Raíz', email: 'rita@raiz.com', password: 'clave-larga-1' }, '10.6.0.1');
       const inv1 = await J(rita.cookie, 'POST', '/api/friends/invite', {}); const tok1 = inv1.body.path.split('/').pop();
       const info = await J('', 'GET', '/api/public/invite/' + tok1);
       ok(inv1.status === 200 && info.body.friend === true && info.body.from === 'Rita Raíz' && !info.body.community, 'cualquiera con cuenta invita a alguien de confianza con un link');
-      { const pc = await browser.newContext({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + inv1.body.path.slice(1)); await pg.waitForTimeout(600); const t = await pg.innerText('main');
+      { const pc = await newCtx({ locale: 'es-AR' }); const pg = await pc.newPage(); await pg.goto(U + inv1.body.path.slice(1)); await settle(pg); const t = await pg.innerText('main');
         ok(/Rita Raíz te invita a conectar sus agentes/.test(t) && /Nadie ve la red del otro/.test(t) && !/ve tu red, sin nombres/.test(t), 'la invitación dice que quedan conectados los dos y que nadie ve la red del otro'); await pc.close(); }
       // Saúl no tiene cuenta: la crea desde el link y queda conectado solo con Rita
       const saul = await J('', 'POST', '/api/public/invite/' + tok1, { accept: true, name: 'Saúl Amigo', email: 'saul@amigo.com', password: 'clave-larga-1' }, '10.6.0.2');
@@ -1672,13 +1723,13 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       // con cuenta: Tere acepta una invitación de Rita con un toque
       const inv3 = await J(rita.cookie, 'POST', '/api/friends/invite', {});
       ok((await J(rita.cookie, 'POST', '/api/friends/accept', { token: inv3.body.path.split('/').pop() })).status === 400, 'nadie acepta su propia invitación');
-      { const tc = await browser.newContext({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [k, v] = tere.cookie.split('='); await tc.addCookies([{ name: k, value: v, url: U }]); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('amiga: ' + e.message));
-        await tp.goto(U + inv3.body.path.slice(1)); await tp.waitForTimeout(700);
+      { const tc = await newCtx({ locale: 'es-AR', viewport: { width: 402, height: 874 } }); const [k, v] = tere.cookie.split('='); await tc.addCookies([{ name: k, value: v, url: U }]); const tp = await tc.newPage(); tp.on('pageerror', (e) => errs.push('amiga: ' + e.message));
+        await tp.goto(U + inv3.body.path.slice(1)); await settle(tp);
         ok(await tp.locator('#joinme:has-text("Conectar con Rita")').count() === 1 && await tp.locator('#pw').count() === 0, 'quien ya tiene cuenta no tiene que hacerse otra');
-        await tp.click('#joinme'); await tp.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 6000 }).catch(() => {}); await tp.waitForTimeout(1000);
+        await tp.click('#joinme'); await tp.waitForURL(/#\/(agentes|bienvenida)/, { timeout: 6000 }).catch(() => {}); await settle(tp);
         const T2 = (await J(tere.cookie, 'GET', '/api/pro')).body;
         ok(T2.peers.some((x) => x.name === 'Rita Raíz') && T2.peers.some((x) => x.name === 'Saúl Amigo') && (await J(rita.cookie, 'GET', '/api/pro')).body.trusted.friends.length === 2, 'y queda conectada con las dos personas que la invitaron');
-        await tp.goto(U + '#/agentes/ajustes'); await tp.reload(); await tp.waitForTimeout(1800);
+        await tp.goto(U + '#/agentes/ajustes'); await tp.reload(); await settle(tp);
         ok(await tp.locator('.section:has-text("Tu gente de confianza")').count() === 1 && await tp.locator('[data-act=pro-friend-drop]').count() === 2 && await tp.locator('nav [data-go=dinamicas]').count() === 0, 've a su gente de confianza en la red de agentes, con la app enfocada');
         await tc.close(); }
       // desconectarse, y el tope de invitaciones sin usar
@@ -1798,12 +1849,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(vv.valid && vv.receipt.type === 'red.vouch' && vv.receipt.voucher === 'Nilda Nodo' && vv.receipt.subject === 'Omar Otro' && vv.receipt.audience === 'Marta Ruiz, de Acme', 'quien acepta responder por alguien deja una referencia firmada, para el destinatario que esa persona nombró');
         // viajes: solo los que su dueño elige contar
         const dayN = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10);
-        const trip = (await O('POST', '/api/trip', { city: 'Madrid', country: 'España', from: dayN(5), to: dayN(9), seen: [] })).body; await wait(300);
+        const trip = (await O('POST', '/api/trip', { city: 'Madrid', country: 'España', from: dayN(5), to: dayN(9), seen: [] })).body; await idle();
         ok((await proN()).around.length === 0, 'un viaje no se le cuenta a nadie si su dueño no lo elige');
-        await O('PUT', '/api/trip/' + trip.id, { ...trip, share: true }); await wait(300); const ar = (await proN()).around;
+        await O('PUT', '/api/trip/' + trip.id, { ...trip, share: true }); await idle(); const ar = (await proN()).around;
         ok(ar.length === 1 && ar[0].name === 'Omar Otro' && ar[0].city === 'Madrid' && !('notes' in ar[0]), 'si lo elige, su gente de confianza ve la ciudad y las fechas');
         // lo que llega a otros tiene que tener forma de fecha: una "fecha" con HTML no se comparte ni se dibuja
-        await O('POST', '/api/trip', { city: 'Lima', country: 'Perú', from: '<img src=x onerror=window.__xss=1>', to: '9999-12-31', seen: [], share: true }); await wait(300);
+        await O('POST', '/api/trip', { city: 'Lima', country: 'Perú', from: '<img src=x onerror=window.__xss=1>', to: '9999-12-31', seen: [], share: true }); await idle();
         ok((await proN()).around.length === 1 && !JSON.stringify((await proN()).around).includes('onerror'), 'un viaje con fechas que no son fechas no se le cuenta a nadie');
         // lo que salió de la revisión de seguridad
         { const home = await fetch(U); const js = await fetch(U + 'app.js', { headers: { 'accept-encoding': 'gzip' } }); const csp = home.headers.get('content-security-policy') || '';
@@ -1818,25 +1869,25 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           ok((await N('POST', `/api/pro/quest/${q9.id}/standing`, { on: true })).status === 409, 'una búsqueda no queda en pie para siempre: renovando, 180 días como mucho');
           await N('POST', `/api/pro/quest/${q9.id}/close`, {}); }
         // en la app
-        const sc = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
-        const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1800);
+        const sc = await newCtx({ viewport: { width: 390, height: 844 }, locale: 'es-AR' }); const [ck, cv] = nilda.cookie.split('='); await sc.addCookies([{ name: ck, value: cv, url: U }]);
+        const sp = await sc.newPage(); sp.on('pageerror', (e) => errs.push('social: ' + e.message)); await sp.goto(U + '#/agentes'); await settle(sp);
         ok(await sp.locator('.section:has-text("Tu agente esta semana")').count() === 1 && !(await sp.evaluate(() => window.__xss)) && await sp.locator('[data-act=pro-verb]').count() === 3 && await sp.locator('[data-go="agentes/ajustes"]').count() === 2 && await sp.locator('.section:has-text("Tu gente en viaje")').count() === 1 && await sp.locator('#pro-proof .section:has-text("Tus credenciales")').count() === 1 && await sp.locator('.section:has-text("Cómo responde tu agente")').count() === 0, 'la red de agentes muestra la semana, los verbos, los viajes y los comprobantes; la configuración va aparte');
-        await sp.goto(U + '#/agentes/ajustes'); await sp.waitForTimeout(1200);
+        await sp.goto(U + '#/agentes/ajustes'); await settle(sp);
         ok(await sp.locator('.section:has-text("Agentes de afuera")').count() === 1 && await sp.locator('.section:has-text("Cómo responde tu agente")').count() === 1 && await sp.locator('#fquest').count() === 0, 'en "Tu agente": cómo responde, su gente, otras redes y la puerta');
-        await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
+        await sp.goto(U + '#/agentes'); await settle(sp);
         // la primera vez: qué más hace tu agente (se va con "Entendido"), y el recorrido pasa por la red de agentes
         ok(await sp.locator('#pro-news:has-text("Tu agente hace más que buscar")').count() === 1, 'la primera vez en la red de agentes explica qué más hace tu agente');
-        await sp.click('[data-act=pro-news-ok]'); await sp.waitForTimeout(300); await sp.reload(); await sp.waitForTimeout(1500);
+        await sp.click('[data-act=pro-news-ok]'); await settle(sp); await sp.reload(); await settle(sp);
         ok(await sp.locator('#pro-news').count() === 0, 'y no vuelve después de "Entendido"');
-        await sp.evaluate(() => window.RedTour.start()); await sp.waitForTimeout(900); const tseen = [];
-        for (let k = 0; k < 14 && await sp.locator('.tour [data-tour=next]').count(); k++) { await sp.click('.tour [data-tour=next]'); await sp.waitForTimeout(900); tseen.push(await sp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
+        await sp.evaluate(() => window.RedTour.start()); await settle(sp); const tseen = [];
+        for (let k = 0; k < 14 && await sp.locator('.tour [data-tour=next]').count(); k++) { await sp.click('.tour [data-tour=next]'); await settle(sp); tseen.push(await sp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
         ok(/agentes agentes agentes/.test(tseen.join(' ')) && !/dinamicas|ideas/.test(tseen.join(' ')) && /Tu agente en un minuto/.test(await sp.innerText('.tour-card')), 'con PRO el recorrido muestra la red de agentes, y en la app enfocada no pasa por lo que no tiene (' + tseen.join(' ') + ')');
-        await sp.click('.tour [data-tour=start]'); await sp.waitForTimeout(600); await sp.goto(U + '#/agentes'); await sp.waitForTimeout(1200);
-        await sp.click('[data-act=pro-verb][data-v=ask]'); await sp.waitForTimeout(300);
+        await sp.click('.tour [data-tour=start]'); await settle(sp); await sp.goto(U + '#/agentes'); await settle(sp);
+        await sp.click('[data-act=pro-verb][data-v=ask]'); await settle(sp);
         ok(await sp.locator('#fsig[data-verb=ask] #sg-text').count() === 1, 'preguntarle a tu gente se abre desde ahí');
         await sc.close();
-        const ec = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
-        const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await ep.waitForTimeout(1800); const et = await ep.innerText('body');
+        const ec = await newCtx({ viewport: { width: 390, height: 844 }, locale: 'en-US' }); await ec.addCookies([{ name: ck, value: cv, url: U }]);
+        const ep = await ec.newPage(); await ep.goto(U + '#/agentes'); await shows(ep, 'text=/Your agent this week/i'); await settle(ep); const et = await ep.innerText('body');
         // lo que cargó cada uno (pedidos, preguntas) queda como lo escribió: se mira solo el texto de la interfaz (los títulos de sección se leen en mayúsculas)
         ok(/Your agent this week/i.test(et) && /Your agent can also/i.test(et) && /Ask your people/i.test(et) && /Proof · \d/i.test(et) && /Your people on the move/i.test(et) && !/Tu agente esta semana|Agentes de afuera|Preguntarle a tu gente|Tus credenciales|Tu gente en viaje|Lo que mandaste|Dejarla en pie|Abrir una puerta|Mostrarlas cuando/i.test(et), 'en inglés: lo nuevo de la red de agentes está traducido');
         await ec.close(); await db.end(); }
@@ -1854,16 +1905,16 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok((await post(`api/admin/users/${ou.id}/reset`, {}, up.sid)).status === 403, 'el link para elegir otra contraseña lo crea solo quien administra');
     const old = await api('POST', `/api/admin/users/${ou.id}/reset`), rs = await api('POST', `/api/admin/users/${ou.id}/reset`);
     ok(/^\/clave\/[\w-]{20,}$/.test(rs.path) && (await fetch(U + old.path.slice(1))).status === 404, 'quien administra crea el link, y el anterior deja de servir');
-    const rp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); rp.on('pageerror', (e) => errs.push('clave: ' + e.message)); await rp.goto(U + rs.path.slice(1)); await rp.waitForSelector('#pw');
-    await rp.fill('#pw', 'segunda-clave'); await rp.fill('#pw2', 'no-es-igual'); await rp.click('button[type=submit]'); await wait(200);
+    const rp = await (await newCtx({ locale: 'es-AR' })).newPage(); rp.on('pageerror', (e) => errs.push('clave: ' + e.message)); await rp.goto(U + rs.path.slice(1)); await rp.waitForSelector('#pw');
+    await rp.fill('#pw', 'segunda-clave'); await rp.fill('#pw2', 'no-es-igual'); await rp.click('button[type=submit]'); await idle();
     ok(/no son iguales/.test(await rp.textContent('#msg')) && /olga@olvida-e2e\.com/.test(await rp.textContent('main')), 'la página dice de qué cuenta es y pide la contraseña dos veces');
-    await rp.fill('#pw2', 'segunda-clave'); await rp.click('button[type=submit]'); await rp.waitForURL(U); await wait(800);
+    await rp.fill('#pw2', 'segunda-clave'); await rp.click('button[type=submit]'); await rp.waitForURL(U); await idle();
     ok((await rp.evaluate(() => fetch('/api/me').then((r) => r.json()))).name === 'Olga Olvida', 'al guardarla entra a su Red');
     ok((await fetch(U + 'api/me', { headers: { cookie: up.sid } }).then((r) => r.json())).authed === false, 'las sesiones que tenía abiertas dejan de valer');
     ok((await post('api/login', { email: 'olga@olvida-e2e.com', password: 'primera-clave' })).status === 401 && (await post('api/login', { email: 'olga@olvida-e2e.com', password: 'segunda-clave' })).status === 200, 'entra con la contraseña nueva y ya no con la vieja');
     ok((await post('api/public/reset/' + rs.path.split('/')[2], { password: 'tercera-clave' })).status === 404, 'el link sirve una sola vez');
     await rp.context().close(); await api('DELETE', '/api/admin/users/' + ou.id);
-    const lp = await (await browser.newContext({ locale: 'es-AR' })).newPage(); await lp.goto(U); await lp.waitForSelector('#flogin'); await lp.fill('#em', 'olga@olvida-e2e.com'); await lp.click('[data-act=forgot]'); await lp.waitForSelector('#fforgot');
+    const lp = await (await newCtx({ locale: 'es-AR' })).newPage(); await lp.goto(U); await lp.waitForSelector('#flogin'); await lp.fill('#em', 'olga@olvida-e2e.com'); await lp.click('[data-act=forgot]'); await lp.waitForSelector('#fforgot');
     const pre = await lp.inputValue('#fem'); await lp.click('#fforgot button'); await lp.waitForSelector('#fforgot', { state: 'detached' });
     ok(pre === 'olga@olvida-e2e.com' && /quien administra/.test(await lp.textContent('.login')), 'desde la pantalla de entrada: "Olvidé mi contraseña" con el mail ya escrito');
     await lp.context().close();
