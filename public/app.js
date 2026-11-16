@@ -443,6 +443,7 @@ const I = {
   play: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg>',
   pause: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>',
   edit: sv('<path d="M4 20h4L20 8l-4-4L4 16z"/>', 16),
+  qr: sv('<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4z"/><path d="M14 14h2v2h-2zM18 14h2M14 18v2M18 18h2v2"/>', 20),
   camera: sv('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>', 20),
   check: sv('<path d="M5 12l5 5L20 7"/>', 20),
   download: sv('<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>', 16),
@@ -482,6 +483,7 @@ function render() {
   let [p, id, sub] = route();
   if (focus() && FOCUS_HIDDEN.has(p)) { history.replaceState(null, '', '#/hoy'); p = 'hoy'; }
   if (allPeers().length && S.peerIdx?.key !== peerKey() && !S.peerBusy) { S.peerBusy = true; peerIndex().finally(() => { S.peerBusy = false; if (['contacto', 'quien', 'ajustes', 'extendida', 'buscar', 'red'].includes(route()[0])) render(); }); }
+  if (p === 'qr') { history.replaceState(null, '', '#/hoy'); render(); sheetMeet(); return; }
   if (p === 'voz') { history.replaceState(null, '', '#/hoy'); render(); if (S.ai) sheetVoiceContact(); return; }
   if (p === 'bandeja' && id) { const it = S.data.inboxs.find((x) => x.id === +id); if (it) { openInbox(it); return; } }
   const views = { hoy: vHoy, red: vRed, dinamicas: vDin, conectar: vCon, ideas: vIdeas, contacto: () => vContact(+id), editar: () => vEdit(id === 'nuevo' ? null : +id), encuentro: () => vEncuentro(id ? +id : null), compartido: () => vEncuentro(null), buscar: vSearch, copiloto: vCopiloto, agentes: () => (window.vAgentes ? window.vAgentes() : vHoy()), bienvenida: () => (window.vBienvenida && S.me?.pro ? window.vBienvenida() : vHoy()), bandeja: vInbox, resumen: vResumen, ajustes: () => vAjustes(id), cercanos: vCercanos, extendida: () => vExt(id, sub), admin: vAdmin, mesa: vMesa, llegar: vLlegar, quien: vQuien, importar: vImport, duplicados: vDupes, grupo: () => vGrupo(id), mundo: () => vMundo(+id), repaso: vRepaso, papelera: vPapelera, arbol: () => vArbol(id ? +id : null), viajes: vViajes, viaje: () => vViaje(+id), eventos: vEventos, evento: () => vEvento(+id), objetivos: vGoals, objetivo: () => vGoal(+id), ronda: vRonda };
@@ -2210,7 +2212,7 @@ function vAjustes(g) {
   if (g === 'ia') {
   if (S.ai) b += `<div class="section">${__('Inteligencia')}</div><div class="card col"><label for="s-about" style="margin-top:0">${__('Sobre vos (Claude lo usa para pensar conexiones e ideas)')}</label><textarea id="s-about" placeholder="${__('A qué te dedicás, qué proyectos tenés, qué tipo de gente querés conocer…')}">${esc(st.about || '')}</textarea><button class="btn" data-act="saveabout">${__('Guardar')}</button><button class="btn primary" data-act="aianalyze">${__('{0} Analizar toda la red', I.spark)}</button><div class="tiny muted">${__('Normaliza qué ofrece, qué busca y qué le interesa a cada uno, y propone intros, ideas y huecos. Se actualiza solo cada semana.')}</div></div>`;
   if (S.ai) { const np = S.data.contacts.filter((c) => c.private).length;
-    b += `<div class="section">${__('Privacidad con Claude')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="ainotes" ${st.aiNotes !== false ? 'checked' : ''}><span>${__('Compartir las notas de cada contacto')}<br><span class="tiny muted">${__('Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas ni los motivos que escribís al descartar una intro.')}</span></span></label><div class="tiny muted" style="line-height:1.45">${I.lock} ${np ? __('{0} contacto{1} privado{2}: nunca se comparte{3} con Claude.', np, np === 1 ? '' : 's', np === 1 ? '' : 's', np === 1 ? '' : 'n') : __('Para que alguien no se comparta nunca con Claude, marcalo como privado al editarlo (o elegí varios en Buscar).')}</div></div>`; }
+    b += `<div class="section">${__('Privacidad con Claude')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="ainotes" ${st.aiNotes !== false ? 'checked' : ''}><span>${__('Compartir las notas de cada contacto')}<br><span class="tiny muted">${__('Si lo apagás, Claude ve rubros, qué ofrece y qué busca cada uno, pero no tus notas ni los motivos que escribís al descartar una intro.')}</span></span></label><label class="check" style="padding:0"><input type="checkbox" data-act="stylelearn" ${st.styleLearn !== false ? 'checked' : ''}><span>${__('Aprender cómo escribís')}<br><span class="tiny muted">${__('Cuando cambiás un mensaje que te dejé listo antes de mandarlo, Claude usa ese cambio como ejemplo de tu estilo (sin nombres, links, teléfonos ni mails). Nunca con contactos privados.')}${st.styleCount ? ' ' + __('{0} ejemplo{1} guardado{1}.', st.styleCount, st.styleCount === 1 ? '' : 's') : ''}</span></span></label>${st.styleCount ? `<div class="row"><button class="btn sm" data-act="styleview">${__('Ver ejemplos')}</button><button class="btn sm danger" data-act="styleforget">${__('Olvidar mi estilo')}</button></div>` : ''}<div class="tiny muted" style="line-height:1.45">${I.lock} ${np ? __('{0} contacto{1} privado{2}: nunca se comparte{3} con Claude.', np, np === 1 ? '' : 's', np === 1 ? '' : 's', np === 1 ? '' : 'n') : __('Para que alguien no se comparta nunca con Claude, marcalo como privado al editarlo (o elegí varios en Buscar).')}</div></div>`; }
     if (owner) b += `<div class="card row"><span class="grow small">${__('Presupuesto del mes y topes por invitado')}</span><button class="btn sm" data-go="admin">${__('Administración')}</button></div>`;
   }
   if (g === 'conexiones') {
@@ -2395,7 +2397,7 @@ function sheetFab() {
   const t = (act, ic, l, extra = '') => `<button class="card clickable add-tile" data-act="${act}"${extra}>${ic}<span>${l}</span></button>`;
   const grp = (title, tiles) => `<div class="section" style="margin:14px 0 8px">${title}</div><div class="add-grid">${tiles.filter(Boolean).join('')}</div>`;
   openSheet(`<h2>${__('Agregar')}</h2>
-  ${grp(__('Personas'), [t('s-newcontact', I.plus, __('Contacto')), `<button class="card clickable add-tile" data-go="importar">${I.download}<span>${__('Importar agenda')}</span></button>`, S.ai && t('vcontact', I.mic, __('Contacto por voz'), ' data-mic="1"'), S.ai && `<label class="card clickable add-tile">${I.camera}<span>${__('Foto de tarjeta')}</span><input type="file" accept="image/*" class="hidden photo-in"></label>`])}
+  ${grp(__('Personas'), [t('s-newcontact', I.plus, __('Contacto')), `<button class="card clickable add-tile" data-go="importar">${I.download}<span>${__('Importar agenda')}</span></button>`, t('meet', I.qr, __('Mi QR')), S.ai && t('vcontact', I.mic, __('Contacto por voz'), ' data-mic="1"'), S.ai && `<label class="card clickable add-tile">${I.camera}<span>${__('Foto de tarjeta')}</span><input type="file" accept="image/*" class="hidden photo-in"></label>`])}
   ${grp(__('Registrar'), [t('s-encuentro', I.today, S.ai ? __('Encuentro (con voz)') : __('Encuentro')), t('newtask', I.check, __('Pendiente'))])}
   ${S.ai ? grp('Claude', [t('s-copiloto', I.spark, __('Copiloto'))]) : ''}
   ${grp(__('Conectar'), [t('newreq', I.con, __('Pedido')), t('newtrip', I.pin, __('Viaje')), t('newgathering', I.red, __('Evento')), t('newidea', I.idea, __('Idea'))])}
@@ -2463,6 +2465,7 @@ function sheetIntro(d) {
   <label for="ia-g">${__('Para el grupo (cuando los dos digan que sí)')}</label><textarea id="ia-g" style="min-height:60px">${esc(__('{0}, te presento a {1}. {2}, {3}.{4} ¡Los dejo charlar!', firstName(a.name), b.name, firstName(b.name), a.name, why ? (' ' + __('Los conecto')) + why + '.' : ''))}</textarea><button class="btn sm" style="margin-top:6px" data-act="wa" data-c="" data-src="ia-g">${__('Copiar / compartir')}</button>
   <div class="col" style="margin-top:14px">${S.ai && !a.private && !b.private ? `<button class="btn full" data-act="introai" data-a="${a.id}" data-b="${b.id}" data-why="${esc(d.why || '')}">${__('{0} Redactar con Claude', I.spark)}</button>` : ''}
   <button class="btn ${both ? 'primary' : ''} full" data-act="introsave" data-a="${a.id}" data-b="${b.id}" data-t="${esc(d.t || 'negocio')}" data-why="${esc(d.why || '')}" data-req="${esc(d.req || '')}">${both ? __('Los presenté') : __('Ya los presenté')}</button>${no ? `<button class="btn danger full" data-act="introarchive">${__('Alguno no quiso: archivar')}</button>` : ''}<button class="btn full" data-act="close">${__('Cerrar')}</button></div>`);
+  ['ia-a', 'ia-b'].forEach((k) => { if (!(k in keep)) draftMark(k, document.getElementById(k)?.value || '', false); });
   Object.entries(keep).forEach(([k, v]) => { const el = document.getElementById(k); if (el) el.value = v; });
   const dr = S.drafts['ia:' + pairKey(a.id, b.id)]; if (dr) { delete S.drafts['ia:' + pairKey(a.id, b.id)]; fillIntro(dr); }
 }
@@ -2502,6 +2505,76 @@ function sheetExtAsk(peer, d) {
   <div class="col" style="margin-top:10px"><button class="btn primary full" data-act="extaskgo" data-member="${peer.member}" data-pk="${esc(d.pk)}" data-n="${esc(d.n)}" data-to="${esc(peer.from)}">${__('Pedírselo en Red')}</button>
   <button class="btn full" data-act="peerwa" data-peer="${peer.id}" data-n="${esc(d.n)}"${d.anon ? ' data-anon="1"' : ''}>${__('Mejor por WhatsApp')}</button><button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
 }
+// ---------- ¿lo mandaste? y cómo escribís ----------
+// La app arma el mensaje y abre WhatsApp, pero no se entera de si lo mandaste. Al volver, una barra chica pregunta:
+// "sí" lo anota como lo haría "Ya le escribí" (el vínculo queda al día, se cierra el pendiente), "no" deshace lo que se
+// marcó al tocar el botón (en una intro, que ya le preguntaste). Queda en el teléfono por si la app se recarga al volver.
+const SENTQ = 'red.sentq', SENT_TTL = 30 * 60e3;
+// cada caja de mensaje recuerda con qué texto arrancó (la plantilla o lo que redactó Claude), para saber qué cambiaste
+S.draftOrig = {};
+function draftMark(src, text, ai) { S.draftOrig[src] = { text: String(text || ''), ai: !!ai }; }
+const draftKind = (src) => (src === 'rc-msg' ? 'reconnect' : src === 'th-msg' ? 'thank' : /^ia-/.test(src) ? 'intro' : 'other');
+// Si cambiaste el borrador antes de mandarlo, el par queda como ejemplo de cómo escribís (el servidor saca nombres y links)
+function styleLearn(src, final, ids, names = []) {
+  const o = S.draftOrig[src]; if (!S.ai || !o || !o.text || S.data.settings?.styleLearn === false) return;
+  const sq = (t) => norm(String(t || '')).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (sq(o.text) === sq(final) || ids.some((id) => C(id)?.private)) return;
+  draftMark(src, final, o.ai); // la próxima vez que lo mandes así, no cuenta de nuevo
+  api('POST', '/api/style', { kind: draftKind(src), ai: o.ai, draft: o.text, final, ids, names }).then((r) => { if (r && r.ok && !r.skipped && S.data.settings) S.data.settings.styleCount = Math.min(12, (S.data.settings.styleCount || 0) + 1); }).catch(() => {});
+}
+function sentStart(src, cid, text, side) {
+  let q = { src, c: cid, text, at: Date.now() };
+  if (src === 'rc-msg' && S.rcOpen?.id === cid) q = { ...q, kind: 'rc', o: { taskId: +S.rcOpen.o?.taskId || 0, gatherId: +S.rcOpen.o?.gatherId || 0 } };
+  else if (src === 'th-msg' && S.thankCtx?.p === cid) q = { ...q, kind: 'thank', i: S.thankCtx.i };
+  else if (side && S.introCtx) { const i = introFor(S.introCtx.a, S.introCtx.b); q = { ...q, kind: 'intro', a: S.introCtx.a, b: S.introCtx.b, side, was: !!(i && i[side + 'Asked']) }; }
+  else return; // otros mensajes: nada que anotar
+  const ids = q.kind === 'intro' ? [q.a, q.b] : [cid]; styleLearn(src, text, ids, q.kind === 'thank' ? S.thankCtx.names : []);
+  LS.set(SENTQ, q); document.getElementById('sentq')?.remove();
+  clearTimeout(sentStart.t); sentStart.t = setTimeout(() => { if (document.visibilityState === 'visible') sentShow(); }, 6000); // en la compu WhatsApp abre en otra pestaña o ventana
+}
+function sentClear(cid) { const q = LS.get(SENTQ, null); if (q && (cid == null || q.c === cid)) { LS.set(SENTQ, null); document.getElementById('sentq')?.remove(); } }
+// Lo mismo que "Ya le escribí: registrar"
+async function wroteLog(id, text, o = {}) {
+  if (o.gatherId) { const e = S.data.gatherings.find((x) => x.id === o.gatherId); if (e) Object.assign(e, await save('gathering', { ...e, followed: [...new Set([...(e.followed || []), id])] })); }
+  if (o.taskId) { const t = S.data.tasks.find((x) => x.id === o.taskId); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); }
+  S.data.interactions.push(await save('interaction', { date: today(), contactIds: [id], summary: __('Le escribí: ') + String(text || '').slice(0, 140), pending: '' }));
+  { const R0 = LS.get('red.ronda', null); if (R0 && R0.ids.includes(id)) { R0.sent = { ...R0.sent, [id]: today() }; rondaSave(R0); } }
+  invalidate();
+}
+function sentShow() {
+  const q = LS.get(SENTQ, null); if (!q || document.getElementById('sentq')) return;
+  if (Date.now() - q.at > SENT_TTL) { LS.set(SENTQ, null); return; }
+  if (Date.now() - q.at < 1500 || !S.data?.contacts) return; // todavía no se fue a WhatsApp, o la app está cargando
+  const c = C(q.c); if (!c) { LS.set(SENTQ, null); return; }
+  const el = document.createElement('div'); el.id = 'sentq'; el.className = 'upd sentq'; el.setAttribute('role', 'status');
+  if (document.getElementById('upd')) el.style.top = 'calc(62px + env(safe-area-inset-top, 0px))';
+  el.innerHTML = `<span>${__('¿Le mandaste el mensaje a {0}?', esc(firstName(c.name)))}</span><button type="button" class="upd-go" data-v="1">${__('Sí')}</button><button type="button" class="upd-go" data-v="0">${__('No')}</button><button type="button" class="upd-x" aria-label="${__('Cerrar')}">×</button>`;
+  el.querySelector('.upd-x').onclick = () => sentClear();
+  el.querySelectorAll('.upd-go').forEach((b) => { b.onclick = () => { el.querySelectorAll('button').forEach((x) => (x.disabled = true)); sentAnswer(q, b.dataset.v === '1').catch((e) => toast(e.message)).finally(() => sentClear()); }; });
+  document.body.appendChild(el);
+}
+async function sentAnswer(q, yes) {
+  const name = firstName(cname(q.c));
+  if (q.kind === 'rc') {
+    if (!yes) return;
+    await wroteLog(q.c, q.text, q.o); if (S.rcOpen?.id === q.c && document.getElementById('rc-msg')) closeSheet();
+    toast(__('Anotado: le escribiste a {0}', name)); return render();
+  }
+  if (q.kind === 'thank') {
+    if (!yes) return;
+    const i = S.data.intros.find((x) => x.id === q.i); if (i) Object.assign(i, await save('intro', { ...i, thanked: [...new Set([...(i.thanked || []), q.c])] }));
+    await wroteLog(q.c, q.text); if (document.getElementById('th-msg')) closeSheet();
+    toast(__('Anotado: le contaste a {0}', name)); return render();
+  }
+  if (q.kind === 'intro') {
+    if (yes) { toast(__('Anotado: le preguntaste a {0}', name)); return; }
+    const i = introFor(q.a, q.b); if (!i || q.was || !i[q.side + 'Asked'] || i[q.side + 'Ok'] != null) return; // ya estaba preguntado, o ya contestó
+    Object.assign(i, await save('intro', { ...i, [q.side + 'Asked']: false, [q.side + 'AskedAt']: null }));
+    if (S.introCtx && pairKey(S.introCtx.a, S.introCtx.b) === pairKey(q.a, q.b) && document.getElementById('ia-a')) sheetIntro({ a: i.a, b: i.b, t: S.introCtx.t, why: S.introCtx.why, req: S.introCtx.req });
+    toast(__('Queda como que todavía no le preguntaste a {0}', name)); render();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(sentShow, 400); });
 function sheetReconnect(id, o = {}) {
   const c = C(id); if (!c) return; let [why, msg] = reconnectTemplate(c);
   if (o.reason) { why = __('Te anotaste: {0}.', o.reason); msg = __('Hola {0}! ¿Cómo andás?', firstName(c.name)); }
@@ -2512,7 +2585,7 @@ function sheetReconnect(id, o = {}) {
   <div class="col" style="margin-top:10px">${S.ai && !c.private ? `<button class="btn full" data-act="rcai" data-id="${id}" data-reason="${esc(o.reason || '')}">${__('{0} Redactar con Claude', I.spark)}</button>` : ''}
   <button class="btn amber full" data-act="wa" data-c="${id}" data-src="rc-msg">${__('Enviar por WhatsApp')}</button>
   <button class="btn full" data-act="rcdone" data-id="${id}" data-task="${o.taskId || ''}" data-gather="${o.gatherId || ''}">${__('Ya le escribí: registrar')}</button><button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
-  S.rcOpen = { id, o }; const dr = S.drafts['rc:' + id]; if (dr) { delete S.drafts['rc:' + id]; fillReconnect(dr); }
+  S.rcOpen = { id, o }; draftMark('rc-msg', msg, false); const dr = S.drafts['rc:' + id]; if (dr) { delete S.drafts['rc:' + id]; fillReconnect(dr); }
 }
 
 // ---------------- pendientes (lo que quedaste en hacer) ----------------
@@ -2768,6 +2841,7 @@ function hoyItems() {
     else if (n < 0 && n >= -3 && (e.attendees || []).length && !(e.met || []).length) out.push({ k: 'ea' + e.id, kind: 'gathered', e }); });
   thanks().slice(0, 2).forEach((x) => out.push({ k: `th${x.i.id}.${x.p.id}`, kind: 'thank', ...x }));
   staleRequests().slice(0, 2).forEach((r) => out.push({ k: 'r' + r.id, kind: 'stale', r }));
+  { const q = meetNew(); if (q.length) out.push({ k: 'qr' + q[0].id, kind: 'qrnew', cs: q }); }
   const inc = profileToAsk(); if (inc) out.push({ k: 'p' + inc.id, kind: 'profile', c: inc });
   if (reviewDue()) { const n = reviewList().length; if (n) out.push({ k: 'rev', kind: 'review', n }); }
   (S.data.extAsks?.inbox || []).forEach((a) => out.push({ k: 'xa' + a.id, kind: 'extask', a }));
@@ -2827,6 +2901,7 @@ function hoyCard(x) {
   if (x.kind === 'gathering') return card('var(--violet)', `<b>${x.n ? __('Mañana') : __('Hoy')}: ${esc(x.e.title)}</b><br><span class="muted">${__('Van {0} de tu red. Mirá a quién buscar.', x.e.attendees.length)}</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">${__('Ver')}</button>`);
   if (x.kind === 'gathered') return card('var(--violet)', `<b>${__('¿Con quién hablaste en {0}?', esc(x.e.title))}</b><br><span class="muted">${__('Anotalo y armá los seguimientos.')}</span>`, `<button class="btn sm primary" data-go="evento/${x.e.id}">${__('Anotar')}</button>`);
   if (x.kind === 'selfpend') return `<div>${selfPendingCard(x.c)}</div>`;
+  if (x.kind === 'qrnew') return card('var(--teal)', `<b>${__('Te dejaron sus datos con tu QR')}</b><br>${x.cs.slice(0, 6).map((c) => `<span class="clickable" style="text-decoration:underline" data-go="contacto/${c.id}">${esc(c.name)}</span>`).join(', ')}${x.cs.length > 6 ? ' ' + __('y {0} más', x.cs.length - 6) : ''}<br><span class="tiny muted">${__('Quedaron como Conocido. Si alguno es más que eso, subilo, y anotá de qué hablaron mientras te acordás.')}</span>`, `<button class="btn sm" data-act="qrseen" data-id="${x.cs[0].id}">${__('Listo')}</button>`);
   if (x.kind === 'extask') return card('var(--amber)', `<b>${__('{0} te pide que le presentes a {1}', esc(x.a.from), esc(x.a.who.name || __('alguien de tu red')))}</b>${x.a.why ? `<br><span class="muted">${__('Para: {0}', esc(x.a.why))}</span>` : ''}<br><span class="tiny muted">${__('Si decís que sí, la intro queda en Conectar con el link para que {0} decida.', esc(firstName(x.a.who.name || '')))}</span>`, `<button class="btn sm amber" data-act="extaskyes" data-id="${x.a.id}">${__('Presentar')}</button><button class="btn sm" data-act="extaskno" data-id="${x.a.id}">${__('Ahora no')}</button>`);
   if (x.kind === 'thank') return card('var(--green)', `<b>${__('Contale a {0}', esc(x.p.name))}</b><br><span class="muted">${__('Te presentó a {0}, y la intro de {1} con {2} dio fruto.', esc(x.c.name), esc(firstName(x.c.name)), esc(x.other.name))}</span>`, `<button class="btn sm amber" data-act="thank" data-i="${x.i.id}" data-p="${x.p.id}" data-c="${x.c.id}">${__('Agradecerle')}</button><button class="btn sm" data-act="thankdone" data-i="${x.i.id}" data-p="${x.p.id}">${__('Listo')}</button>`);
   if (x.kind === 'stale') { const r = x.r; const who = r.fromId && C(r.fromId) ? C(r.fromId) : null; const name = who ? who.name : r.fromName || '';
@@ -2913,6 +2988,7 @@ function sheetThank(i, p, c) {
   const msg = __('¡Hola {0}! Te quería contar que gracias a que me presentaste a {1}, terminé conectándolo con {2} y salió algo muy bueno. ¡Gracias por eso!', firstName(p.name), c.name, other.name);
   openSheet(`<h2>${__('Contale a {0}', esc(firstName(p.name)))}</h2><p class="sub">${__('A quien te abre puertas le encanta saber que sirvió.')}</p><textarea id="th-msg" style="min-height:90px">${esc(msg)}</textarea>
   <div class="col" style="margin-top:10px"><button class="btn amber full" data-act="wa" data-c="${p.id}" data-src="th-msg">${__('Enviar por WhatsApp')}</button><button class="btn full" data-act="thankdone" data-i="${i.id}" data-p="${p.id}">${__('Ya le conté')}</button><button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
+  S.thankCtx = { i: i.id, p: p.id, names: [c.name, other.name] }; draftMark('th-msg', msg, false);
 }
 // Completar un perfil: dictado o escrito, y Claude lo ordena en ofrece / busca / le interesa
 function sheetProfile(c) {
@@ -3043,6 +3119,44 @@ function sheetAttendees(e) {
   <div class="col" id="att-list" style="gap:0;max-height:40vh;overflow:auto;margin-top:6px">${S.data.contacts.slice().sort((a, b) => (on.has(b.id) - on.has(a.id)) || a.name.localeCompare(b.name)).map((c) => `<label class="check att-row" data-n="${esc(norm(c.name + ' ' + rubrosOf(c).map((r) => r.name).join(' ')))}"><input type="checkbox" class="att-c" value="${c.id}" ${on.has(c.id) ? 'checked' : ''}><span>${esc(c.name)}</span></label>`).join('')}</div>
   <div class="row" style="margin-top:14px"><button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Guardar')}</button></div></form>`);
 }
+// ---------------- tu QR: quien conocés en persona te deja sus datos ----------------
+// Lo escanea con la cámara, completa en su teléfono y queda en tu red. Si hay un evento de hoy (o ayer/mañana), lo
+// anota ahí como alguien con quien hablaste. Mientras está abierto, va mostrando quiénes llegaron.
+const meetEvents = () => S.data.gatherings.filter((e) => e.date && Math.abs(daysUntil(e.date)) <= 1).sort((a, b) => Math.abs(daysUntil(a.date)) - Math.abs(daysUntil(b.date)) || b.id - a.id);
+const meetUrl = (ev) => { const l = S.data.settings?.meetLink; return l && l.enabled ? `${location.origin}/conoceme/${l.token}${ev ? '?e=' + ev.id : ''}` : ''; };
+function sheetMeet(evId) {
+  const l = S.data.settings?.meetLink;
+  if (!l || !l.enabled) return openSheet(`<h2>${__('Tu QR')}</h2><p class="sub">${__('Mostralo cuando conocés a alguien: lo escanea con la cámara, deja sus datos desde su teléfono y queda en tu red, sin que tipees nada. Si estás en un evento, lo anota ahí.')}</p><div class="col"><button class="btn primary full" data-act="meeton">${__('Crear mi QR')}</button><button class="btn full" data-act="close">${__('Cancelar')}</button></div>`);
+  const evs = meetEvents(); const ev = evId === 0 ? null : evs.find((e) => e.id === +evId) || (evId == null ? evs[0] || null : null);
+  const url = meetUrl(ev); const prev = S.meetOpen;
+  openSheet(`<h2>${__('Tu QR')}</h2><p class="sub">${ev ? __('Que lo escaneen con la cámara: quedan en tu red y anotados en {0}.', esc(ev.title)) : __('Que lo escaneen con la cámara: dejan sus datos y quedan en tu red.')}</p>
+  ${evs.length ? `<div class="chips" style="flex-wrap:wrap;padding-bottom:8px">${evs.map((e) => `<button class="chip${ev && ev.id === e.id ? ' on' : ''}" data-act="meetev" data-v="${e.id}">${esc(e.title)}</button>`).join('')}<button class="chip${ev ? '' : ' on'}" data-act="meetev" data-v="0">${__('Sin evento')}</button></div>` : ''}
+  <div id="meet-qr" class="qr-box">${RedQR.svg(url, { label: __('Código QR para dejarte sus datos') })}</div>
+  <div id="meet-got" class="col" style="gap:4px;margin-top:10px" aria-live="polite"></div>
+  <div class="row" style="margin-top:10px"><code class="grow tiny muted" style="word-break:break-all">${esc(url)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(url)}" aria-label="${__('Compartir link')}">${I.copy}</button></div>
+  <div class="col" style="margin-top:12px"><button class="btn full" data-act="close">${__('Listo')}</button></div>`);
+  S.meetOpen = { ev: ev ? ev.id : 0, after: prev ? prev.after : null, got: prev ? prev.got : [] };
+  meetGot(); meetPoll();
+}
+function meetGot() {
+  const box = document.getElementById('meet-got'); const m = S.meetOpen; if (!box || !m) return;
+  box.innerHTML = m.got.map((p) => `<div class="row small" style="gap:6px;color:var(--green)">${sv('<path d="M5 12l5 5L20 7"/>', 16)}<span>${__('{0} te dejó sus datos', esc(p.name))}</span></div>`).join('');
+}
+async function meetPoll() {
+  clearTimeout(S.meetT); const m = S.meetOpen; if (!m) return;
+  if (!document.getElementById('meet-qr')) { S.meetOpen = null; return; } // se cerró
+  if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+    try {
+      const r = await api('GET', '/api/meet/recent' + (m.after != null ? '?after=' + m.after : ''));
+      if (S.meetOpen !== m) return;
+      if (m.after == null) m.after = r.last; else { m.after = r.last; const fresh = r.people.filter((p) => !m.got.some((x) => x.id === p.id)); fresh.forEach((p) => { m.got.push(p); toast(__('{0} te dejó sus datos', p.name)); }); meetGot(); if (fresh.length) reload().then(render).catch(() => {}); } // la pantalla de abajo (Hoy, el evento) ya los muestra
+    } catch (_) { /* sin conexión: sigue mostrando el QR */ }
+  }
+  S.meetT = setTimeout(meetPoll, 5000);
+}
+// Hoy: los que llegaron por el QR en los últimos días, para completarlos (cercanía, notas)
+const QR_SEEN = 'red.qrseen';
+const meetNew = () => S.data.contacts.filter((c) => c.source === 'qr' && c.metAt && daysSince(c.metAt) <= 3 && c.id > (+LS.get(QR_SEEN, 0) || 0)).sort((a, b) => b.id - a.id);
 function vEventos() {
   const d0 = today(); const all = S.data.gatherings.slice().sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   const up = all.filter((e) => (e.date || '') >= d0), past = all.filter((e) => (e.date || '') < d0).reverse();
@@ -3058,6 +3172,7 @@ function vEvento(id) {
   const met = new Set(e.met || []), fol = new Set(e.followed || []); const un = (S.evUnmatched || {})[e.id] || [];
   let b = header(esc(e.title), `<button class="btn sm" data-act="gathedit" data-id="${e.id}">${__('Editar')}</button>`);
   b += `<div class="small muted" style="margin-bottom:8px">${fmtDate(e.date)}${e.place ? ' · ' + esc(e.place) : ''}${e.notes ? ' · ' + esc(e.notes) : ''}</div>`;
+  if (e.date && Math.abs(daysUntil(e.date)) <= 1) b += `<button class="btn full" style="margin-bottom:10px" data-act="meet" data-id="${e.id}">${I.qr} ${__('Mostrar mi QR: que te dejen sus datos')}</button>`;
   b += `<div class="sec-row"><div class="section">${__('Van de tu red · {0}', att.length)}</div><button class="btn sm" data-act="gathatt" data-id="${e.id}">${__('+ Agregar')}</button></div>`;
   b += att.length ? `<div class="tags">${att.map((c) => `<span class="person clickable" data-go="contacto/${c.id}">${av(c, 'sm')}${esc(c.name)}</span>`).join('')}</div>` : `<div class="small muted">${__('Agregá quiénes van (o pegá la lista de asistentes).')}</div>`;
   if (un.length) b += `<div class="card col" style="margin-top:8px;gap:6px"><div class="small">${__('No están en tu red: {0}', esc(un.join(', ')))}</div><div><button class="btn sm" data-act="gathcreate" data-id="${e.id}">${__('Agregarlos como contactos')}</button></div></div>`;
@@ -3310,7 +3425,8 @@ function adminCards(which) {
   <details><summary class="small b" style="cursor:pointer">${__('Cómo conectarlo en la app de Claude')}</summary><ol class="small" style="line-height:1.6;padding-left:18px;color:var(--tx2)"><li>${__('Tocá <b>+ Conectar Claude</b> y copiá la dirección.')}</li><li>${__('En Claude (claude.ai o la app de escritorio): <b>Configuración → Conectores → Agregar conector personalizado</b>.')}</li><li>${__('Nombre: <i>Red</i>. En la URL pegá la dirección y guardá. No hace falta completar nada de OAuth.')}</li><li>${__('En un chat, activá el conector Red y pedile lo que necesites. En el teléfono aparece solo una vez que lo agregaste desde la web.')}</li></ol></details>
   <details><summary class="small b" style="cursor:pointer">${__('Cómo conectarlo en Claude Code')}</summary><div class="small" style="line-height:1.6;color:var(--tx2)">${__('En la terminal, con la dirección que copiaste:')}<br><code style="word-break:break-all">${__('claude mcp add --transport http red {0}', esc(url || origin + '/mcp/red_…'))}</code></div></details></div>`; return b; }
   // Link de pedidos
-  if (which === 'links') { const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : ''; const xlink = rl ? `${origin}/conocidos/${rl.token}` : '';
+  if (which === 'links') { const rl = st.requestLink; const link = rl ? `${origin}/pedir/${rl.token}` : ''; const xlink = rl ? `${origin}/conocidos/${rl.token}` : ''; const ml = st.meetLink;
+  b += `<div class="section">${__('Tu QR para conocer gente')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Cuando conocés a alguien en persona, lo escanea y deja sus datos desde su teléfono. Queda en tu red como Conocido; si ya lo tenías, lo que contó espera tu OK. También está en el + y en cada evento del día.')}</div>${ml && ml.enabled ? `<div class="row"><button class="btn sm primary" data-act="meet">${__('Mostrar mi QR')}</button><button class="btn sm" data-act="meetlink" data-v="new">${__('Generar otro (el anterior deja de andar)')}</button><button class="btn sm danger" data-act="meetlink" data-v="off">${__('Desactivar')}</button></div>` : `<button class="btn" data-act="meetlink" data-v="${ml ? 'on' : 'new'}">${ml ? __('Activar el QR') : __('Crear mi QR')}</button>`}</div>`;
   b += `<div class="section">${__('Link para que te pidan intros')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('Pasale este link a quien quieras: completa qué necesita y el pedido te cae en Conectar.')}</div>${rl && rl.enabled ? `<div class="row"><code class="grow small" style="word-break:break-all">${esc(link)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(link)}" aria-label="${__('Compartir link')}">${I.copy}</button></div><div class="row"><button class="btn sm" data-act="reqlink" data-v="new">${__('Generar otro (el anterior deja de andar)')}</button><button class="btn sm danger" data-act="reqlink" data-v="off">${__('Desactivar')}</button></div>` : `<button class="btn" data-act="reqlink" data-v="${rl ? 'on' : 'new'}">${rl ? __('Activar el link') : __('Crear mi link')}</button>`}</div>`;
   if (rl && rl.enabled) b += `<div class="card col"><div class="small" style="line-height:1.45">${__('<b>¿A quién me podrías presentar?</b> Con este otro link tu gente te cuenta a quién conoce que te pueda servir (solo qué hace y qué es suyo). Te llega a Hoy para confirmarlo.')}</div><div class="row"><code class="grow small" style="word-break:break-all">${esc(xlink)}</code><button class="icon-btn" style="width:36px;height:36px" data-act="sharelink" data-v="${esc(xlink)}" aria-label="${__('Compartir link de conocidos')}">${I.copy}</button></div></div>`; return b; }
   // Seguridad
@@ -3492,8 +3608,8 @@ function fillProfile(r) {
   [['pf-city', r.city], ['pf-country', r.country]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v && !el2.value) el2.value = v; });
   const rb = document.getElementById('pf-rub'); if (rb && r.rubro && !rb.value) { rb.value = r.rubro; const pr = document.getElementById('pf-role'); pr.value = r.role || pr.value; }
 }
-function fillReconnect(r) { if (r.message) document.getElementById('rc-msg').value = r.message; if (r.why) document.getElementById('rc-why').textContent = r.why; }
-function fillIntro(r) { [['ia-a', r.toA], ['ia-b', r.toB], ['ia-g', r.group]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v) el2.value = v; }); }
+function fillReconnect(r) { if (r.message) { document.getElementById('rc-msg').value = r.message; draftMark('rc-msg', r.message, true); } if (r.why) document.getElementById('rc-why').textContent = r.why; }
+function fillIntro(r) { [['ia-a', r.toA], ['ia-b', r.toB], ['ia-g', r.group]].forEach(([id, v]) => { const el2 = document.getElementById(id); if (el2 && v) { el2.value = v; draftMark(id, v, true); } }); }
 function showBrief(txt, cls) { const box = document.getElementById('brief-box'); if (box) { box.className = cls; box.textContent = txt; } }
 function readTableOpts() {
   const o = S.tableOpts || { rubros: [], tags: [], cities: [] };
@@ -3591,6 +3707,9 @@ document.addEventListener('click', async (e) => {
     case 'newtrip': closeSheet(); return sheetTrip();
     case 'tripedit': return sheetTrip(S.data.trips.find((x) => x.id === +d.id) || {});
     case 'newgathering': closeSheet(); return sheetGathering();
+    case 'meet': closeSheet(); return sheetMeet(d.id ? +d.id : undefined);
+    case 'meetev': return sheetMeet(+d.v);
+    case 'qrseen': LS.set(QR_SEEN, +d.id); return render();
     case 'gathedit': return sheetGathering(S.data.gatherings.find((x) => x.id === +d.id) || {});
     case 'gathatt': { const e = S.data.gatherings.find((x) => x.id === +d.id); if (e) sheetAttendees(e); return; }
     case 'tripwrite': return sheetReconnect(+d.id, { msg: d.msg, why: d.why });
@@ -3650,6 +3769,7 @@ document.addEventListener('click', async (e) => {
     case 'selmode': S.sel = S.sel ? null : new Set(); return render();
     case 'selt': { const id = +d.id; S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); return drawResults(); }
     case 'selall': { const ids = S.lastList || []; const all = ids.length && ids.every((x) => S.sel.has(x)); ids.forEach((x) => (all ? S.sel.delete(x) : S.sel.add(x))); return drawResults(); }
+    case 'stylelearn': { const on = el.checked; if (!on && (S.data.settings.styleCount || 0) && !confirm(__('Se borran los ejemplos que ya aprendió. ¿Apagar?'))) { el.checked = true; return; } api('PUT', '/api/settings', { styleLearn: on }).then(() => { S.data.settings.styleLearn = on; if (!on) S.data.settings.styleCount = 0; toast(on ? __('Claude aprende de cómo corregís los mensajes') : __('Listo: no aprende más y se borró lo aprendido')); render(); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'ainotes': { const on = el.checked; api('PUT', '/api/settings', { aiNotes: on }).then(() => { S.data.settings.aiNotes = on; toast(on ? __('Claude ve tus notas') : __('Tus notas ya no se comparten con Claude')); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'vcard': {
       const c = C(+d.id); if (!c) return; const vcf = K.buildVcard(c); const fname = (c.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Za-z0-9 ._-]+/g, '').trim() || 'contacto') + '.vcf'; // sin acentos: algunos navegadores ignoran el nombre si los tiene
@@ -3701,6 +3821,7 @@ document.addEventListener('click', async (e) => {
     case 'inboxopen': return openInbox(S.data.inboxs.find((x) => x.id === +d.id));
     case 'wa': {
       const text = document.getElementById(d.src).value; const c = C(d.c);
+      if (d.c) sentStart(d.src, +d.c, text, d.mark);
       if (d.mark && S.introCtx) { const x = S.introCtx; const i = introFor(x.a, x.b); const patch = { [d.mark + 'Asked']: true, [d.mark + 'AskedAt']: today() }; (i ? save('intro', { ...i, ...patch }).then((r) => Object.assign(i, r)) : save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', ...patch }).then((r) => S.data.intros.push(r))).then(() => setTimeout(() => sheetIntro({ a: x.a, b: x.b, t: x.t, why: x.why, req: x.req }), 600)).catch((e) => toast(e.message)); }
       if (!d.c && navigator.share) { navigator.share({ text }).catch(() => {}); return; }
       if (!d.c) { navigator.clipboard?.writeText(text); toast(__('Copiado')); return; }
@@ -3785,7 +3906,7 @@ document.addEventListener('click', async (e) => {
         if (names.length) { const r = await api('POST', '/api/contacts/bulk', { contacts: names.map((n) => ({ name: n, closeness: 1, metAt: e.date || today(), notes: __('Del evento: {0}', e.title) })) }); S.data.contacts.push(...r.created); made.push(...r.created.map((c) => c.id)); }
         Object.assign(e, await save('gathering', { ...e, attendees: [...new Set([...(e.attendees || []), ...made])] })); S.evUnmatched = { ...(S.evUnmatched || {}), [e.id]: [] }; invalidate(); toast(__('{0} contacto{1} nuevo{2}', made.length, made.length === 1 ? '' : 's', made.length === 1 ? '' : 's')); render(); break;
       }
-      case 'thankdone': { const i = S.data.intros.find((x) => x.id === +d.i); if (!i) return; Object.assign(i, await save('intro', { ...i, thanked: [...new Set([...(i.thanked || []), +d.p])] })); closeSheet(); toast(__('Bien ahí')); render(); break; }
+      case 'thankdone': { const i = S.data.intros.find((x) => x.id === +d.i); if (!i) return; sentClear(+d.p); Object.assign(i, await save('intro', { ...i, thanked: [...new Set([...(i.thanked || []), +d.p])] })); closeSheet(); toast(__('Bien ahí')); render(); break; }
       case 'stalekeep': { const r = S.data.requests.find((x) => x.id === +d.id); Object.assign(r, await save('request', { ...r, checkedAt: today() })); toast(__('Te pregunto de nuevo en dos semanas')); render(); break; }
       case 'profileskip': { const c = C(+d.id); Object.assign(c, await save('contact', { ...c, profileAskedAt: today() })); render(); break; }
       case 'profai': {
@@ -3813,12 +3934,11 @@ document.addEventListener('click', async (e) => {
       case 'askoutcome': { const i = S.data.intros.find((x) => x.id === +d.id); if (i) await sheetAskOutcome(i); break; }
       case 'snooze': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, followupSnooze: today() })); render(); toast(__('Te pregunto en dos semanas')); break; }
       case 'rcai': { const id = +d.id; await aiJob('reconnect', '/api/ai/reconnect', { contactId: id, reason: d.reason || '' }, { id, o: S.rcOpen?.id === id ? S.rcOpen.o : { reason: d.reason || '' } }, { key: 'rc:' + id, btn: `[data-act="rcai"][data-id="${id}"]` }); break; }
-      case 'rcdone': { if (d.gather) { const e = S.data.gatherings.find((x) => x.id === +d.gather); if (e) Object.assign(e, await save('gathering', { ...e, followed: [...new Set([...(e.followed || []), +d.id])] })); }
-        if (d.task) { const t = S.data.tasks.find((x) => x.id === +d.task); if (t && !t.done) Object.assign(t, await save('task', { ...t, done: true, doneAt: today() })); } S.data.interactions.push(await save('interaction', { date: today(), contactIds: [+d.id], summary: __('Le escribí: ') + document.getElementById('rc-msg').value.slice(0, 140), pending: '' }));
-        { const R0 = LS.get('red.ronda', null); if (R0 && R0.ids.includes(+d.id)) { R0.sent = { ...R0.sent, [d.id]: today() }; rondaSave(R0); } } closeSheet(); toast(__('Registrado')); render(); break; }
+      case 'rcdone': { const text = document.getElementById('rc-msg').value; styleLearn('rc-msg', text, [+d.id]); sentClear(+d.id);
+        await wroteLog(+d.id, text, { taskId: +d.task || 0, gatherId: +d.gather || 0 }); closeSheet(); toast(__('Registrado')); render(); break; }
       case 'introst': { const i = S.data.intros.find((x) => x.id === +d.id); Object.assign(i, await save('intro', { ...i, status: d.v, ...(d.v === 'dio_fruto' ? { fruitAt: today(), ...(!i.tokens ? { tokens: pairTokens(i.a, i.b) } : {}) } : {}) })); render(); if (d.v === 'dio_fruto') sheetValue(i); break; }
       case 'introasked': case 'introok': {
-        const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b);
+        const x = S.introCtx; if (!x) return; let i = introFor(x.a, x.b); sentClear(x[d.side]);
         const patch = a === 'introasked' ? { [d.side + 'Asked']: true, [d.side + 'AskedAt']: today() } : { [d.side + 'Ok']: d.v === '1', [d.side + 'Asked']: true };
         if (i) Object.assign(i, await save('intro', { ...i, ...patch }));
         else S.data.intros.push(await save('intro', { a: x.a, b: x.b, type: x.t, reason: x.why, date: today(), status: 'consultando', askedAt: today(), ...patch }));
@@ -3919,6 +4039,11 @@ document.addEventListener('click', async (e) => {
       case 'toknew': { const r = await api('POST', '/api/tokens', { name: d.v }); S.newToken = r.token; await loadAdmin(); render(); break; }
       case 'tokdel': if (!confirm(__('¿Revocar este token? Los atajos que lo usen dejan de andar.'))) return; await api('DELETE', '/api/tokens/' + d.id); S.newToken = null; S.newMcp = null; await loadAdmin(); render(); break;
       case 'reqlink': await api('PUT', '/api/settings', { requestLink: d.v === 'new' ? 'new' : d.v === 'on' }); await reload(); render(); break;
+      case 'styleview': { const r = await api('GET', '/api/style'); const kinds = { reconnect: __('Retomar contacto'), intro: __('Intro'), thank: __('Agradecer'), other: __('Mensaje') };
+        openSheet(`<h2>${__('Cómo escribís')}</h2><p class="sub">${__('Lo que cambiaste antes de mandar. Claude ve los últimos {0} como ejemplo de tu estilo al redactar.', 6)}</p>${(r.samples || []).map((x) => `<div class="card col" style="gap:6px"><div class="tiny muted">${esc(kinds[x.kind] || kinds.other)} · ${fmtDate(x.at)}${x.ai ? ' · ' + __('borrador de Claude') : ''}</div><div class="small muted" style="text-decoration:line-through;line-height:1.45">${esc(x.draft)}</div><div class="small" style="line-height:1.45">${esc(x.final)}</div></div>`).join('') || `<div class="empty">${__('Todavía no hay ejemplos.')}</div>`}<div class="col" style="margin-top:12px"><button class="btn danger full" data-act="styleforget">${__('Olvidar mi estilo')}</button><button class="btn full" data-act="close">${__('Cerrar')}</button></div>`); break; }
+      case 'styleforget': if (!confirm(__('¿Borrar los ejemplos de cómo escribís?'))) break; await api('DELETE', '/api/style'); S.data.settings.styleCount = 0; closeSheet(); toast(__('Listo: se borró lo aprendido')); render(); break;
+      case 'meeton': await api('PUT', '/api/settings', { meetLink: true }); await reload(); sheetMeet(); break;
+      case 'meetlink': await api('PUT', '/api/settings', { meetLink: d.v === 'new' ? 'new' : d.v === 'on' }); await reload(); render(); if (d.v === 'new') toast(__('QR nuevo: el anterior ya no anda')); break;
       case 'pkadd': await registerPasskey(); await loadAdmin(); toast(__('Face ID activado en este dispositivo')); render(); break;
       case 'pkdel': if (!confirm(__('¿Quitar este acceso?'))) return; await api('DELETE', '/api/passkeys/' + d.id); await loadAdmin(); render(); break;
       case 'pklogin': await loginPasskey(); await boot(); break;
@@ -4130,6 +4255,7 @@ async function boot() {
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render(); resumeJobs();
+  setTimeout(sentShow, 800); // volvió de WhatsApp y el teléfono había cerrado la app
   if (typeof askVig === 'function') askVig(me); // ext.js: una pregunta pendiente para invitados
 }
 // Chat compartido desde WhatsApp mientras no había conexión (lo guardó el service worker)

@@ -476,6 +476,69 @@ app.post('/api/public/request/:token', asTenant(byRequestLink, async (req, res, 
   } catch (e) { next(e); }
 }));
 
+// ---------- tu QR: quien te conoce en persona te deja sus datos ----------
+// Un link propio (aparte del de pedidos: se muestra en persona y se puede cortar sin tocar el otro). Lo que llega se
+// guarda como contacto nuevo; si ya lo tenías (mismo teléfono o mail), lo que contó queda para que digas si lo usás, como
+// con su ficha: cualquiera que sepa un teléfono podría hacerse pasar por esa persona.
+async function meetLink() { return (await getSetting('meetLink')) || null; }
+const byMeetLink = async (req) => { const l = await meetLink(); return !!(l && l.enabled && safeEq(req.params.token, l.token)); };
+const MEET_DAY_MAX = 80; // contactos por día que puede crear el QR de una red (lo frena si alguien lo publica)
+// El evento del QR: solo si es de esa red y es de hoy, ayer o mañana (no deja anotar gente en eventos viejos)
+async function meetEvent(id) {
+  if (!/^\d{1,12}$/.test(String(id || ''))) return null;
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='gathering' AND id=$1`, [+id]); const e = rows[0]; if (!e || !e.data.date) return null;
+  return Math.abs(daysSince(e.data.date)) <= 1 ? { id: e.id, ...e.data } : null;
+}
+app.get('/conoceme/:token', asTenant(byMeetLink, async (req, res, next) => {
+  try { if (!(await byMeetLink(req))) return res.status(404).send(req.__('Este link no existe o fue desactivado.')); res.sendFile(path.join(__dirname, 'public', 'conoceme.html')); } catch (e) { next(e); }
+}));
+app.get('/api/public/meet/:token', asTenant(byMeetLink, async (req, res, next) => {
+  try {
+    if (!(await byMeetLink(req))) return res.status(404).json({ error: 'Link inválido' });
+    const ev = await meetEvent(req.query.e);
+    res.json({ from: (await getSetting('myName')) || '', event: ev ? ev.title || '' : '' });
+  } catch (e) { next(e); }
+}));
+app.post('/api/public/meet/:token', asTenant(byMeetLink, async (req, res, next) => {
+  try {
+    if (limited(req, 'meet', 10, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    if (!(await byMeetLink(req))) return res.status(404).json({ error: 'Link inválido' });
+    const b = req.body || {}; if (b.website) return res.json({ ok: true }); // trampa para bots
+    const name = String(b.name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const phone = String(b.phone || '').trim().slice(0, 40), email = String(b.email || '').trim().toLowerCase().slice(0, 160);
+    const linkedin = String(b.linkedin || '').trim().slice(0, 200);
+    if (!name) return res.status(400).json({ error: 'Completá tu nombre' });
+    const pd = core.digits(phone); const mailOk = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
+    if (pd.length < 6 && !mailOk) return res.status(400).json({ error: 'Dejá un teléfono o un mail para que te pueda escribir' });
+    const today = localDate();
+    const { rows: nToday } = await pool.query(`SELECT count(*)::int AS n FROM items WHERE kind='contact' AND data->>'source'='qr' AND data->>'metAt'=$1`, [today]);
+    if (nToday[0].n >= MEET_DAY_MAX) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+    const profile = lib.cleanSelf(b); const at = new Date().toISOString();
+    const ev = await meetEvent(b.e); const tr = i18n.to(await langNow()); // lo que queda guardado, en el idioma de quien tiene la red
+    const { contact: cs } = await loadAll();
+    // ya lo tenías: por teléfono (los últimos 10 dígitos, como con la ficha) o por mail. El nombre solo no alcanza.
+    const match = cs.find((c) => (pd.length >= 10 && core.phonesOf(c).some((p) => p.length >= 10 && p.slice(-10) === pd.slice(-10))) || (mailOk && core.emailsOf(c).includes(email)));
+    let id;
+    if (match) {
+      id = match.id;
+      const { rows } = await pool.query(`SELECT id, data FROM items WHERE id=$1 AND kind='contact'`, [id]);
+      if (rows[0] && (profile.canHelp || profile.seeks || profile.role || profile.company || profile.city)) await offerSelfTo(rows[0], profile, at);
+    } else {
+      const methods = [...(pd.length >= 6 ? [{ type: 'whatsapp', value: phone }] : []), ...(mailOk ? [{ type: 'email', value: email }] : []), ...(/linkedin\.com\//i.test(linkedin) ? [{ type: 'linkedin', value: linkedin }] : [])];
+      const base = { name, rubros: [], methods, ...core.legacyFields(methods), closeness: 2, metAt: today, source: 'qr', notes: ev ? tr('Lo conocí en {0}.', ev.title || '') : '', tags: [], canHelp: '', seeks: '', interests: '', city: '', country: '', company: '' };
+      const data = lib.applySelf(base, profile, at, () => '') || base; // lo contó la persona: queda como su ficha (y al día)
+      id = (await insert('contact', data)).id;
+      scheduleTagging();
+    }
+    await insert('interaction', { date: today, contactIds: [id], summary: ev ? tr('En {0}', ev.title || '') : tr('Nos conocimos: me dejó sus datos con el QR'), pending: '', source: 'qr' });
+    if (ev) { // queda entre los que fueron y con quienes hablaste: así el evento te arma el seguimiento
+      const { rows } = await pool.query(`SELECT data FROM items WHERE kind='gathering' AND id=$1`, [ev.id]); const g = rows[0]?.data;
+      if (g) await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='gathering'`, [ev.id, { ...g, attendees: [...new Set([...(g.attendees || []), id])], met: [...new Set([...(g.met || []), id])] }]);
+    }
+    pushAll({ title: tx('{0} te dejó sus datos', name.split(/\s+/)[0]), body: [profile.role, profile.company, ev ? ev.title : ''].filter(Boolean).join(' · ').slice(0, 140) || name, url: '/#/contacto/' + id, tag: 'meet-' + id }).catch(() => {});
+    res.json({ ok: true }); // sin decir si ya estaba en tu red
+  } catch (e) { next(e); }
+}));
 
 // ---------- usuarios e invitaciones ----------
 // Cada invitado es una fila kind='user' en public (nombre, mail, contraseña con scrypt, estado) y tiene su red en el esquema u<id>.
@@ -1820,8 +1883,8 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats']); // de una sola consulta
-    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, requestLink: await requestLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true };
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples']); // de una sola consulta
+    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -2041,6 +2104,47 @@ async function collectiveStats() {
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const cleanSig = (g) => { if (!g || typeof g !== 'object') return null; const out = {}; for (const k of ['v', 'biz', 'soft', 'ai', 'cl', 'fr', 'cm', 'sg', 'sc', 'ob', 'co', 'mo', 'fa', 'ac', 'pf', 'pa', 'ex']) { if (g[k] == null) { if (k === 'co' || k === 'ac') out[k] = null; continue; } const n = +g[k]; if (Number.isFinite(n)) out[k] = Math.round(Math.min(1000, Math.max(-1000, n)) * 100) / 100; } return out; };
 
+// ---------- cómo escribís: lo que corregís de los borradores antes de mandarlos ----------
+// Cuando mandás un mensaje que la app (o Claude) te dejó listo y lo cambiaste, queda el par borrador → lo que mandaste,
+// sin nombres, links, teléfonos ni mails. Claude los ve como ejemplos de tu estilo al redactar (no su contenido).
+// Nunca de un contacto privado. Se apaga y se borra en Ajustes → IA y privacidad.
+const STYLE_MAX = 12, STYLE_SHOWN = 6;
+const styleScrub = lib.styleScrub;
+async function styleSamples() { return (await getSetting('styleLearn')) === false ? [] : (await getSetting('styleSamples')) || []; }
+// El bloque para el prompt de sistema (vacío si no hay ejemplos o lo apagaste)
+async function styleBlock(when = '') {
+  const xs = (await styleSamples()).slice(0, STYLE_SHOWN); if (!xs.length) return '';
+  return '\n\nCÓMO ESCRIBE EL USUARIO: así corrigió borradores antes de mandarlos. ' + when + 'Imitá su estilo (largo, saludo, tono, puntuación, emojis, despedida), no el contenido. [nombre] es el nombre de la persona.\n' + xs.map((x) => `Borrador: «${x.draft}»\nLo mandó así: «${x.final}»`).join('\n\n');
+}
+app.post('/api/style', async (req, res, next) => {
+  try {
+    if ((await getSetting('styleLearn')) === false) return res.json({ ok: true, skipped: true });
+    const b = req.body || {}; const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Boolean).slice(0, 4);
+    const { contact: cs } = await loadAll(); const who = ids.map((id) => cs.find((c) => c.id === id)).filter(Boolean);
+    if (who.some((c) => c.private)) return res.json({ ok: true, skipped: true }); // lo de un privado no va a Claude, tampoco así
+    const names = [...who.map((c) => c.name), ...(Array.isArray(b.names) ? b.names.map(String).slice(0, 4) : [])];
+    const draft = styleScrub(b.draft, names), final = styleScrub(b.final, names);
+    if (!draft || !final || core.norm(draft) === core.norm(final) || final.length < 8) return res.json({ ok: true, skipped: true });
+    const kind = ['reconnect', 'intro', 'thank', 'other'].includes(b.kind) ? b.kind : 'other';
+    const prev = (await getSetting('styleSamples')) || [];
+    await setSetting('styleSamples', [{ kind, ai: !!b.ai, draft, final, at: localDate() }, ...prev.filter((x) => core.norm(x.final) !== core.norm(final))].slice(0, STYLE_MAX));
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.get('/api/style', async (req, res, next) => { try { res.json({ on: (await getSetting('styleLearn')) !== false, samples: (await getSetting('styleSamples')) || [] }); } catch (e) { next(e); } });
+app.delete('/api/style', async (req, res, next) => { try { await setSetting('styleSamples', []); res.json({ ok: true }); } catch (e) { next(e); } });
+// Mientras mostrás tu QR: quiénes te dejaron sus datos desde que lo abriste (sin after: hasta dónde va la cuenta)
+app.get('/api/meet/recent', async (req, res, next) => {
+  try {
+    const after = Math.max(0, Math.trunc(+req.query.after) || 0);
+    const { rows } = await pool.query(`SELECT id, data->'contactIds' AS ids FROM items WHERE kind='interaction' AND data->>'source'='qr' AND id > $1 ORDER BY id DESC LIMIT 30`, [after]);
+    const last = rows[0]?.id || after;
+    if (!req.query.after) return res.json({ last: (await pool.query(`SELECT COALESCE(max(id), 0)::int AS m FROM items WHERE kind='interaction' AND data->>'source'='qr'`)).rows[0].m, people: [] });
+    const ids = [...new Set(rows.flatMap((r) => (Array.isArray(r.ids) ? r.ids : []).map(Number)))];
+    const { rows: cs } = ids.length ? await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt')`, [ids]) : { rows: [] };
+    res.json({ last, people: ids.map((id) => cs.find((c) => c.id === id)).filter(Boolean).map((c) => ({ id: c.id, name: c.name })) });
+  } catch (e) { next(e); }
+});
 app.put('/api/settings', async (req, res, next) => {
   try {
     if ('about' in req.body) await setSetting('about', String(req.body.about || '').slice(0, 2000));
@@ -2050,9 +2154,11 @@ app.put('/api/settings', async (req, res, next) => {
     if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
+    if ('styleLearn' in req.body) { await setSetting('styleLearn', !!req.body.styleLearn); if (!req.body.styleLearn) await setSetting('styleSamples', []); } // apagarlo también borra lo aprendido
     if ('myName' in req.body) { const prev = await getSetting('myName'); const v = String(req.body.myName || '').trim().slice(0, 80); await setSetting('myName', v); if (isAdmin() && v && v !== prev) await syncHostCards(prev || ''); }
     if ('reviewAt' in req.body) await setSetting('reviewAt', /^\d{4}-\d{2}-\d{2}$/.test(req.body.reviewAt) ? req.body.reviewAt : localDate());
     if ('requestLink' in req.body) { const cur = await requestLink(); const want = req.body.requestLink; await setSetting('requestLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
+    if ('meetLink' in req.body) { const cur = await meetLink(); const want = req.body.meetLink; await setSetting('meetLink', want === 'new' || (!cur && want) ? { token: crypto.randomBytes(12).toString('base64url'), enabled: true } : cur ? { ...cur, enabled: !!want } : null); }
     if ('sugLevel' in req.body && ['estricta', 'normal', 'amplia'].includes(req.body.sugLevel)) await setSetting('sugLevel', req.body.sugLevel);
     if ('cadences' in req.body) { const c = req.body.cadences && typeof req.body.cadences === 'object' ? req.body.cadences : {}; await setSetting('cadences', Object.fromEntries([1, 2, 3, 4, 5].map((k) => [k, core.cadenceDays(c[k])]).filter((x) => x[1]))); }
     if ('shareStats' in req.body) { await setSetting('shareStats', req.body.shareStats === true); collCache.at = 0; }
@@ -2723,7 +2829,7 @@ app.post('/api/ai/agent', async (req, res, next) => {
     const d = await aiData(); const ctx = (await focusContext(d, [], { intros: true })).split(CTX_SPLIT)[0];
     const day = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: lib.APP_TZ }).format(new Date());
     const sugs = appSuggestions(req.body.sugs, d); // cambian más seguido que la red: van después de la marca de cache
-    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.${sugs ? '\n\n' + sugs : ''}` }];
+    const system = [{ type: 'text', text: 'DATOS DE LA RED DEL USUARIO:\n' + ctx, cache_control: { type: 'ephemeral' } }, { type: 'text', text: `${AGENT_SYS}\nHoy es ${day} ${localDate()}.${sugs ? '\n\n' + sugs : ''}${await styleBlock('Cuando le redactes un mensaje para que mande a alguien (no en tus respuestas): ')}` }];
     const messages = [...history, { role: 'user', content: msg }];
     const pending = new Map(); const env = await toolEnv({ dry: true, pending, refs: refsFrom(req.body.refs) });
     let seq = Math.max(0, Math.trunc(+req.body.seq) || 0); const actions = []; const said = []; let cut = false;
@@ -2886,7 +2992,7 @@ app.post('/api/ai/intro', async (req, res, next) => {
     if (a0.private || b0.private) throw PRIVATE_ERR();
     const d = await aiView(all); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const a = d.contact.find((x) => x.id === a0.id), b = d.contact.find((x) => x.id === b0.id);
-    const out = await claudeJson(SYS_BASE + ' Escribís mensajes de WhatsApp naturales, cálidos y cortos, como los escribiría el usuario (tuteo/voseo rioplatense, sin emojis exagerados).',
+    const out = await claudeJson(SYS_BASE + ' Escribís mensajes de WhatsApp naturales, cálidos y cortos, como los escribiría el usuario (tuteo/voseo rioplatense, sin emojis exagerados).' + (await styleBlock()),
       `Quiero presentar a:
 A: ${profile(a, names)}
 B: ${profile(b, names)}
@@ -2966,7 +3072,7 @@ app.post('/api/ai/reconnect', async (req, res, next) => {
     const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
     const hist = d.interaction.filter((i) => (i.contactIds || []).includes(id)).sort((a, b) => (b.date || '').localeCompare(a.date || '')).slice(0, 6);
     const ctx = await focusContext(d, shortlistPerson(d, id));
-    const out = await claudeJson(SYS_BASE + ' Ayudás a retomar contacto con alguien con quien hace rato no se habla, sin que suene forzado. Mejor si el mensaje aporta algo (una intro, un dato, una ayuda con lo que busca) en lugar de solo "¿cómo andás?".',
+    const out = await claudeJson(SYS_BASE + ' Ayudás a retomar contacto con alguien con quien hace rato no se habla, sin que suene forzado. Mejor si el mensaje aporta algo (una intro, un dato, una ayuda con lo que busca) en lugar de solo "¿cómo andás?".' + (await styleBlock()),
       `${ctx}
 
 PERSONA: ${profile(c, names)}

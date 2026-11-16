@@ -79,7 +79,7 @@ const mock = http.createServer((req, res) => {
     }
     if (bm) return json(batches.has(bm[1]) ? { id: bm[1], processing_status: 'ended' } : { error: { message: 'no existe' } }, batches.has(bm[1]) ? 200 : 404);
     const j = JSON.parse(b || '{}'); const lastMsg = (j.messages || []).at(-1);
-    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
+    calls.push({ kind: 'message', sys: j.tools ? JSON.stringify(j.system) : '', allSys: typeof j.system === 'string' ? j.system : JSON.stringify(j.system || ''), model: j.model, tools: !!j.tools, effort: j.output_config?.effort, cached: Array.isArray(lastMsg?.content) && !!lastMsg.content.at(-1).cache_control, marks: JSON.stringify(j.messages || []).split('cache_control').length - 1, body: b });
     // API sobrecargada una vez: el servidor tiene que reintentar solo
     // se cae después de proponer: el copiloto tiene que devolver lo que alcanzó a armar
     if (j.tools && /\(cortar\)/.test(JSON.stringify(j.messages || '')) && /tool_result/.test(JSON.stringify(j.messages.at(-1) || ''))) return json({ type: 'error', error: { type: 'api_error', message: 'Internal' } }, 500);
@@ -1221,6 +1221,83 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     { const dd = await p.evaluate(() => fetch('/api/all').then((r) => r.json())); const z = dd.contacts.find((c) => c.name === 'Zoe Recién'); const it = z && dd.interactions.find((i) => (i.contactIds || []).includes(z.id));
       ok(z && it && it.summary === 'Café en el centro' && it.date === days(-1), 'encuentro con alguien nuevo: se crea el contacto y queda el encuentro de ayer');
       ok(z && (await p.evaluate(() => location.hash)) === '#/contacto/' + z.id && await p.locator('.add-row [data-act=addfavor]').count() === 1 && await p.locator('[data-act=xinvite]').count() === 1, 'la ficha nueva junta lo vacío en "Sumar a la ficha" y ya ofrece invitar'); }
+
+    console.log('¿Lo mandaste? y cómo escribís');
+    { const tap = (attrs) => p.evaluate((a) => { const b = document.createElement('button'); Object.entries(a).forEach(([k, v]) => b.setAttribute('data-' + k, v)); b.style.display = 'none'; document.body.appendChild(b); b.click(); b.remove(); }, attrs);
+      await p.goto(U + '#/hoy'); await wait(600);
+      await p.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+      const back = async () => { await wait(1700); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await wait(700); }; // volver de WhatsApp
+      const styles = () => api('GET', '/api/style');
+      await tap({ act: 'reconnect', id: edu.id }); await wait(300);
+      await p.fill('#rc-msg', 'Che Edu! ¿Cómo va eso? Te mando un abrazo grande 🙌 y escribime a edu@busca-e2e.com'); await p.click('[data-act=wa][data-src=rc-msg]'); await wait(500);
+      const st1 = await styles();
+      ok(/wa\.me\/5491155550/.test((await p.evaluate(() => window.__opened)).join(' ')) || (await p.evaluate(() => window.__opened)).length === 1, 'Enviar por WhatsApp abre WhatsApp');
+      ok(st1.samples.length === 1 && /abrazo grande/.test(st1.samples[0].final) && /\[nombre\]/.test(st1.samples[0].final) && /\[mail\]/.test(st1.samples[0].final) && !/Edu|busca-e2e/.test(st1.samples[0].final) && st1.samples[0].kind === 'reconnect', 'cambiaste el borrador: queda como ejemplo de tu estilo, sin nombres ni mails');
+      await back();
+      ok(await p.locator('#sentq:has-text("¿Le mandaste el mensaje a Edu?")').count() === 1, 'al volver de WhatsApp pregunta si lo mandaste');
+      await p.click('#sentq [data-v="1"]'); await wait(800);
+      { const dd = await data(); ok(dd.interactions.some((i) => (i.contactIds || []).includes(edu.id) && i.date === days(0) && /^Le escribí: Che Edu/.test(i.summary || '')) && await p.locator('#rc-msg').count() === 0 && await p.locator('#sentq').count() === 0, '"Sí" lo anota como "Ya le escribí" y cierra el panel'); }
+      // sin cambios no aprende nada; cerrar la barra no anota nada
+      const wrote = async (id) => (await data()).interactions.filter((i) => (i.contactIds || []).includes(id) && /^Le escribí/.test(i.summary || '')).length; const w0 = await wrote(caro.id);
+      await tap({ act: 'reconnect', id: caro.id }); await wait(300); await p.click('[data-act=wa][data-src=rc-msg]'); await wait(400);
+      ok((await styles()).samples.length === 1, 'el borrador mandado tal cual no cuenta como ejemplo');
+      await back(); await p.click('#sentq .upd-x'); await wait(300);
+      ok(await wrote(caro.id) === w0 && await p.locator('#sentq').count() === 0, 'cerrar la pregunta no anota nada');
+      await p.click('[data-act=close]').catch(() => {}); await wait(200);
+      // Claude redacta con tus ejemplos
+      const n0 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await wait(300); await p.click('[data-act=rcai]'); await wait(1500);
+      const rsys = calls.slice(n0).map((c) => c.allSys).join(' ');
+      ok(/CÓMO ESCRIBE EL USUARIO/.test(rsys) && /abrazo grande/.test(rsys) && !/busca-e2e/.test(rsys), 'Claude redacta con tus ejemplos de estilo');
+      ok(await p.inputValue('#rc-msg') === 'Hola, te escribo por lo que hablamos.', 'el borrador de Claude queda en el mensaje');
+      await p.click('[data-act=close]'); await wait(200);
+      // intro: tocar WhatsApp la marca como preguntada; "No" lo deshace
+      await tap({ act: 'intro', a: ana.id, b: edu.id, t: 'negocio', why: 'prueba' }); await wait(400); await p.click('[data-act=wa][data-src=ia-a]'); await wait(1000);
+      const pairI = async () => (await data()).intros.find((i) => [i.a, i.b].sort().join() === [ana.id, edu.id].sort().join());
+      const i1 = await pairI(); const sd = i1 && +i1.a === ana.id ? 'a' : 'b';
+      ok(i1 && i1[sd + 'Asked'] === true, 'intro: al tocar WhatsApp queda como preguntada');
+      await back(); ok(await p.locator('#sentq:has-text("Ana")').count() === 1, 'intro: también pregunta si lo mandaste');
+      await p.click('#sentq [data-v="0"]'); await wait(900);
+      { const i2 = await pairI(); ok(i2 && i2[sd + 'Asked'] === false, 'intro: "No" deja como que todavía no le preguntaste'); }
+      await p.click('[data-act=close]').catch(() => {}); await wait(200);
+      // apagarlo borra lo aprendido y Claude ya no ve ejemplos
+      await api('PUT', '/api/settings', { styleLearn: false }); const off = await styles();
+      const n1 = calls.length; await tap({ act: 'reconnect', id: beto.id }); await wait(300); await p.click('[data-act=rcai]'); await wait(1500);
+      ok(off.on === false && off.samples.length === 0 && !/CÓMO ESCRIBE EL USUARIO/.test(calls.slice(n1).map((c) => c.allSys).join(' ')), 'apagar "Aprender cómo escribís" borra los ejemplos y Claude no los ve');
+      await p.click('[data-act=close]'); await api('PUT', '/api/settings', { styleLearn: true });
+    }
+
+    console.log('Tu QR: que te dejen sus datos');
+    { await api('PUT', '/api/settings', { meetLink: true }); const ml = (await data()).settings.meetLink;
+      ok(ml && ml.enabled && /^[\w-]{16}$/.test(ml.token), 'se crea el link del QR');
+      const ev = await api('POST', '/api/gathering', { title: 'Meetup QR', date: days(0), attendees: [], met: [] });
+      await p.goto(U + '#/hoy'); await p.reload(); await wait(1200); await p.goto(U + '#/qr'); await wait(800);
+      ok(await p.locator('#meet-qr svg path').count() === 1 && await p.locator('.chip.on:has-text("Meetup QR")').count() === 1 && (await p.textContent('.sheet code')).includes(`/conoceme/${ml.token}?e=${ev.id}`), 'el QR se abre con el evento de hoy elegido');
+      const vc = await browser.newContext({ locale: 'es-AR', viewport: { width: 390, height: 844 } }); const vp = await vc.newPage(); vp.on('pageerror', (e) => errs.push('conoceme: ' + e.message));
+      await vp.goto(U + `conoceme/${ml.token}?e=${ev.id}`); await vp.waitForTimeout(800);
+      ok(/Nos conocimos en Meetup QR/.test(await vp.textContent('#lead')), 'quien lo escanea ve en qué evento se conocieron');
+      await vp.fill('#name', 'Pía Escaneó'); await vp.click('button[type=submit]'); await vp.waitForTimeout(300);
+      ok(/teléfono o un mail/.test(await vp.textContent('#msg')), 'pide un teléfono o un mail');
+      await vp.fill('#phone', '+54 9 11 4444 1234'); await vp.fill('#role', 'abogada laboral'); await vp.fill('#seeks', 'clientes pyme'); await vp.click('button[type=submit]'); await vp.waitForTimeout(800);
+      ok(/tus datos/.test(await vp.textContent('main')), 'al mandar le confirma');
+      await wait(5500);
+      ok(await p.locator('#meet-got:has-text("Pía Escaneó te dejó sus datos")').count() === 1, 'mientras mostrás el QR ves quién te dejó sus datos');
+      await p.click('.sheet [data-act=close]'); await wait(1200);
+      { const dd = await data(); const pia = dd.contacts.find((c) => c.name === 'Pía Escaneó'); const g = dd.gatherings.find((x) => x.id === ev.id);
+        ok(pia && pia.source === 'qr' && pia.closeness === 2 && pia.seeks === 'clientes pyme' && /abogada laboral/.test(JSON.stringify(pia.rubros)) && (pia.methods || []).some((m) => m.type === 'whatsapp') && pia.self, 'queda como contacto nuevo con lo que contó');
+        ok(pia && g && g.attendees.includes(pia.id) && g.met.includes(pia.id) && dd.interactions.some((i) => (i.contactIds || []).includes(pia.id) && i.summary === 'En Meetup QR'), 'queda anotada en el evento, como alguien con quien hablaste');
+        ok(await p.locator('.card:has-text("Te dejaron sus datos con tu QR"):has-text("Pía Escaneó")').count() === 1, 'Hoy muestra a quién llegó por el QR');
+        await p.click('.card:has-text("Te dejaron sus datos con tu QR") [data-act=qrseen]'); await wait(300);
+        ok(await p.locator('.card:has-text("Te dejaron sus datos con tu QR")').count() === 0, '"Listo" lo saca de Hoy');
+        const n = dd.contacts.length;
+        const r = await fetch(U + 'api/public/meet/' + ml.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ana Impostora', phone: '+54 9 11 5555 0001', seeks: 'otra cosa' }) });
+        const d2 = await data(); const a2 = d2.contacts.find((c) => c.id === ana.id);
+        ok(r.status === 200 && d2.contacts.length === n && a2.name === 'Ana Abre' && a2.selfPending && a2.selfPending.seeks === 'otra cosa' && a2.seeks !== 'otra cosa', 'si ya lo tenías no crea otro ni cambia nada: lo que contó espera tu OK');
+        await api('POST', `/api/contacts/${ana.id}/self`, { pending: 'keep' }); }
+      await api('PUT', '/api/settings', { meetLink: 'new' }); const ml2 = (await data()).settings.meetLink;
+      ok(ml2.token !== ml.token && (await fetch(U + 'conoceme/' + ml.token)).status === 404 && (await fetch(U + 'conoceme/' + ml2.token)).status === 200, 'generar otro QR corta el anterior');
+      await api('PUT', '/api/settings', { meetLink: false }); ok((await fetch(U + 'conoceme/' + ml2.token)).status === 404, 'apagado, el link no anda');
+      await vc.close();
+    }
 
     console.log('Idioma');
     { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await q.waitForTimeout(700); return q; };
