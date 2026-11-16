@@ -161,14 +161,18 @@ function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
 const quotaMax = (helped) => Math.min(QUEST_MAX, QUEST_BASE + Math.max(0, Math.trunc(+helped) || 0));
 // Cuánto ayudó `node` a llegar a alguien, para el cupo. Ayudar a la misma persona vale cada vez la mitad (1, ½, ¼…):
 // dos cuentas que se presentan entre ellas una y otra vez suman una búsqueda, no diez. Ayudar a gente distinta suma entero.
-// Cada presentación vale según lo que dijo la persona presentada: entera si dijo que le sirvió, nada si dijo que no, y
-// la mitad mientras no dijo nada. Es lo que más cuesta fingir: hace falta una persona real que conteste por su link.
-const helpWeight = (o) => (o.targetSaid === 'si' ? 1 : o.targetSaid === 'no' ? 0 : 0.5);
+// Cada presentación ayudada cuenta entera, salvo que la persona presentada haya dicho que no le sirvió (entonces nada).
+// Lo que nadie confirmó suma como mucho UNCONF_MAX búsquedas: alcanza para quien ayuda como cualquiera (la mayoría de
+// las personas presentadas nunca cuenta cómo le fue), y para pasar de ahí hacen falta presentaciones que la persona
+// confirmó, que es lo que más cuesta fingir: alguien real que conteste por su link.
+const UNCONF_MAX = 3;
+const helpWeight = (o) => (o.targetSaid === 'no' ? 0 : 1);
 function helpedOf(Q, node) {
   const per = new Map();
-  (Q || []).forEach((q) => { (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).forEach((o) => { const w = helpWeight(o); if (w > 0) per.set(q.from, [...(per.get(q.from) || []), w]); }); });
-  let sum = 0; per.forEach((ws) => { ws.sort((a, b) => b - a).forEach((w, i) => { sum += w * Math.pow(0.5, i); }); });
-  return sum;
+  (Q || []).forEach((q) => { (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node)) && helpWeight(o) > 0).forEach((o) => per.set(q.from, [...(per.get(q.from) || []), o.targetSaid === 'si'])); });
+  // por persona ayudada, cada vez la mitad (1, ½, ¼…), con las confirmadas primero
+  let conf = 0, unconf = 0; per.forEach((xs) => { xs.sort((a, b) => b - a).forEach((c, i) => { const w = Math.pow(0.5, i); if (c) conf += w; else unconf += w; }); });
+  return conf + Math.min(UNCONF_MAX, unconf);
 }
 // ¿`voucher` puede dar fe de `asker`? Sí, si ya completaron una presentación entre ellos, o si `asker` completó una con
 // alguien con quien `voucher` también completó una. Una presentación hecha entre dos cuentas que se pusieron de acuerdo
@@ -1946,4 +1950,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { evidenceOf, originPrior, credBonusOf, CRED_PEER_MAX, helpWeight, noteW, wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { evidenceOf, originPrior, credBonusOf, CRED_PEER_MAX, helpWeight, UNCONF_MAX, noteW, wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

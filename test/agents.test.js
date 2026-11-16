@@ -45,9 +45,12 @@ test('ruido: el sorteo sale de quién contesta y a quiénes encontró, no de qui
 });
 test('cupo: lo que vale cada ayuda depende de lo que dijo la persona presentada', () => {
   const one = (o) => A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1', ...o }] }], 'u1');
-  assert.equal(one({ targetSaid: 'si' }), 1); assert.equal(one({}), 0.5, 'mientras no dijo nada, la mitad'); assert.equal(one({ targetSaid: 'no' }), 0, 'si dijo que no le sirvió, nada');
-  assert.equal(A.quotaMax(A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1' }] }, { from: 'u3', offers: [{ state: 'hecha', holder: 'u1' }] }], 'u1')), 4, 'dos sin confirmar, a gente distinta: una búsqueda');
-  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1' }, { state: 'fruto', holder: 'u1', targetSaid: 'si' }] }], 'u1'), 1.25, 'la confirmada cuenta primero, entera');
+  assert.equal(one({ targetSaid: 'si' }), 1); assert.equal(one({}), 1, 'sin confirmar también cuenta'); assert.equal(one({ targetSaid: 'no' }), 0, 'si dijo que no le sirvió, nada');
+  const many = (n, o = {}) => Array.from({ length: n }, (_, i) => ({ from: 'u' + (10 + i), offers: [{ state: 'hecha', holder: 'u1', ...o }] }));
+  assert.equal(A.helpedOf(many(2), 'u1'), 2, 'como siempre, para quien ayuda de vez en cuando');
+  assert.equal(A.helpedOf(many(6), 'u1'), A.UNCONF_MAX, 'lo que nadie confirmó tiene techo');
+  assert.equal(A.quotaMax(A.helpedOf([...many(6), ...many(4, { targetSaid: 'si' }).map((q, i) => ({ ...q, from: 'c' + i }))], 'u1')), 10, 'más allá, con presentaciones confirmadas');
+  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1' }, { state: 'fruto', holder: 'u1', targetSaid: 'si' }] }], 'u1'), 1.5, 'la confirmada cuenta primero, entera');
 });
 test('a dos saltos: lo pasa solo quien puede dar fe, con lo que vio', () => {
   const L = (...rows) => new Map(rows.map(([a, b, st]) => [a + '>' + b, { a, b, kept: 0, fruit: 0, ...st }]));
