@@ -45,7 +45,9 @@ function createPeer(opts = {}) {
   const now = () => (opts.now ? opts.now() : Date.now());
   let st = { keys: { req: W.newKeyPair(), doc: W.newKeyPair(), agent: W.newKeyPair() }, secret: rnd(24), links: [], quests: [], asks: [], log: [], n: 0 };
   if (opts.file && fs.existsSync(opts.file)) st = { ...st, ...JSON.parse(fs.readFileSync(opts.file, 'utf8')) };
-  const save = () => { if (opts.file) fs.writeFileSync(opts.file, JSON.stringify(st), { mode: 0o600 }); };
+  // If the state cannot be written (a volume this user may not write to), the node keeps working from memory and says so once
+  let saveFailed = false;
+  const save = () => { if (!opts.file || saveFailed) return; try { const dir = nodePath.dirname(opts.file); if (!fs.existsSync(dir)) fs.mkdirSync(dir); fs.writeFileSync(opts.file, JSON.stringify(st), { mode: 0o600 }); } catch (e) { saveFailed = true; if (opts.log) opts.log('state not saved (' + e.message + '): this node will forget everything when it restarts'); } };
   const contacts = () => (opts.contacts || []).filter((c) => c && c.name && !c.private);
   const newId = (used) => { let id; do { id = crypto.randomInt(1e6, 2 ** 31 - 1); } while (used.includes(id)); return id; };
   const seen = new Map(); // signatures already used, so a request cannot be sent twice

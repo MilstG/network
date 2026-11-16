@@ -132,8 +132,19 @@ docker build -t wpp-sandbox wpp
 ```
 
 ```bash
-docker run -p 8787:8787 -e WPP_ORIGIN=https://sandbox.example -v wpp-state:/app/sandbox wpp-sandbox
+docker run -p 8787:8787 -e WPP_ORIGIN=https://sandbox.example wpp-sandbox
 ```
+
+`WPP_ORIGIN` is the public https address people will reach it at; `PORT` is where it listens (8787 unless the
+host sets it). By default nothing is written to disk, so a restart gives the node new keys and whoever had paired
+pairs again. To keep keys and links, mount a volume and set `WPP_STATE` to a file in it:
+
+```bash
+docker run -p 8787:8787 -e WPP_ORIGIN=https://sandbox.example -e WPP_STATE=/data/state.json -v wpp-state:/data wpp-sandbox
+```
+
+The container runs as an unprivileged user. If the volume is not writable by it, the node says so in its log and
+keeps working from memory.
 
 ## What the node does not do
 

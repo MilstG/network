@@ -45,9 +45,9 @@ async function conformance() {
 async function peer() {
   const { createPeer } = require('../peer.js'); const file = args[0] || die('usage: wpp peer <config.json>'); const cfg = JSON.parse(fs.readFileSync(file, 'utf8')); const dir = path.dirname(path.resolve(file));
   const contacts = typeof cfg.contacts === 'string' ? JSON.parse(fs.readFileSync(path.resolve(dir, cfg.contacts), 'utf8')) : cfg.contacts || [];
-  // where it is hosted decides the address and the port: WPP_ORIGIN and PORT win over the file
+  // where it is hosted decides the address, the port and where state is kept: WPP_ORIGIN, PORT and WPP_STATE win over the file
   const origin = process.env.WPP_ORIGIN || cfg.origin; if (cfg.openPairing && !origin) die('A node that hands out pairing codes needs its public address: set WPP_ORIGIN (or "origin" in the config).');
-  const p = createPeer({ ...cfg, origin, contacts, file: cfg.state ? path.resolve(dir, cfg.state) : undefined, adminToken: process.env.WPP_ADMIN_TOKEN || cfg.adminToken, log: (...a) => console.error(new Date().toISOString(), ...a) });
+  const p = createPeer({ ...cfg, origin, contacts, file: process.env.WPP_STATE || (cfg.state ? path.resolve(dir, cfg.state) : undefined), adminToken: process.env.WPP_ADMIN_TOKEN || cfg.adminToken, log: (...a) => console.error(new Date().toISOString(), ...a) });
   const port = await p.listen(+process.env.PORT || cfg.port || 0);
   console.log(`${p.name}: listening on port ${port} as ${p.origin}${cfg.sandbox ? ' (SANDBOX: answers and introduces on its own; not for real contacts)' : ''}`);
 }

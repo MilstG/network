@@ -6,6 +6,5 @@
   "trustProxy": true,
   "host": "0.0.0.0",
   "noise": 0,
-  "contacts": "contacts.json",
-  "state": "state.json"
+  "contacts": "contacts.json"
 }
