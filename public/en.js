@@ -3416,5 +3416,7 @@
   "Pediste que no te propongan para presentaciones. Para confirmarlo, abrí este link:\n\n{0}\n\nVence en {1} horas. Si no fuiste vos, no hagas nada: no cambia nada.": "You asked not to be suggested for introductions. To confirm, open this link:\n\n{0}\n\nIt expires in {1} hours. If it wasn't you, do nothing: nothing changes.",
   "Esta persona pidió que no la propongan para presentaciones. Elegí a otra.": "This person asked not to be suggested for introductions. Choose someone else.",
   "Demasiadas consultas por hoy.": "Too many lookups for today.",
+  "Te llega esto porque quien te lo mandó te tiene entre sus contactos y usa Red para presentar gente. Nadie más sabe de vos por esta presentación hasta que digas que sí.": "You're getting this because whoever sent it has you among their contacts and uses Red to introduce people. Nobody else learns about you through this introduction until you say yes.",
+  "Si no querés que te propongan nunca más (en esta instalación ni en las conectadas), marcá la opción de arriba o pedilo en {0}. Para saber qué guardan de vos o pedir que lo borren, escribile a quien te mandó este link: cada red de contactos es de quien la lleva.": "If you never want to be suggested again (on this installation or the ones connected to it), tick the option above or ask at {0}. To find out what is kept about you, or to ask for it to be deleted, write to whoever sent you this link: each contact network belongs to whoever keeps it.",
 };
 });

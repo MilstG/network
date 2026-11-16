@@ -101,6 +101,40 @@ function note(st, field, now = Date.now()) {
   st.w = Object.fromEntries(FIELDS.map((f) => [f, Math.round(cur[f] * 1000) / 1000])); st.wAt = new Date(now).toISOString();
   return st;
 }
+// Cambia solo la cuenta que envejece, en `delta` (puede ser una fracción o negativo): lo que pesa una presentación según
+// quiénes dijeron qué (evidenceOf). Las cuentas enteras siguen contando presentaciones, para los motivos.
+function noteW(st, field, delta, now = Date.now()) {
+  if (!delta) return st; const cur = st.w ? aged(st, now) : Object.fromEntries(FIELDS.map((f) => [f, st[f] || 0]));
+  cur[field] = Math.max(0, (cur[field] || 0) + delta);
+  st.w = Object.fromEntries(FIELDS.map((f) => [f, Math.round(cur[f] * 1000) / 1000])); st.wAt = new Date(now).toISOString();
+  return st;
+}
+// Cuánto vale una presentación para la opinión de quien buscó sobre quien la abrió, según quiénes dijeron qué (SPEC §8).
+// Que le sirvió lo dice quien buscó; lo confirma, o no, la persona presentada. Lo que dicen los dos vale más que lo que
+// dice uno, y más si la persona firmó con la clave de su propio dispositivo (targetOwn, solo si esta instalación lo vio).
+// Si se contradicen no suma nada: así una cuenta que se pone de acuerdo con quien presenta no gana con una presentación
+// que a la persona real no le sirvió.
+function evidenceOf(o) {
+  const s = o && o.state === 'fruto' ? 'si' : o && o.state === 'sin_fruto' ? 'no' : null; const t = o && (o.targetSaid === 'si' || o.targetSaid === 'no') ? o.targetSaid : null;
+  if (s === 'no') return { fruit: 0, nofruit: 1 };
+  if (s !== 'si') return { fruit: 0, nofruit: 0 };
+  if (t === 'no') return { fruit: 0, nofruit: 0.5 };
+  if (t === 'si') return { fruit: o.targetOwn ? 2 : 1.5, nofruit: 0 };
+  return { fruit: 1, nofruit: 0 };
+}
+// Lo que esta instalación ya sabe de otra (I5: es la opinión propia de cada nodo, nunca viaja). Un nodo nuevo de una
+// instalación con la que ya le fue mal arranca más abajo: cortar el vínculo y volver a conectar, o crear otra cuenta
+// allá, no devuelve el punto de partida. Nunca sube por encima de `base`: que una cuenta de allá se haya portado bien no
+// responde por otra. rows: las filas de este nodo sobre nodos de esa instalación.
+function originPrior(rows, base = LINK_PRIOR, now = Date.now()) {
+  let n = 0, sum = 0; for (const r of rows || []) { const e = events(aged(r, now)); if (!(e > 0)) continue; n += e; sum += score(r, base, now) * e; }
+  return n ? Math.min(base, (base * 4 + sum) / (4 + n)) : base;
+}
+// Lo que suman las credenciales que mostró quien pide: las que firmó esta instalación, hasta CRED_BONUS_MAX; las que
+// firmó la instalación del vínculo, a lo sumo CRED_PEER_MAX y solo si el nodo confía en ella (t ≥ 0,5), en proporción.
+// Así una instalación que se firma credenciales a sí misma compra, como mucho, un poco, y solo después de portarse bien.
+const CRED_PEER_MAX = 0.05;
+const credBonusOf = ({ own = 0, peer = 0 } = {}, t = 0) => Math.min(CRED_BONUS_MAX, credBonus(own) + (peer > 0 && t >= 0.5 ? Math.min(CRED_PEER_MAX, CRED_BONUS * peer) * t : 0));
 // De 0 a 1. Sin historia vale el punto de partida (prior); lo bueno suma y lo malo pesa más.
 function score(st, prior = 0.6, now = Date.now()) { const s = { ...emptyStats(), ...(aged(st, now) || {}) }; const good = s.kept + 2 * s.fruit; const bad = s.broken + 3 * s.spam + 2 * s.vouchBad + 0.5 * s.nofruit + 0.5 * s.late; /* no contestar a tiempo (late) cuesta la mitad que decir que había camino y no lo hubo (broken) */ return (prior * 4 + good) / (4 + good + bad); }
 // Con dos o más hechos en ese tema, la confianza es mitad general y mitad del tema
@@ -127,20 +161,28 @@ function reasonOf(row, name, { topic = '', history = 0, vouchedBy = '' } = {}) {
 const quotaMax = (helped) => Math.min(QUEST_MAX, QUEST_BASE + Math.max(0, Math.trunc(+helped) || 0));
 // Cuánto ayudó `node` a llegar a alguien, para el cupo. Ayudar a la misma persona vale cada vez la mitad (1, ½, ¼…):
 // dos cuentas que se presentan entre ellas una y otra vez suman una búsqueda, no diez. Ayudar a gente distinta suma entero.
+// Cada presentación vale según lo que dijo la persona presentada: entera si dijo que le sirvió, nada si dijo que no, y
+// la mitad mientras no dijo nada. Es lo que más cuesta fingir: hace falta una persona real que conteste por su link.
+const helpWeight = (o) => (o.targetSaid === 'si' ? 1 : o.targetSaid === 'no' ? 0 : 0.5);
 function helpedOf(Q, node) {
   const per = new Map();
-  (Q || []).forEach((q) => { const n = (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).length; if (n) per.set(q.from, (per.get(q.from) || 0) + n); });
-  let sum = 0; per.forEach((n) => { sum += 2 - Math.pow(0.5, n - 1); });
+  (Q || []).forEach((q) => { (q.offers || []).filter((o) => ['hecha', 'fruto', 'sin_fruto'].includes(o.state) && (o.holder === node || (o.via || []).includes(node))).forEach((o) => { const w = helpWeight(o); if (w > 0) per.set(q.from, [...(per.get(q.from) || []), w]); }); });
+  let sum = 0; per.forEach((ws) => { ws.sort((a, b) => b - a).forEach((w, i) => { sum += w * Math.pow(0.5, i); }); });
   return sum;
 }
 // ¿`voucher` puede dar fe de `asker`? Sí, si ya completaron una presentación entre ellos, o si `asker` completó una con
 // alguien con quien `voucher` también completó una. Una presentación hecha entre dos cuentas que se pusieron de acuerdo
 // no le dice nada a quien no trató con ninguna de las dos. L: las filas de confianza, por "a>b".
 const VOUCH_CLOSE = 3; // Colega
+// Lo que vio `voucher` con sus propios ojos alcanza con una presentación hecha. El camino de a tres (una presentación de
+// `asker` con alguien con quien `voucher` también hizo una) es en lo que se apoya un tercero, y cuenta solo con
+// presentaciones que la persona presentada confirmó que le sirvieron (`conf`): dos cuentas de acuerdo no lo fabrican
+// solas, necesitan a alguien real que conteste por su link.
 const didIntro = (L, a, b) => [L.get(a + '>' + b), L.get(b + '>' + a)].some((r) => r && (r.kept || 0) + (r.fruit || 0) > 0);
+const didConf = (L, a, b) => [L.get(a + '>' + b), L.get(b + '>' + a)].some((r) => r && (r.conf || 0) > 0);
 function knownTo(L, asker, voucher) {
   if (didIntro(L, asker, voucher)) return true;
-  for (const r of L.values()) { if (!((r.kept || 0) + (r.fruit || 0) > 0)) continue; const w = r.a === asker ? r.b : r.b === asker ? r.a : null; if (w && w !== voucher && didIntro(L, voucher, w)) return true; }
+  for (const r of L.values()) { if (!((r.conf || 0) > 0)) continue; const w = r.a === asker ? r.b : r.b === asker ? r.a : null; if (w && w !== voucher && didConf(L, voucher, w)) return true; }
   return false;
 }
 // Ruido: con probabilidad p el agente calla. Sale de un secreto del servidor y del pedido, así que repetir no cambia la respuesta.
@@ -405,7 +447,7 @@ function weekDigest({ me, Q = [], SG = [], logs = [], L = new Map() }, now = Dat
   });
   SG.forEach((s) => { if (s.from === me && within(s.at)) w.sent++; (s.to || []).forEach((e) => { if (e.node === me && ['respondida', 'pasada', 'interesa', 'si'].includes(e.state) && within(e.at)) w.answered++; }); });
   // con quién cambió la confianza de su agente esta semana (los motivos los arma quien lo muestra)
-  const trust = [...L.values()].filter((r) => r.a === me && within(r.wAt)).sort((a, b) => Date.parse(b.wAt) - Date.parse(a.wAt)).slice(0, 3).map((r) => r.b);
+  const trust = [...L.values()].filter((r) => r.a === me && within(r.wAt) && !String(r.b).includes('~')).sort((a, b) => Date.parse(b.wAt) - Date.parse(a.wAt)).slice(0, 3).map((r) => r.b);
   return { ...w, trust, any: Object.values(w).some((n) => n > 0) || trust.length > 0 };
 }
 
@@ -499,17 +541,29 @@ module.exports = function makeAgents(d) {
       from: q.behalf || (q.seeker && q.seeker.name) || nm(q.from), connector: nm(o.holder), via: [...(far && q.behalf && !link.peerComm ? [nm(q.from)] : []), ...(o.via || []).map(nm)].filter(Boolean), ...(o.self ? { direct: true } : {}), topic: o.topic || '', // sin el nombre de la persona presentada: aceptó una presentación, no un comprobante con su nombre
       introducedOn: String(o.doneAt || '').slice(0, 10), confirmedOn: localDate(), outcome: 'fruit' };
     const text = wpp.signDoc(inst, payload);
-    const cred = (role, pub) => wpp.signDoc(inst, { type: CRED_TYPE, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: tp(pub) });
-    const r = await create('receipt', { text, payload: verifyReceipt(k.pub, text), parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {},
-      ...(far && seekerPub ? { scred: cred('seeker', seekerPub) } : {}) }); // scred: la credencial de quien buscó, que se guarda allá
+    const r = await create('receipt', { text, payload: verifyReceipt(k.pub, text), parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {} });
     o.receipt = r.id; await countersignTarget(o); // si la persona ya había dicho que le sirvió, su firma va desde el principio
-    // y a cada uno de acá que participó, su credencial: lo mismo sin nombres, atada a la clave de su agente
+    await issueCreds(q, o, ctx);
+  }
+  // Las credenciales (lo mismo que el recibo, sin nombres, para mostrar a otros) son en lo que se apoya un tercero: salen
+  // recién cuando la persona presentada confirmó que le sirvió. Si quien ayudó era la persona buscada (direct), no hay a
+  // quién esperar. A cada uno de acá que participó, la suya, atada a la clave de su agente; a quien buscó desde otra
+  // instalación, la suya (scred) viaja con el recibo y se guarda allá.
+  async function issueCreds(q, o, ctx) {
+    if (o.credsAt || !o.receipt || o.remote || !(o.self || o.targetSaid === 'si')) return false;
+    const row = await receiptById(o.receipt); if (!row) return false;
+    const k = await receiptKey(); const inst = { priv: k.priv, pub: b64u(rawPub(k.pub)) }; const tp = wpp.thumbprint;
+    const cred = (role, pub) => wpp.signDoc(inst, { type: CRED_TYPE, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: row.payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: tp(pub) });
+    o.credsAt = new Date().toISOString();
+    const seekerPub = isRemote(q.from) ? (q.seeker && q.seeker.key) || '' : '';
+    if (seekerPub && row.payload.seekerAt) await csSet(o.receipt, (r) => { if (r.scred) return false; r.scred = cred('seeker', seekerPub); return true; });
     const roles = [[q.from, 'seeker'], [o.holder, 'connector'], ...(o.via || []).map((n) => [n, 'voucher'])];
     for (const [node, role] of roles) {
       if (isRemote(node) || !ctx.P.has(node)) continue;
       const text = cred(role, (await agentKey(node)).pub);
       await create('cred', { owner: node, text, payload: verifyReceipt(k.pub, text), q: q.id, o: o.id });
     }
+    return true;
   }
   // Lo que se le devuelve a la otra instalación cuando su persona dice cómo le fue: el recibo y su credencial
   const receiptOut = async (o) => { const r = o.receipt ? await receiptById(o.receipt) : null; return r ? { receipt: withCountersigs(r.text, r.cs), ...(r.scred ? { cred: r.scred } : {}) } : {}; };
@@ -531,14 +585,22 @@ module.exports = function makeAgents(d) {
     if (!row) {
       if (all.some((x) => x.payload && x.payload.id === payload.id)) return false; // un recibo, una presentación
       row = await create('receipt', { text: sp.text, payload, parties: [q.from], q: q.id, o: o.id, cs: { s: countersign(key, sp.text, 'seeker') }, from: normAud(link.url) }); o.receipt = row.id;
-      // su credencial, firmada por la otra instalación: se guarda acá y se le muestra solo a esa instalación
-      if (typeof res.cred === 'string' && res.cred.length < 4000) { const cp = verifyReceipt(pem, res.cred); if (cp && cp.type === CRED_TYPE && cp.role === 'seeker' && cp.holder === wpp.fingerprint(cp, key.pub) && credFresh(cp)) await create('cred', { owner: q.from, text: res.cred, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); }
+      // su credencial, firmada por la otra instalación: se guarda acá y se le muestra solo a esa instalación (si la persona
+      // presentada todavía no confirmó, llega después, con el estado del camino)
+      if (typeof res.cred === 'string' && (await adoptCred(q, o, res.cred, link))) o.credIn = true;
     }
     await mergeTargetCs(o, res.receipt);
     await sendCountersig(o, link, row);
     return true;
   }
-  const sendCountersig = async (o, link, row) => { try { await fed(link, 'POST', `/quest/${o.remote.q}/countersign`, { o: o.remote.o, s: row.cs.s }); o.csAck = true; } catch (e) { console.error('red de agentes: contrafirma', e.message); } };
+  async function adoptCred(q, o, text, link) {
+    if (typeof text !== 'string' || text.length >= 4000 || isRemote(q.from) || q.behalf) return false;
+    const pem = await peerKey(link); const cp = pem && verifyReceipt(pem, text); if (!cp || cp.type !== CRED_TYPE || cp.role !== 'seeker' || !credFresh(cp)) return false;
+    const key = [await seekerKey(q.from, link.url), await agentKey(q.from)].find((k) => cp.holder === wpp.fingerprint(cp, k.pub)); if (!key) return false;
+    if ((await gq(`SELECT 1 FROM items WHERE kind='cred' AND data->>'owner'=$1 AND (data->>'q')::int=$2 AND (data->>'o')::int=$3 LIMIT 1`, [q.from, q.id, o.id])).rows.length) return true; // ya estaba
+    await create('cred', { owner: q.from, text, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); return true;
+  }
+  const sendCountersig = async (o, link, row) => { try { await fed(link, 'POST', `/quest/${o.remote.q}/countersign`, { o: o.remote.o, s: row.cs.s }); noticeDone(o, 'cs'); } catch (e) { noticeFailed(o, 'cs'); console.error('red de agentes: contrafirma', e.message); } };
   // La contrafirma de la persona presentada llega con el estado del camino: se suma si vale para este recibo (y la de
   // su propia clave reemplaza a la que hizo la instalación)
   async function mergeTargetCs(o, full) {
@@ -661,18 +723,46 @@ module.exports = function makeAgents(d) {
 
   // --- lo común a todas las redes ---
   const rowsOf = async (kind) => (await gq(`SELECT id, data, created_at FROM items WHERE kind=$1 ORDER BY id`, [kind])).rows.map((r) => ({ id: r.id, ...r.data }));
-  const save = async (kind, id, { id: _i, ...data }) => { await gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind=$3`, [id, data, kind]); };
+  const save = async (kind, id, { id: _i, ...data }) => { await gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind=$3`, [id, data, kind]); if (kind === 'quest' && isRemote(data.from) && data.pid != null) schedulePoke(id); };
   const create = async (kind, data) => ({ id: (await gq(`INSERT INTO items(kind,data) VALUES ($1,$2) RETURNING id`, [kind, data])).rows[0].id, ...data });
   const quests = () => rowsOf('quest');
   const links = () => rowsOf('fedlink');
   async function ledger() { const m = new Map(); (await rowsOf('trust')).forEach((r) => m.set(r.a + '>' + r.b, r)); return m; }
   // a anota algo sobre b (y, si hay tema, también en ese tema)
   async function bump(L, a, b, field, topic = '') {
-    const k = a + '>' + b; let row = L.get(k); if (!row) { row = await create('trust', { a, b, ...emptyStats(), topics: {} }); L.set(k, row); }
+    const row = await rowFor(L, a, b);
     note(row, field);
     if (topic) { row.topics = row.topics || {}; row.topics[topic] = note({ ...emptyStats(), ...(row.topics[topic] || {}) }, field); }
     await save('trust', row.id, row);
   }
+  // La fila de a sobre b (se crea si no está). Si b es de otra instalación, la fila guarda de cuál (bAt): sigue diciendo
+  // de dónde era aunque el vínculo se corte, y con eso arranca un nodo nuevo de allá (originPrior).
+  async function rowFor(L, a, b) {
+    const k = a + '>' + b; let row = L.get(k); const at = isRemote(b) ? await originOfNode(b) : null;
+    if (!row) { row = await create('trust', { a, b, ...emptyStats(), topics: {}, ...(at ? { bAt: at } : {}) }); L.set(k, row); }
+    else if (at && !row.bAt) row.bAt = at;
+    return row;
+  }
+  const originOfNode = async (n) => { const id = +String(n).slice(1).split('~')[0]; const l = (await links()).find((x) => x.id === id); return l && l.url ? normAud(l.url) : null; };
+  const originIn = (n, P) => { const l = P && P.get(String(n).split('~')[0])?.link; return l && l.url ? normAud(l.url) : null; };
+  // La opinión de quien buscó (a) sobre quien abrió el camino (b) por esta presentación: se lleva a lo que vale ahora
+  // (evidenceOf) restando lo que ya se había sumado (o.ev). Cada presentación cuenta una vez, con su peso, aunque lo que
+  // dicen quien buscó y la persona presentada llegue en cualquier orden. Las presentaciones de antes (sin o.ev) ya habían
+  // sumado entero lo que dijo quien buscó.
+  async function credit(L, a, b, o, topic = '') {
+    const want = evidenceOf(o); const k = a + '>' + b; const zero = { fruit: 0, nofruit: 0 };
+    const had = (o.ev && o.ev[k]) || (!o.ev && o.outcomeAt ? { fruit: o.state === 'fruto' ? 1 : 0, nofruit: o.state === 'sin_fruto' ? 1 : 0 } : zero);
+    o.ev = { ...(o.ev || {}), [k]: want }; const df = want.fruit - had.fruit, dn = want.nofruit - had.nofruit; if (!df && !dn) return;
+    const row = await rowFor(L, a, b);
+    const apply = (st) => { noteW(st, 'fruit', df); noteW(st, 'nofruit', dn); for (const f of ['fruit', 'nofruit']) { if (!had[f] && want[f]) st[f] = (st[f] || 0) + 1; else if (had[f] && !want[f]) st[f] = Math.max(0, (st[f] || 0) - 1); } return st; };
+    apply(row); if (topic) { row.topics = row.topics || {}; row.topics[topic] = apply({ ...emptyStats(), ...(row.topics[topic] || {}) }); }
+    await save('trust', row.id, row);
+  }
+  // La persona presentada confirmó que le sirvió: es lo que después abre el camino de a tres (knownTo)
+  async function bumpConf(L, a, b) { const row = await rowFor(L, a, b); row.conf = (row.conf || 0) + 1; await save('trust', row.id, row); }
+  // En una comunidad del otro lado, cada persona que pide (por la clave con la que firma) tiene además su propia fila: un
+  // pedido basura de una baja la confianza en ella sin arrastrar a todas. Solo baja: nunca vale más que la comunidad.
+  const seekerNodeOf = (asker, key, P) => (isRemote(asker) && key && P.get(asker)?.link?.peerComm ? asker + '~' + crypto.createHash('sha256').update(String(key)).digest('base64url').slice(0, 16) : '');
   // vig: si su vigencia puede cambiar lo que ven otros (quien administra siempre; un invitado, si lo aceptó)
   const people = async () => { const m = new Map([['u0', { name: await hostName(), active: true, vig: true }]]); (await allUsers()).forEach((u) => m.set(U(u.id), { name: u.name, active: u.status === 'active', vig: u.vig === true, community: u.community === true, hosted: u.hosted === true, comms: (u.comms || []).map(Number), friends: (u.friends || []).map(Number) })); (await links()).forEach((l) => m.set('r' + l.id, { name: l.name || 'Otra red', active: l.status === 'activo', link: l })); return m; };
   // self: lo que cada uno cuenta de sí (en qué puede ayudar). Lo escribe la persona, está apagado hasta que lo prende y
@@ -766,9 +856,22 @@ module.exports = function makeAgents(d) {
   // Qué tan cerca tiene `uid` a ese nodo en su agenda (1 a 5; 0 si no lo tiene). La agenda importada arranca en Conocido (2):
   // Colega (3) o más es algo que el dueño eligió, y nadie puede cambiar cómo lo anotó otro.
   async function closenessOf(uid, node, P) { const net = await netOf(uid); const cid = peerContact(net, uid, node, P); const c = cid && net.cs.find((x) => x.id === cid); return c ? +c.closeness || 2 : 0; }
-  // ctx.bonus: lo que suman las credenciales que mostró quien pide (ctx.asker), solo sobre él
-  const priorIn = async (a, b, ctx) => Math.min(0.9, (await priorOf(a, b, ctx.P)) + (b === ctx.asker ? ctx.bonus || 0 : 0));
-  const priorOf = async (aNode, bNode, P) => (isRemote(aNode) ? 0.6 : 0.6 + Math.min(0.2, 0.05 * (await historyWith(uidOf(aNode), bNode, P))));
+  // Lo que suman las credenciales de quien pide (ctx.shown): las de esta instalación enteras; las de la del vínculo, según
+  // cuánto confía este nodo en ese vínculo (credBonusOf). Solo sobre quien pide.
+  const priorIn = async (a, b, ctx) => {
+    const base = await priorOf(a, b, ctx.P, ctx.L); if (b !== ctx.asker || !ctx.shown) return base;
+    const own = +ctx.shown.own || 0, peer = Math.max(0, (+ctx.shown.n || 0) - own); const t = peer ? trustOf(ctx.L.get(a + '>' + b), { prior: base }) : 0;
+    return Math.min(0.9, base + credBonusOf({ own, peer }, t));
+  };
+  // El punto de partida de a sobre b: los encuentros que a registró con b y, si b es de otra instalación, lo que a ya vio
+  // de esa instalación (originPrior: solo puede bajar).
+  const priorOf = async (aNode, bNode, P, L) => {
+    const base = isRemote(aNode) ? 0.6 : 0.6 + Math.min(0.2, 0.05 * (await historyWith(uidOf(aNode), bNode, P)));
+    if (isRemote(aNode) || !isRemote(bNode) || !L) return base;
+    const at = originIn(bNode, P); if (!at) return base; const own = String(bNode).split('~')[0];
+    const rows = [...L.values()].filter((r) => r.a === aNode && r.b !== bNode && String(r.b).split('~')[0] !== own && (r.bAt || originIn(r.b, P)) === at);
+    return rows.length ? Math.min(base, originPrior(rows, base)) : base;
+  };
   // Dentro de runAs(uid): los encuentros de esa red y, con ellos, la vigencia de cada contacto
   const metIn = async () => meetings((await pool.query(`SELECT data->>'date' AS date, data->'contactIds' AS "contactIds" FROM items WHERE kind='interaction'`)).rows);
   const vigIn = async (m) => { const today = localDate(); const cads = await getSetting('cadences'); return (c) => core.vigencia(c, { today, last: m.last.get(c.id), cadence: core.cadenceOf(c, cads) }); };
@@ -836,6 +939,7 @@ module.exports = function makeAgents(d) {
     const near = via.length ? via[via.length - 1] : asker;
     const topic = topicOfNeed(need, net.list.map((x) => x.topic)); const row = ctx.L.get(holder + '>' + near);
     let t = trustOf(row, { prior: await priorIn(holder, near, ctx), topic });
+    if (ctx.seekerNode && near === asker) { const sr = ctx.L.get(holder + '>' + ctx.seekerNode); if (sr) t = Math.min(t, trustOf(sr, { prior: t, topic })); }
     // a dos saltos: lo que quien lo pasa piensa de quien busca es suyo y no se lee (I5); que lo haya pasado ya es su palabra
     if (via.length) t *= HOP * LINK_PRIOR;
     // sin preguntar solo contesta si: confía, encajan varios (un pedido que apunta a una sola persona lo decide el dueño) y,
@@ -913,7 +1017,7 @@ module.exports = function makeAgents(d) {
       const pf = await prefs(p); if (pf.mode === 'off' || !pf.self.on || pf.self.text.trim().length < 3 || !accepts(pf, ctx.brief || briefOf(need))) continue;
       let hit = false; try { hit = core.whoDoes(need, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* pedido raro */ }
       if (!hit) continue;
-      const t = trustOf(ctx.L.get(asker + '>' + p), { prior: await priorOf(asker, p, ctx.P) });
+      const t = trustOf(ctx.L.get(asker + '>' + p), { prior: await priorOf(asker, p, ctx.P, ctx.L) });
       selfs.push({ _rank: t, holder: p, via: [], self: true, cands: [], strength: 'cercano', topic: core.norm(pf.self.text).slice(0, 40), state: 'preguntando', asked: 'pre', deadline: new Date(Date.now() + ASK_MS).toISOString() });
     }
     const answers = (await Promise.all(slots)).filter(Boolean);
@@ -932,6 +1036,7 @@ module.exports = function makeAgents(d) {
     // la memoria de pedidos: solo los de quien busca, del último mes (es lo único que mira ask)
     const brief = briefOf(need, opts.brief);
     const Q = await quests(); const ctx = { brief, P: await people(), L: await ledger(), logs: (await gq(`SELECT id, data FROM items WHERE kind='questlog' AND data->>'from'=$1 AND created_at > now() - interval '30 days' ORDER BY id`, [asker])).rows.map((r) => ({ id: r.id, ...r.data })), Q, behalf: !!opts.behalf || !!opts.anon };
+    ctx.seekerNode = seekerNodeOf(asker, opts.seeker && opts.seeker.key, ctx.P);
     // la misma búsqueda (o casi, con sinónimos) que sigue abierta con algún camino vivo: se devuelve esa, sin volver a
     // preguntarle a nadie ni gastar otra del cupo. Si todos sus caminos ya terminaron, se puede buscar de nuevo.
     // el mismo pedido reintentado por otra instalación (misma clave): se devuelve el que ya está, no se crea otro
@@ -945,7 +1050,7 @@ module.exports = function makeAgents(d) {
       .find((x) => standingOn(x) || (x.offers || []).some((o) => LIVE.includes(o.state))); // sin caminos vivos (ni en pie), decide cada agente (y su memoria de pedidos)
     if (same) return { ...same, existing: true };
     // credenciales: las que eligió mostrar quien pide (o las que llegaron, ya comprobadas, de otra instalación)
-    const shown = opts.shown || (opts.behalf ? null : await shownBy(asker)); Object.assign(ctx, { asker, shown, bonus: credBonus(shown && shown.n) });
+    const shown = opts.shown || (opts.behalf ? null : await shownBy(asker)); Object.assign(ctx, { asker, shown });
     if (isRemote(asker) && !ctx.P.get(asker)?.link?.guest) { if ((await quotaOf(asker, Q)).used >= REMOTE_MONTH) throw fail('Esa red ya hizo sus pedidos de este mes.', 429); }
     else { const q = await quotaOf(asker, Q); if (q.used >= q.max) throw fail(`Ya usaste tus ${q.max} búsquedas de este mes. Sumás más ayudando a otros a llegar a alguien.`, 429); }
     const { offers, remotes } = await fanOut(asker, need, tks, opts, ctx, !!(shown && shown.own)); // quien muestra una credencial firmada acá llega a dos saltos por cualquiera
@@ -970,7 +1075,7 @@ module.exports = function makeAgents(d) {
   // verdad: de alguien que no tenía ninguno, o que ahora tiene a alguien que antes no encajaba (a quien ya dijo que no
   // por las mismas personas no se le insiste). Quien busca no sabe cuándo cambió nada: solo que hoy hay un camino.
   async function recheck(q, ctx) {
-    const asker = q.from; const shown = await shownBy(asker); const c = { asker, shown, bonus: credBonus(shown && shown.n), brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true };
+    const asker = q.from; const shown = await shownBy(asker); const c = { asker, shown, seekerNode: seekerNodeOf(asker, q.seeker && q.seeker.key, ctx.P), brief: briefOf(q.need, q.brief), P: ctx.P, L: ctx.L, logs: [], Q: ctx.Q || [], behalf: false, standing: true };
     const { offers } = await fanOut(asker, q.need, toks(q.need), {}, c, !!(shown && shown.own));
     const key = (o) => [o.holder, (o.via || []).join('>'), o.self ? 'self' : ''].join('|'); const prior = new Map();
     (q.offers || []).forEach((o) => { const p = prior.get(key(o)) || { cands: new Set(), open: false }; (o.cands || []).forEach((x) => p.cands.add(x)); if (!['oculta', 'rechazada', 'vencida'].includes(o.state)) p.open = true; prior.set(key(o), p); });
@@ -1142,7 +1247,7 @@ module.exports = function makeAgents(d) {
       } else if (!body.spam && !(await hasCands(o))) { o.state = 'vencida'; o.why = 'Ya no había a quién presentar.'; o.answeredAt = new Date().toISOString(); } // nadie quedó mal
       else {
         o.state = 'rechazada'; o.answeredAt = new Date().toISOString(); const near = hop2 ? o.via[o.via.length - 1] : q.from;
-        if (body.spam) { o.why = 'Del otro lado no les pareció un pedido para pasar.'; await bump(ctx.L, me, q.from, 'spam', o.topic); if (hop2 || q.behalf) await bump(ctx.L, me, near, 'vouchBad', o.topic); }
+        if (body.spam) { o.why = 'Del otro lado no les pareció un pedido para pasar.'; await bump(ctx.L, me, q.from, 'spam', o.topic); { const sn = !hop2 && seekerNodeOf(q.from, q.seeker && q.seeker.key, ctx.P); if (sn) await bump(ctx.L, me, sn, 'spam', o.topic); } if (hop2 || q.behalf) await bump(ctx.L, me, near, 'vouchBad', o.topic); }
         else { o.why = 'Del otro lado no encajó.'; await bump(ctx.L, q.from, o.holder, 'broken', o.topic); } // su agente dijo que había camino y no lo hubo: le cuesta a quien presenta, no a quien respondió por vos
       }
     } else throw fail('Eso ya fue contestado.', 409);
@@ -1217,15 +1322,23 @@ module.exports = function makeAgents(d) {
       }
       // la persona presentada también cuenta cómo le fue (desde su link)
       const said = i.optin && i.optin.b && i.optin.b.outcome;
-      if (said && !o.targetSaid && ['hecha', 'fruto', 'sin_fruto'].includes(o.state)) { set(o, { targetSaid: said }); await bump(ctx.L, o.holder, near, said === 'si' ? 'fruit' : 'nofruit', o.topic); }
+      if (said && !o.targetSaid && ['hecha', 'fruto', 'sin_fruto'].includes(o.state)) {
+        set(o, { targetSaid: said }); await bump(ctx.L, o.holder, near, said === 'si' ? 'fruit' : 'nofruit', o.topic);
+        if (said === 'si') { await bumpConf(ctx.L, o.holder, near); await bumpConf(ctx.L, q.from, firstOf(o)); }
+        if (o.outcomeAt) { await credit(ctx.L, q.from, firstOf(o), o, o.topic); if (firstOf(o) !== o.holder) await credit(ctx.L, q.from, o.holder, o, o.topic); } // lo que dijo quien buscó, ahora con la palabra de la persona
+      }
       if (o.targetSaid === 'si' && o.receipt && o.tkey && o.tkey.priv && (await countersignTarget(o))) dirty = true; // contrafirma el recibo
+      // firmó con la clave de su propio dispositivo: la presentación pesa un poco más para quien buscó
+      if (o.targetSaid === 'si' && o.receipt && !o.targetOwn && o.state === 'fruto') { const rr = await receiptById(o.receipt); if (rr && rr.cs && rr.cs.own) { set(o, { targetOwn: true }); await credit(ctx.L, q.from, firstOf(o), o, o.topic); if (firstOf(o) !== o.holder) await credit(ctx.L, q.from, o.holder, o, o.topic); } }
+      if (o.targetSaid === 'si' && o.receipt && !o.credsAt && (await issueCreds(q, o, ctx))) dirty = true; // las credenciales salen recién ahora
     }
     // lo que pasa en otra instalación se trae de allá (como mucho una vez por minuto): se piden todas a la vez y se
     // aplican en orden
     const due = [];
     for (const r of q.remotes || []) {
-      if (r.at && Date.now() - r.at < SYNC_MS) continue; r.at = Date.now(); dirty = true;
-      const l = ctx.P.get(r.node)?.link; if (!l || l.status !== 'activo') continue;
+      const l = ctx.P.get(r.node)?.link; const every = l && !l.guest && supportsIn(await peerCard(l), 'poke') ? SYNC_MS * POKE_SLOW : SYNC_MS; // si avisa sola, se le pregunta mucho menos
+      if (r.at && Date.now() - r.at < every) continue; r.at = Date.now(); dirty = true;
+      if (!l || l.status !== 'activo') continue;
       due.push([r, fed(l, 'GET', `/quest/${r.qid}`).catch((e) => { console.error('red de agentes: no pude traer el estado de otra red:', e.message); return null; }), l]);
     }
     for (const [r, pending, l] of due) {
@@ -1236,10 +1349,15 @@ module.exports = function makeAgents(d) {
           if (!cur) { if (q.offers.filter((o) => o.remote && o.holder === r.node).length >= REMOTE_OFFERS) continue; q.offers.push({ id: newId(new Set(q.offers.map((o) => o.id))), ...n }); if (ro.state === 'disponible') notify(q.from, { title: tx('Apareció un camino'), body: tx('Para: {0}', q.need.slice(0, 90)) }); continue; }
           if (['fruto', 'sin_fruto'].includes(cur.state)) {
             // lo que quedó pendiente con esa red: el aviso de cómo fue (si no llegó), la contrafirma de quien buscó, y la de la persona presentada
-            if (!cur.outcomeAck && cur.outcomeAt && (cur.outcomeTries || 0) < OUTCOME_TRIES && Date.now() - Date.parse(cur.outcomeAt) < OUTCOME_RETRY_MS) { await tellOutcome(q, cur, l); dirty = true; }
+            if (!cur.outcomeAck && cur.outcomeAt && noticeDue(cur, 'outcome')) { await tellOutcome(q, cur, l); dirty = true; }
             else if (cur.receipt) {
               if (typeof ro.receipt === 'string') await mergeTargetCs(cur, ro.receipt);
-              if (!cur.csAck && (cur.csTries || 0) < OUTCOME_TRIES) { cur.csTries = (cur.csTries || 0) + 1; const row = await receiptById(cur.receipt); if (row && row.cs && row.cs.s) await sendCountersig(cur, l, row); dirty = true; }
+              // la persona presentada contrafirmó allá: lo confirma (la palabra de esa instalación, sin el extra de la clave propia)
+              if (cur.receipt && cur.targetSaid !== 'si') { const rr = await receiptById(cur.receipt); if (rr && rr.cs && rr.cs.t) { cur.targetSaid = 'si'; await credit(ctx.L, q.from, firstOf(cur), cur, cur.topic); await bumpConf(ctx.L, q.from, firstOf(cur)); dirty = true; } }
+              if (typeof ro.cred === 'string' && cur.receipt && !cur.credIn) { if (await adoptCred(q, cur, ro.cred, l)) { cur.credIn = true; dirty = true; } }
+              // si lo que tiene la otra instalación no trae nuestra contrafirma, se le vuelve a mandar (aunque haya dicho que llegó)
+              { const theirs = typeof ro.receipt === 'string' ? splitReceipt(ro.receipt) : null; if (cur.csAck && theirs && theirs.text && !theirs.s && !cur.csRepaired) { cur.csAck = false; cur.csRepaired = true; dirty = true; } }
+              if (!cur.csAck && noticeDue(cur, 'cs')) { const row = await receiptById(cur.receipt); if (row && row.cs && row.cs.s) await sendCountersig(cur, l, row); dirty = true; }
             }
             continue;
           }
@@ -1260,20 +1378,20 @@ module.exports = function makeAgents(d) {
     // otra instalación repite el aviso si no le llegó la respuesta: se le contesta lo mismo, con el recibo
     if (o && isRemote(asker) && o.state === (ok ? 'fruto' : 'sin_fruto')) return { ok: true, state: o.state, ...(await receiptOut(o)) };
     if (!o || o.state !== 'hecha') throw fail('Esa presentación todavía no está hecha.', 409);
-    const ctx = { P: await people(), L: await ledger() }; const f = ok ? 'fruit' : 'nofruit';
-    o.state = ok ? 'fruto' : 'sin_fruto'; o.outcomeAt = new Date().toISOString();
-    await bump(ctx.L, asker, firstOf(o), f, o.topic); if (firstOf(o) !== o.holder && !o.remote) await bump(ctx.L, asker, o.holder, f, o.topic);
+    const ctx = { P: await people(), L: await ledger() };
+    o.ev = o.ev || {}; o.state = ok ? 'fruto' : 'sin_fruto'; o.outcomeAt = new Date().toISOString();
+    await credit(ctx.L, asker, firstOf(o), o, o.topic); if (firstOf(o) !== o.holder && !o.remote) await credit(ctx.L, asker, o.holder, o, o.topic);
     if (o.remote) await tellOutcome(q, o, ctx.P.get(o.holder).link); // si no llega, se repite al poner al día la búsqueda
     else if (ok) await bump(ctx.L, o.holder, (o.via || []).length ? o.via[o.via.length - 1] : asker, 'kept', o.topic); // sus pedidos valen la pena
     if (ok) await issueReceipt(q, o, ctx).catch((e) => console.error('red de agentes: recibo', e.message));
     await save('quest', q.id, q); return { ok: true, state: o.state, ...(isRemote(asker) ? await receiptOut(o) : {}) };
   }
   // Avisarle a la otra instalación cómo le fue a quien buscó. Si dio fruto, contesta con el recibo.
-  const OUTCOME_TRIES = 5, OUTCOME_RETRY_MS = 7 * 864e5;
+  // Lo que se le debe a otra instalación (cómo salió, la contrafirma) se repite hasta que conteste, cada vez más espaciado
+  // (NOTICE_BACKOFF_MS) y durante NOTICE_LIFE_MS. Todo es idempotente: repetirlo no cambia nada del otro lado.
   async function tellOutcome(q, o, link) {
-    o.outcomeTries = (o.outcomeTries || 0) + 1;
-    try { const r = await fed(link, 'POST', `/quest/${o.remote.q}/outcome`, { o: o.remote.o, ok: o.state === 'fruto' }); o.outcomeAck = true; if (o.state === 'fruto') await adoptReceipt(q, o, r, link); }
-    catch (e) { console.error('red de agentes:', e.message); }
+    try { const r = await fed(link, 'POST', `/quest/${o.remote.q}/outcome`, { o: o.remote.o, ok: o.state === 'fruto' }); noticeDone(o, 'outcome'); if (o.state === 'fruto') await adoptReceipt(q, o, r, link); }
+    catch (e) { noticeFailed(o, 'outcome'); console.error('red de agentes:', e.message); }
   }
   async function closeQuest(asker, qid) {
     const q = (await quests()).find((x) => x.id === +qid && x.from === asker); if (!q) throw fail('No existe', 404);
@@ -1300,7 +1418,7 @@ module.exports = function makeAgents(d) {
   async function tick() {
     if (!(await enabled())) return;
     const ctx = { P: await people(), L: await ledger() };
-    for (const q of (await quests()).filter((x) => !x.closed && (x.offers || []).some((o) => ['elegida', 'aceptada', 'hecha', 'disponible', 'preguntando'].includes(o.state)))) await sync(q, ctx).catch((e) => console.error('red de agentes', e.message));
+    for (const q of (await quests()).filter((x) => (!x.closed && (x.offers || []).some((o) => ['elegida', 'aceptada', 'hecha', 'disponible', 'preguntando'].includes(o.state))) || (x.offers || []).some(noticePending))) await sync(q, ctx).catch((e) => console.error('red de agentes', e.message));
     // las búsquedas en pie: una vuelta por día cada una
     const Q = await quests();
     // como mucho unas pocas por vuelta (las que hace más que no se miran): con muchas en pie, no frenan lo demás
@@ -1329,6 +1447,39 @@ module.exports = function makeAgents(d) {
   const call = (url, o = {}) => (process.env.FED_ALLOW_LOCAL === '1' || !d.publicFetch
     ? fetch(url, { method: o.method || 'GET', headers: o.headers, body: o.body, signal: AbortSignal.timeout(o.timeout || 8000), redirect: 'error' })
     : d.publicFetch(url, o));
+  const NOTICE_BACKOFF_MS = [60e3, 5 * 60e3, 30 * 60e3, 2 * 3600e3, 6 * 3600e3, 864e5], NOTICE_LIFE_MS = 90 * 864e5;
+  const noticeStart = (o, k) => Date.parse(o[k + 'First'] || o.outcomeAt || '') || Date.now();
+  const noticeDue = (o, k) => Date.now() - noticeStart(o, k) < NOTICE_LIFE_MS && !(Date.parse(o[k + 'Next'] || '') > Date.now());
+  const noticeDone = (o, k) => { o[k + 'Ack'] = true; delete o[k + 'Next']; };
+  const noticeFailed = (o, k) => { o[k + 'First'] = o[k + 'First'] || new Date().toISOString(); o[k + 'Tries'] = (o[k + 'Tries'] || 0) + 1; o[k + 'Next'] = new Date(Date.now() + NOTICE_BACKOFF_MS[Math.min(o[k + 'Tries'], NOTICE_BACKOFF_MS.length) - 1]).toISOString(); };
+  const noticePending = (o) => !!o.remote && ((!!o.outcomeAt && !o.outcomeAck) || (!!o.receipt && !o.csAck)) && Date.now() - noticeStart(o, o.outcomeAck ? 'cs' : 'outcome') < NOTICE_LIFE_MS;
+
+  // --- avisar sin esperar a que pregunte (SPEC §13.2) ---
+  // Cuando cambia lo que quien buscó vería al preguntar (solo lo visible: un camino que está "preguntando" o que se ocultó
+  // no se avisa, porque eso es justo lo que no puede saber), esta instalación le manda un aviso vacío, firmado, por el
+  // mismo vínculo, y la otra pregunta enseguida. El aviso no trae nada: lo que cambió se lee como siempre.
+  const POKE_SLOW = 15, POKE_DEBOUNCE_MS = process.env.WPP_POKE_MS != null ? +process.env.WPP_POKE_MS : 1500;
+  const pokeWait = new Map(), pokeSent = new Map();
+  const schedulePoke = (qid) => { if (pokeWait.has(qid)) return; const t = setTimeout(() => { pokeWait.delete(qid); pokeNow(qid).catch((e) => console.error('red de agentes: aviso', e.message)); }, POKE_DEBOUNCE_MS); if (t.unref) t.unref(); pokeWait.set(qid, t); };
+  async function pokeNow(qid) {
+    const q = (await quests()).find((x) => x.id === qid); if (!q || !isRemote(q.from) || q.pid == null) return;
+    const P = await people(); const l = P.get(q.from)?.link; if (!l || l.status !== 'activo' || l.guest) return;
+    if (!supportsIn(await peerCard(l), 'poke')) return;
+    const h = crypto.createHash('sha256').update(JSON.stringify(await wireOffers(q, { P, L: await ledger() }))).digest('base64url');
+    if (pokeSent.get(qid) === h) return; pokeSent.set(qid, h);
+    await fed(l, 'POST', '/poke', { qid: q.pid });
+  }
+  // Una presentación de la red de agentes cambió (la persona contestó o contó cómo le fue, quien presenta la cerró): la
+  // búsqueda se pone al día ya, y si cambió algo visible para alguien de otra instalación, le llega el aviso.
+  const touchQuest = (qid) => { setImmediate(() => runAs(0, () => serial('q:' + +qid, async () => { const q = (await quests()).find((x) => x.id === +qid); if (q) await sync(q, { P: await people(), L: await ledger() }); })).catch((e) => console.error('red de agentes: poner al día', e.message))); };
+  // del otro lado: algo cambió en una búsqueda nuestra que está allá; se pregunta ya (sin decir si existe)
+  async function fedPoke(link, b) {
+    const qid = Number(b && b.qid); if (!Number.isSafeInteger(qid) || qid <= 0) throw fail('Pedido inválido.');
+    if (link.guest) return { ok: true }; const node = 'r' + link.id;
+    const q = (await quests()).find((x) => (x.remotes || []).some((r) => r.node === node && +r.qid === qid));
+    if (q) setImmediate(() => serial('q:' + q.id, async () => { const cur = (await quests()).find((x) => x.id === q.id); if (!cur) return; (cur.remotes || []).forEach((r) => { if (r.node === node && +r.qid === qid) r.at = 0; }); await sync(cur, { P: await people(), L: await ledger() }); }).catch((e) => console.error('red de agentes: aviso recibido', e.message)));
+    return { ok: true };
+  }
   // Una llamada tal cual: firmada si el vínculo ya pasó a firmas, con el secreto si todavía no. Un vínculo que recibió la
   // clave del otro lado pero todavía no vio un pedido firmado suyo (sig.pending) sigue llamando con el secreto: si la
   // respuesta en la que mandó su clave se perdió, el otro lado todavía no sabría comprobar una firma.
@@ -1507,7 +1658,7 @@ module.exports = function makeAgents(d) {
   // tenga: así quien buscó se entera cuando la persona presentada contrafirma.
   async function wireOffers(q, ctx) {
     const out = [];
-    for (const o of q.offers.filter((x) => VISIBLE.has(x.state))) { const w = publicOffer(o, q, ctx, true); if (o.state === 'fruto' && o.receipt) { const r = await receiptById(o.receipt); if (r) w.receipt = withCountersigs(r.text, r.cs); } out.push(w); }
+    for (const o of q.offers.filter((x) => VISIBLE.has(x.state))) { const w = publicOffer(o, q, ctx, true); if (o.state === 'fruto' && o.receipt) { const r = await receiptById(o.receipt); if (r) { w.receipt = withCountersigs(r.text, r.cs); if (r.scred) w.cred = r.scred; } } out.push(w); }
     return out;
   }
   async function fedQuest(link, qid) {
@@ -1544,7 +1695,7 @@ module.exports = function makeAgents(d) {
         const c = await contactFor(uidOf(p), me, P); const net = await candidates(uidOf(p), text, c ? [c] : []);
         if (net.probe) return; // nombra a alguien de su red: sería preguntar por una persona
         let self = false; if (pf.self.on && pf.self.text.trim().length >= 3) { try { self = core.whoDoes(text, [{ id: 1, name: '·', canHelp: pf.self.text, closeness: 3 }], {}).hace.length > 0; } catch (_) { /* texto raro */ } }
-        const t = trustOf(L.get(me + '>' + p), { prior: await priorOf(me, p, P) });
+        const t = trustOf(L.get(me + '>' + p), { prior: await priorOf(me, p, P, L) });
         if (verb === 'pass') { if (self || net.list.length) scored.push({ node: p, rank: t * (self ? 1.5 : 1), self, cands: net.list.map((x) => x.id) }); }
         else scored.push({ node: p, rank: t * (1 + (self ? 1 : 0) + Math.min(1, net.list.length / 3)) }); // a quien más puede saber: lo que hace, y el mundo en el que se mueve
       };
@@ -1787,7 +1938,7 @@ module.exports = function makeAgents(d) {
   };
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? withCountersigs(r.text, r.cs) : ''; };
-  return { optoutAdd, optoutRemove, optedOutHere, keysOfContact, fedOptout, fedOptoutEval, rateHit, touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
+  return { touchQuest, fedPoke, optoutAdd, optoutRemove, optedOutHere, keysOfContact, fedOptout, fedOptoutEval, rateHit, touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
     jwkSet, newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o, reveal) => pickS('r' + link.id, (await questOf(link, q)).id, o, link.guest ? null : reveal), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),
@@ -1795,4 +1946,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { evidenceOf, originPrior, credBonusOf, CRED_PEER_MAX, helpWeight, noteW, wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

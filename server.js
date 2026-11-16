@@ -416,6 +416,7 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
     if (['si', 'no'].includes(req.body?.outcome)) { // ¿le sirvió la presentación? (una vez hecha)
       if (!['hecha', 'dio_fruto'].includes(o.d.status)) return res.status(409).json({ error: 'Esta presentación todavía no se hizo' });
       await pool.query(`UPDATE items SET data = jsonb_set(data, $2::text[], $3::jsonb), updated_at = now() WHERE id=$1`, [o.id, `{optin,${o.side}}`, { ...o.d.optin[o.side], outcome: req.body.outcome, outcomeAt: new Date().toISOString() }]);
+      if (o.d.quest) agents.touchQuest(o.d.quest.q);
       if (!o.d.optin[o.side].outcome) { // te avisa una vez: así podés cerrar la intro con lo que contó
         const nm = (await pool.query(`SELECT data->>'name' AS name FROM items WHERE kind='contact' AND id=$1`, [+o.d[o.side]])).rows[0]?.name || '';
         pushAll({ title: req.body.outcome === 'si' ? tx('A {0} le sirvió la intro', String(nm).split(/\s+/)[0]) : tx('A {0} no le sirvió la intro', String(nm).split(/\s+/)[0]), body: tx('Lo contó desde su link.'), url: '/#/conectar', tag: 'outcome-' + o.id }).catch(() => {});
@@ -436,6 +437,7 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
     const { rows: cs } = await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1)`, [[+d.a, +d.b]]); const nm = Object.fromEntries(cs.map((r) => [r.id, r.name]));
     const who = nm[+d[s]] || 'Alguien', with_ = nm[+d[o.other]] || 'la otra persona';
     const both = d.aOk === true && d.bOk === true;
+    if (d.quest) agents.touchQuest(d.quest.q);
     pushAll({ title: both ? tx('¡Los dos dijeron que sí!') : answer === 'si' ? tx('{0} dijo que sí', who) : tx('{0} prefiere no', who), body: both ? tx('Ya podés presentar a {0} y {1}.', nm[+d.a] || '', nm[+d.b] || '') : tx('A conocer a {0}.{1}', with_, note ? ' "' + note.slice(0, 100) + '"' : ''), url: '/#/conectar', tag: 'optin-' + o.id }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -1085,6 +1087,7 @@ app.post('/api/fed/rotate', fedAuth((link, req) => agents.fedRotate(link, req.bo
 app.post('/api/fed/quest/:id/close', fedAuth((link, req) => agents.fedClose(link, req.params.id))); // quien buscaba dejó de buscar
 app.post('/api/fed/unlink', fedAuth((link) => agents.fedUnlink(link))); // la otra instalación cortó el vínculo
 // quiénes pidieron no ser propuestos, sin que se pueda leer quiénes son, y la consulta a ciegas (SPEC §5.11)
+app.post('/api/fed/poke', fedAuth((link, req) => agents.fedPoke(link, req.body || {}))); // algo visible cambió en una búsqueda nuestra que está allá: se pregunta ya
 app.get('/api/fed/optout', fedAuth((link) => agents.fedOptout(link)));
 app.post('/api/fed/optout/eval', fedAuth((link, req) => agents.fedOptoutEval(link, req.body || {})));
 // Quien no quiere que lo propongan: deja su mail o teléfono y, si figura en alguna red de acá, deja de ser ofrecido.
@@ -2073,6 +2076,7 @@ app.put('/api/:kind/:id', async (req, res, next) => {
     if (!rows[0]) return res.status(404).json({ error: 'No existe' });
     if (req.params.kind === 'contact') scheduleTagging();
     if (req.params.kind === 'trip') tripShared();
+    if (req.params.kind === 'intro' && rows[0].data && rows[0].data.quest) agents.touchQuest(rows[0].data.quest.q); // de la red de agentes: quien buscó se entera ya
     res.json(row(rows[0]));
   } catch (e) { next(e); }
 });

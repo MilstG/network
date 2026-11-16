@@ -4,9 +4,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const wpp = require('../wpp');
 const lib = require('../lib.js');
+const K1 = wpp.newOptoutKey(), K2 = wpp.newOptoutKey(); // dos claves para todas las pruebas: hacer una RSA cuesta
 
 test('no me propongan a ciegas: quien pregunta obtiene el mismo valor que publica la otra instalación, sin decirle a quién busca', () => {
-  const k = wpp.newOptoutKey(); const x = 'e:ana@example.com';
+  const k = K1; const x = 'e:ana@example.com';
   const st = wpp.optoutBlind(k.pub, x); const [s] = wpp.optoutEval(k.priv, [st.b]);
   assert.equal(wpp.optoutFinish(k.pub, st, s), wpp.optoutOf(k.priv, x));
   assert.notEqual(wpp.optoutOf(k.priv, x), wpp.optoutOf(k.priv, 'e:otra@example.com'));
@@ -14,7 +15,7 @@ test('no me propongan a ciegas: quien pregunta obtiene el mismo valor que public
   assert.ok(!st.b.includes('ana') && Buffer.from(st.b, 'base64url').length === 256);
 });
 test('no me propongan a ciegas: una respuesta de otra clave, inventada o mal formada no vale', () => {
-  const k = wpp.newOptoutKey(), k2 = wpp.newOptoutKey(); const st = wpp.optoutBlind(k.pub, 'q:1144447788');
+  const k = K1, k2 = K2; const st = wpp.optoutBlind(k.pub, 'q:1144447788');
   assert.equal(wpp.optoutFinish(k.pub, st, wpp.optoutEval(k2.priv, [st.b])[0]), null, 'otra clave');
   assert.equal(wpp.optoutFinish(k.pub, st, st.b), null, 'devolver lo mismo');
   assert.equal(wpp.optoutFinish(k.pub, st, 'abc'), null);
@@ -42,4 +43,31 @@ test('candados: dos procesos con la misma clave van de a uno; con otra clave, a 
     assert.deepEqual(await lb.try('t|tick', async () => 'ran'), { value: 'ran' });
     await assert.rejects(la('t|err', async () => { throw new Error('boom'); }), /boom/); assert.deepEqual(await lb.try('t|err', async () => 1), { value: 1 }, 'un error suelta el candado');
   } finally { await a.end(); await b.end(); }
+});
+
+const A = require('../agents.js');
+test('confianza: cada presentación pesa según quiénes dijeron que sirvió', () => {
+  assert.deepEqual(A.evidenceOf({ state: 'hecha' }), { fruit: 0, nofruit: 0 }, 'sin resultado todavía, nada');
+  assert.deepEqual(A.evidenceOf({ state: 'fruto' }), { fruit: 1, nofruit: 0 }, 'lo dice solo quien buscó');
+  assert.deepEqual(A.evidenceOf({ state: 'fruto', targetSaid: 'si' }), { fruit: 1.5, nofruit: 0 }, 'lo confirma la persona presentada');
+  assert.deepEqual(A.evidenceOf({ state: 'fruto', targetSaid: 'si', targetOwn: true }), { fruit: 2, nofruit: 0 }, 'y firmó con la clave de su dispositivo');
+  assert.deepEqual(A.evidenceOf({ state: 'fruto', targetSaid: 'no' }), { fruit: 0, nofruit: 0.5 }, 'si se contradicen, no suma');
+  assert.deepEqual(A.evidenceOf({ state: 'sin_fruto', targetSaid: 'si' }), { fruit: 0, nofruit: 1 });
+  const row = { a: 'u1', b: 'u2', ...A.emptyStats() }; A.noteW(row, 'fruit', 1.5);
+  assert.ok(A.score(row) > A.score(A.noteW({ ...A.emptyStats() }, 'fruit', 1)) && row.fruit === 0, 'el peso va a la cuenta que envejece; la entera sigue contando presentaciones');
+  assert.ok(A.score(A.noteW(A.noteW({ ...A.emptyStats() }, 'fruit', 1), 'fruit', -1)) === A.score(null), 'lo que se resta vuelve al punto de partida');
+});
+test('confianza: lo que se vio de una instalación marca el punto de partida de sus nodos nuevos, y nunca lo sube', () => {
+  const bad = { a: 'u1', b: 'r7', ...A.emptyStats(), spam: 3 }, good = { a: 'u1', b: 'r8', ...A.emptyStats(), kept: 5, fruit: 3 };
+  assert.equal(A.originPrior([]), 0.6);
+  assert.ok(A.originPrior([bad]) < 0.5, 'otra cuenta de una instalación que mandó basura arranca más abajo');
+  assert.equal(A.originPrior([good]), 0.6, 'que una se haya portado bien no responde por otra');
+  assert.ok(A.originPrior([bad, good]) <= 0.6);
+});
+test('credenciales: las de otra instalación suman poco, y solo si se confía en ella', () => {
+  assert.equal(A.credBonusOf({ own: 3 }), 0.15, 'las firmadas acá, como siempre');
+  assert.equal(A.credBonusOf({ peer: 5 }, 0.4), 0, 'de una instalación en la que no se confía, nada');
+  assert.ok(Math.abs(A.credBonusOf({ peer: 5 }, 0.8) - 0.04) < 1e-9, 'como mucho 0,05, en proporción a la confianza');
+  assert.equal(A.credBonusOf({ own: 3, peer: 5 }, 1), 0.15, 'con el mismo techo de siempre');
+  assert.ok(A.CRED_PEER_MAX < 0.15);
 });

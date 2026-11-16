@@ -1058,6 +1058,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         let ck = ''; const apiB = async (method, url, body) => { const r = await fetch(UB + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; return { status: r.status, body: await r.json().catch(() => null) }; };
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
+        const opta = (await apiB('POST', '/api/contact', { name: 'Olivia Opta', closeness: 3, canHelp: 'operación fintech en México', methods: [{ type: 'email', value: 'olivia.opta@example.com' }] })).body;
         const code = (await post('/api/pro/links', {})).body.code;
         await apiB('PUT', '/api/admin/settings', { pro: false }); // viene prendida: se apaga para probar que así no conecta
         ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
@@ -1079,7 +1080,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await post(`/api/pro/quest/${mine.quests[0].id}/pick`, { o: ro.id });
         const inB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'hold');
         ok(!!inB && inB.candidates[0].name === 'Mario México' && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'elegida', 'el pedido llega a la otra red, donde su dueño ve a quién presentar');
+        { // pidió acá (en la otra instalación) que no la propongan: allá no se la puede presentar, y acá nadie se entera de a quién consultaron
+          const tok = crypto.randomBytes(18).toString('base64url'); await dbq(`INSERT INTO items(kind, data) VALUES ('optoutreq', $1)`, [{ hash: crypto.createHash('sha256').update(tok).digest('hex'), email: 'olivia.opta@example.com', undo: false, exp: new Date(Date.now() + 3600e3).toISOString() }]);
+          await fetch(U + 'api/public/no-ofrecer/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ c: tok }) });
+          const set = await fetch(U + 'api/fed/optout', { method: 'GET' }); ok(set.status === 401, 'lo que se publica de "no me propongan" es solo para instalaciones vinculadas');
+          ok(inB.candidates.some((c) => c.name === 'Olivia Opta'), 'allá encaja con el pedido');
+          const blocked = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: opta.id });
+          const rawA = JSON.stringify((await dbq(`SELECT data FROM items WHERE kind IN ('optout','questlog','fedlink','quest')`)).rows);
+          ok(blocked.status === 409 && (await apiB('GET', '/api/all')).body.contacts.find((c) => c.id === opta.id).noOffer === true && !/olivia/i.test(rawA), 'quien pidió en una instalación vinculada que no la propongan no se puede presentar allá, y esta instalación no se entera de a quién le preguntaron');
+          ok((await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'elegida', 'el camino sigue en pie: su dueña elige a otra persona'); }
         const accB = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: mex.id });
+        { // la otra instalación avisa (vacío y firmado) cuando cambia lo que quien buscó vería: acá se pone al día sin preguntar
+          let st = ''; for (let i = 0; i < 40 && st !== 'aceptada'; i++) { await new Promise((r) => setTimeout(r, 150)); st = ((await questRows()).find((r) => r.data.need === 'alguien que haya abierto operación fintech en México')?.data.offers || []).find((o) => o.id === ro.id)?.state; }
+          ok(st === 'aceptada', 'cuando allá eligen a quién presentar, acá se entera solo (sin que nadie mire la búsqueda)'); }
         const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
         // la persona presentada dice que sí desde su link, en un navegador: ahí se crea su propia clave, que la instalación no tiene
@@ -1109,7 +1122,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           ok(!!rB && rB.text.split('~')[0] === rA.text.split('~')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
           const qB = (await questRows(dbB)).pop().data;
           ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
-          ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
+          ok(!mine.creds.some((c) => c.role === 'seeker' && c.foreign) && !prB.creds.some((c) => c.role === 'connector'), 'las credenciales (en lo que se apoya un tercero) esperan a que la persona presentada confirme que le sirvió');
           const vA = await verify(U, rA.text), vB = await verify(UB, rA.text);
           ok(vA.valid === true && vA.issuedBy === UB.slice(0, -1) && vA.countersigned.seeker === true && vB.valid === true && !vB.issuedBy && (await verify(U, rA.text.replace(/^(.{30})./, (m0, a) => a + (m0[30] === 'A' ? 'B' : 'A')))).valid === false, 'el recibo se comprueba en cualquiera de las dos instalaciones');
           // la persona presentada cuenta que le sirvió, desde el mismo navegador: firma con su clave
@@ -1118,6 +1131,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const full = await verify(UB, rB.text);
           ok(rB.signed.targetOwn === true && rB.signed.target === true && !!rB.targetOwnKey && full.countersigned.targetOwn === true && full.countersigned.seeker === true, 'la persona presentada firma el recibo con su propia clave, la que quedó en su navegador');
           ok(!!rA2 && rA2.signed.targetOwn === true && rA2.text === rB.text, 'y esa firma le llega también a quien buscó, en la otra instalación');
+          ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'con su confirmación, cada uno se queda con su credencial: quien buscó, la que firmó la otra red (le llega con el estado del camino)');
           const rawB = await one(dbB, `SELECT data FROM items WHERE kind IN ('quest','receipt','intro','questlog','cred','setting')`); const stored = JSON.stringify(rawB.map((x) => sealer.openDeep(JSON.parse(JSON.stringify(x)))));
           ok(/"tkey":\{/.test(stored) && !/"tkey":\{[^}]*"priv"/.test(stored), 'la instalación no se queda con ninguna clave privada de esa presentación');
           if (process.env.DATA_KEY) { const raw = JSON.stringify(rawB.filter((x) => !x.optin)) + JSON.stringify(rawB.filter((x) => x.optin).map((x) => x.optin)); // de la intro (que vive en la red de quien presenta, con sus nombres en claro como el resto) se mira solo el link
@@ -1875,6 +1889,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ answer: 'si' }) });
         await N('PUT', '/api/intro/' + itN.id, { ...(await N('GET', '/api/all')).body.intros.find((i) => i.id === itN.id), status: 'hecha' });
         await proO(); await O('POST', `/api/pro/quest/${q3.id}/outcome`, { o: pre.o, ok: true }); po = await proO(); let pn = await proN();
+        ok(po.creds.length === 0 && pn.creds.length === 0, 'cuando quien buscó dice que dio fruto, todavía no hay credenciales: falta la palabra de la persona presentada');
+        await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ outcome: 'si' }) }); await idle(); po = await proO(); pn = await proN();
         const vc = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.creds[0].text }) })).json();
         ok(po.creds.length === 1 && po.creds[0].role === 'seeker' && pn.creds[0].role === 'connector' && po.creds_on === false && vc.valid && vc.receipt.type === 'red.intro-credential' && !/Omar|Nilda|Pía/.test(JSON.stringify(vc.receipt)), 'cuando da fruto, cada uno recibe una credencial sin nombres; mostrarla viene apagado');
         // tu agente esta semana
