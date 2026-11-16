@@ -490,3 +490,4 @@ E2E_RESET=1 DATABASE_URL=postgres://.../red_e2e npm run e2e
 ```
 Playwright no está entre las dependencias del proyecto: si está instalado aparte (global), hay que decirle a Node dónde, con `NODE_PATH=$(npm root -g)` adelante del comando. La prueba también corre el corredor de conformidad del protocolo contra la app y un intercambio completo por A2A.
 En GitHub corre sola en cada cambio, con su propio Postgres.
+La prueba no duerme tiempos fijos: después de cada paso espera a que la página quede quieta (`idle()` / `settle(página)`: sin pedidos en vuelo, timers cortos, trabajos de Claude ni cambios en pantalla), `shows()` para mirar un estado de paso (Claude pensando, un aviso) y `until()` para lo que pasa solo en el servidor (lotes, federación). Al sumar pasos, usá esas en vez de `waitForTimeout`. Con `E2E_DEBUG=1` avisa dónde una página no se aquietó en 10 s.
