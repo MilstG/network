@@ -493,3 +493,23 @@ test('1.0: en el protocolo viajan valores en inglés; se aceptan los dos', () =>
   assert.equal(W.speaksNeutral('1.0'), true); assert.equal(W.speaksNeutral('0.7'), false); assert.equal(W.speaksNeutral(undefined), false); assert.equal(W.speaksNeutral('1.2'), true);
   assert.ok(A.FEATURES.includes('neutral-wire')); assert.equal(A.WPP_VERSION, '1.0');
 });
+
+// ---------- la puerta para agentes que hablan A2A ----------
+test('A2A: un pedido es una tarea; sin nada a la vista siempre dice lo mismo, y los caminos viajan como datos', () => {
+  const now = Date.parse('2026-11-16T12:00:00Z'); const o = (id, state, extra = {}) => ({ id, state, strength: 'close', hops: 1, deadline: null, revealed: null, why: '', whyCode: '', ...extra });
+  const t0 = A.a2aTask(123456789, 'un sommelier', [], false, now);
+  assert.equal(t0.id, '123456789'); assert.equal(t0.contextId, 'wpp-123456789'); assert.equal(t0.status.state, 'TASK_STATE_WORKING'); assert.equal(t0.status.timestamp, '2026-11-16T12:00:00.000Z');
+  assert.equal(t0.status.message.role, 'ROLE_AGENT'); assert.match(t0.status.message.parts[0].text, /No paths yet/); assert.ok(t0.status.message.messageId);
+  assert.deepEqual(t0.artifacts[0].parts[0], { data: { need: 'un sommelier', paths: [] }, mediaType: 'application/json' }); assert.deepEqual(t0.artifacts[0].extensions, [A.A2A_EXT]);
+  assert.ok(!('kind' in t0) && !('kind' in t0.status.message) && !('kind' in t0.artifacts[0].parts[0]), 'A2A 1.0 no usa "kind"');
+  // que al dueño le estén preguntando no se nota: quien pide solo recibe los caminos a la vista, y sin ninguno la tarea es idéntica
+  const again = A.a2aTask(123456789, 'un sommelier', [], false, now); assert.deepEqual({ ...again.status, message: again.status.message.parts }, { ...t0.status, message: t0.status.message.parts });
+  const st = (offers, closed) => A.a2aTask(1, 'x', offers, closed, now).status;
+  assert.equal(st([o(5, 'available'), o(6, 'available')]).state, 'TASK_STATE_INPUT_REQUIRED'); assert.match(st([o(5, 'available'), o(6, 'available')]).message.parts[0].text, /2 paths available.*"action":"pick","path":5/);
+  assert.equal(st([o(5, 'picked'), o(6, 'available')]).state, 'TASK_STATE_WORKING'); assert.equal(st([o(5, 'accepted')]).state, 'TASK_STATE_WORKING');
+  const done = st([o(5, 'done', { revealed: { holder: 'Dino', target: 'Fer' } })]); assert.equal(done.state, 'TASK_STATE_INPUT_REQUIRED'); assert.match(done.message.parts[0].text, /Introduced to Fer by Dino.*"action":"outcome","path":5/);
+  assert.equal(st([o(5, 'fruit')]).state, 'TASK_STATE_COMPLETED'); assert.equal(st([o(5, 'no_fruit')]).state, 'TASK_STATE_COMPLETED'); assert.match(st([o(5, 'no_fruit')]).message.parts[0].text, /not useful/);
+  assert.equal(st([o(5, 'declined'), o(6, 'expired')]).state, 'TASK_STATE_WORKING', 'que un camino no haya llegado no termina el pedido: puede aparecer otro');
+  assert.equal(st([], true).state, 'TASK_STATE_CANCELED'); assert.equal(st([o(5, 'fruit')], true).state, 'TASK_STATE_COMPLETED', 'lo que ya dio fruto, dio fruto');
+  assert.ok(A.FEATURES.includes('a2a')); assert.equal(A.A2A_VERSION, '1.0');
+});

@@ -301,6 +301,26 @@ const DOOR_TOOLS = [
   { name: 'report_outcome', title: 'Say whether an introduction was useful', write: true, description: 'After an introduction is done, say whether it was useful. This is what trust is learned from.',
     inputSchema: { type: 'object', properties: { ask: { type: 'integer' }, path: { type: 'integer' }, useful: { type: 'boolean' } }, required: ['ask', 'path', 'useful'], additionalProperties: false } },
 ];
+// ---------- la puerta, también para agentes que hablan A2A (Agent2Agent 1.0) ----------
+// Lo mismo que por MCP, con otro sobre: un pedido es una tarea (task) de A2A. Mientras no hay nada a la vista la tarea
+// está "trabajando", y dice siempre lo mismo (no cuenta si al dueño le están preguntando); cuando hay caminos o falta
+// decir cómo fue, pide una respuesta (input-required); termina cuando se cuenta cómo fue, o se cancela al cerrarla.
+// Los caminos viajan como datos, con los valores del protocolo. offers: los caminos a la vista, ya en esos valores.
+const A2A_VERSION = '1.0', A2A_EXT = 'urn:wpp:a2a:1.0';
+const A2A_TERMINAL = ['TASK_STATE_COMPLETED', 'TASK_STATE_CANCELED', 'TASK_STATE_FAILED', 'TASK_STATE_REJECTED'];
+const A2A_NO_PATH = 'No paths yet. Owners are usually asked before anything is answered, so one may appear later: ask again with GetTask. No answer never means nobody.';
+const a2aMessage = (text) => ({ messageId: 'wpp-' + crypto.randomBytes(9).toString('base64url'), role: 'ROLE_AGENT', parts: [{ text }] });
+function a2aTask(qid, need, offers, closed, now = Date.now()) {
+  const list = offers || []; const by = (...s) => list.filter((o) => s.includes(o.state));
+  const ended = by('fruit', 'no_fruit')[0], done = by('done')[0], live = by('picked', 'accepted')[0], avail = by('available');
+  const [state, text] = ended ? ['TASK_STATE_COMPLETED', ended.state === 'fruit' ? 'The introduction was reported as useful.' : 'The introduction was reported as not useful.']
+    : closed ? ['TASK_STATE_CANCELED', 'This ask was closed.']
+    : done ? ['TASK_STATE_INPUT_REQUIRED', `Introduced to ${done.revealed ? done.revealed.target : 'someone'} by ${done.revealed ? done.revealed.holder : 'the introducer'}. Say whether it was useful: send a data part {"action":"outcome","path":${done.id},"useful":true}.`]
+    : live ? ['TASK_STATE_WORKING', live.state === 'picked' ? 'Path picked. The introducer has 48 hours to accept and then asks the third person, who decides for themselves.' : 'The introducer accepted and is asking the third person, who decides for themselves.']
+    : avail.length ? ['TASK_STATE_INPUT_REQUIRED', `${avail.length} path${avail.length > 1 ? 's' : ''} available. Pick one: send a data part {"action":"pick","path":${avail[0].id}}. A person is named only after they agreed to that introduction.`]
+    : ['TASK_STATE_WORKING', A2A_NO_PATH];
+  return { id: String(qid), contextId: 'wpp-' + qid, status: { state, message: a2aMessage(text), timestamp: new Date(now).toISOString() }, artifacts: [{ artifactId: 'paths', name: 'paths', description: 'The paths of this ask, in Warm Path Protocol wire values.', parts: [{ data: { need, paths: list }, mediaType: 'application/json' }], extensions: [A2A_EXT] }] };
+}
 const DOOR_STATE = { preguntando: 'asking', disponible: 'available', elegida: 'picked', aceptada: 'accepted', hecha: 'done', fruto: 'useful', sin_fruto: 'not useful', rechazada: 'declined', vencida: 'expired' };
 
 // ---------- credenciales: un recibo sin nombres ----------
@@ -1538,9 +1558,58 @@ module.exports = function makeAgents(d) {
     const P = await people(); const owner = U(link.owner); const k = await receiptKey();
     return signCard(k.priv, { type: 'wpp.agent-card', wpp: WPP_VERSION, agent: P.get(owner)?.name || '', for: link.name || '', installation: origin, key: (await agentKey(owner)).pub, installationKey: b64u(rawPub(k.pub)),
       tools: DOOR_TOOLS.map((t) => t.name), mcp: 'POST to this same URL (JSON-RPC, Model Context Protocol)',
+      a2a: { version: A2A_VERSION, card: 'GET <this URL>/.well-known/agent-card.json', endpoint: 'POST <this URL>/a2a (JSON-RPC, Agent2Agent)' },
       http: { auth: 'Authorization: Bearer <the token at the end of this URL>', ask: origin + '/api/fed/ask', state: origin + '/api/fed/quest/{id}', pick: origin + '/api/fed/quest/{id}/pick', withdraw: origin + '/api/fed/quest/{id}/withdraw', outcome: origin + '/api/fed/quest/{id}/outcome' },
       limits: { asksPerMonth: QUEST_BASE, hops: 2, needChars: [8, 300], decisionHours: HOLD_MS / 3600e3 },
       rules: ['Answers are coarse: whether a path exists and how close it is. Never who.', 'A person is named only after they said yes to that introduction.', 'Asks that name or pinpoint a person are not answered.', 'A human decides every introduction; no tool can decide for the owner.', 'No answer never means nobody: the agent sometimes stays silent.'] });
+  }
+  // La tarjeta de la puerta para un agente que habla A2A. base: la dirección de la puerta (que es la llave: quien lee
+  // esta tarjeta ya la tiene, por eso acá sí figura).
+  async function doorA2ACard(link, base) {
+    const P = await people(); const owner = P.get(U(link.owner))?.name || 'someone';
+    return { name: `${owner}: warm introductions`, description: `Ask whether the network of ${owner} reaches someone who fits a need. This door was opened for ${link.name || 'one person'}. Answers are coarse (a path exists and how close it is, never who); a person is named only after they agreed to that introduction; a human decides every introduction, so a task can stay working for hours.`,
+      supportedInterfaces: [{ url: base + '/a2a', protocolBinding: 'JSONRPC', protocolVersion: A2A_VERSION }], version: WPP_VERSION,
+      capabilities: { streaming: false, pushNotifications: false, extensions: [{ uri: A2A_EXT, description: 'Warm Path Protocol over A2A: an ask is a task; picks and outcomes are data parts; paths come back as a data artifact.', required: false }] },
+      defaultInputModes: ['text/plain', 'application/json'], defaultOutputModes: ['application/json', 'text/plain'],
+      skills: [{ id: 'find_path', name: 'Find a warm path', description: 'Send who you need to reach, as text or as a data part {"need": "...", "intent": "advice|service|job|investment|partner|sales", "urgency": "now|normal|no_rush"}. Do not name a specific person: asks that name or pinpoint someone are never answered. Then, on the same task: {"action":"pick","path":id}, {"action":"withdraw","path":id}, {"action":"outcome","path":id,"useful":true|false}.', tags: ['introductions', 'network', 'warm-path-protocol'], examples: ['someone who has opened operations in Mexico'], inputModes: ['text/plain', 'application/json'], outputModes: ['application/json'] }] };
+  }
+  // Un mensaje de A2A (JSON-RPC) por la puerta → la respuesta. version: lo que dice la cabecera A2A-Version.
+  async function doorA2A(link, m, version) {
+    const id = m && m.id != null ? m.id : null; const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } }); const ok = (result) => ({ jsonrpc: '2.0', id, result });
+    if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return err(-32600, 'Invalid request');
+    if (String(version || '') !== A2A_VERSION) return err(-32009, `This agent speaks A2A ${A2A_VERSION}: send the header A2A-Version: ${A2A_VERSION}.`);
+    await touchDoor(link); const me = 'r' + link.id; const p = m.params && typeof m.params === 'object' ? m.params : {};
+    const taskOf = async (qid) => { const q = await questOf(link, qid); const ctx = { P: await people(), L: await ledger() }; await sync(q, ctx); return { q, task: a2aTask(q.pid || q.id, q.need, wpp.responseToWire({ offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) }).offers, !!q.closed) }; };
+    const find = async (qid) => { try { return await taskOf(qid); } catch (e) { if (e.status === 404) return null; throw e; } };
+    try {
+      if (m.method === 'GetTask') { const t = /^\d{1,16}$/.test(String(p.id || '')) ? await find(p.id) : null; return t ? ok(t.task) : err(-32001, 'Task not found'); }
+      if (m.method === 'CancelTask') {
+        const t = /^\d{1,16}$/.test(String(p.id || '')) ? await find(p.id) : null; if (!t) return err(-32001, 'Task not found');
+        if (A2A_TERMINAL.includes(t.task.status.state)) return err(-32002, 'That task already ended.');
+        await serial('q:' + t.q.id, () => closeQuest(me, t.q.id)); return ok((await taskOf(p.id)).task);
+      }
+      if (m.method === 'SendMessage') {
+        const msg = p.message; if (!msg || typeof msg !== 'object' || msg.role !== 'ROLE_USER' || !Array.isArray(msg.parts) || !msg.parts.length || typeof msg.messageId !== 'string') return err(-32602, 'A message needs messageId, role "ROLE_USER" and at least one part.');
+        const data = (msg.parts.find((x) => x && x.data && typeof x.data === 'object' && !Array.isArray(x.data)) || {}).data || {}; const text = msg.parts.filter((x) => x && typeof x.text === 'string').map((x) => x.text).join(' ');
+        if (msg.taskId == null) { // un pedido nuevo: una tarea nueva
+          try { const r = await fedAsk(link, { need: typeof data.need === 'string' ? data.need : text, hop: 1, brief: { intent: data.intent, urgency: data.urgency } }); return ok({ task: (await taskOf(r.qid)).task }); }
+          catch (e) { if (!e.status) throw e; return ok({ message: a2aMessage(e.status === 429 ? 'Monthly quota used. Asks are limited so nobody can sweep a network.' : 'The ask needs more detail: 8 to 300 characters describing who you need, as text or as a data part {"need": "..."}.') }); }
+        }
+        const t = /^\d{1,16}$/.test(String(msg.taskId)) ? await find(msg.taskId) : null; if (!t) return err(-32001, 'Task not found');
+        if (msg.contextId != null && msg.contextId !== t.task.contextId) return err(-32602, 'contextId does not belong to that task.');
+        if (A2A_TERMINAL.includes(t.task.status.state)) return err(-32004, 'That task ended and cannot accept further messages.');
+        const path = +data.path;
+        try {
+          if (data.action === 'pick') await pickS(me, t.q.id, path);
+          else if (data.action === 'withdraw') await serial('q:' + t.q.id, () => withdraw(me, t.q.id, path));
+          else if (data.action === 'outcome') await outcomeS(me, t.q.id, path, data.useful === true);
+          else return err(-32602, 'Send a data part with "action": "pick", "withdraw" or "outcome", and "path": the id of a path of this task.');
+        } catch (e) { if (!e.status) throw e; return err(-32602, e.status === 409 ? 'That path is not in a state that allows this.' : 'That path does not exist.'); }
+        return ok({ task: (await taskOf(msg.taskId)).task });
+      }
+      if (['SendStreamingMessage', 'SubscribeToTask', 'ListTasks', 'GetExtendedAgentCard', 'CreateTaskPushNotificationConfig', 'GetTaskPushNotificationConfig', 'ListTaskPushNotificationConfigs', 'DeleteTaskPushNotificationConfig'].includes(m.method)) return err(-32004, 'This agent does not support ' + m.method + '.');
+      return err(-32601, 'Method not found: ' + m.method.slice(0, 60));
+    } catch (e) { if (e.status === 403) return err(-32004, 'The agent network is off on this installation.'); throw e; }
   }
   // Lo que cualquier instalación dice de sí (§13.6): versiones, qué soporta, límites y la clave con la que firma. De personas, nada.
   async function wellKnown(origin) {
@@ -1629,7 +1698,7 @@ module.exports = function makeAgents(d) {
   };
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? withCountersigs(r.text, r.cs) : ''; };
-  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
+  return { touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
     jwkSet, newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o, reveal) => pickS('r' + link.id, (await questOf(link, q)).id, o, link.guest ? null : reveal), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),
@@ -1637,4 +1706,4 @@ module.exports = function makeAgents(d) {
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { wpp, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

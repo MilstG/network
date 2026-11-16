@@ -335,6 +335,8 @@ Todo lo de arriba es Red LITE y funciona igual con PRO prendido o apagado. PRO e
 - **Formatos estándar (1.0):** lo que emite la instalación (recibo, credencial, referencia) es una credencial verificable del W3C firmada con JOSE; las contrafirmas, el pedido firmado y la muestra de una credencial son JWS; las claves se publican como JWK en `/.well-known/jwks.json`. Los recibos de antes se siguen comprobando igual, en `/recibo` y con `node wpp/bin/wpp.js verify`.
 - **Valores neutros:** entre instalaciones los estados y demás valores viajan en inglés; se aceptan los dos, y a una instalación de antes se le contesta como antes.
 - **Conformidad:** `node wpp/bin/wpp.js conformance https://tu-red` revisa una instalación desde afuera. La prueba de punta a punta corre ese mismo corredor contra Red.
+- **La puerta también habla A2A** (Agent2Agent 1.0): además de MCP, cada puerta tiene su tarjeta en `<puerta>/.well-known/agent-card.json` y recibe pedidos en `<puerta>/a2a`. Un pedido es una tarea; elegir un camino, retirarlo y contar cómo fue son mensajes sobre esa tarea. Las reglas son las mismas: mientras no hay nada a la vista la tarea dice siempre lo mismo, y nada decide por vos.
+- **Para sumar gente:** `wpp/site/` es la página del protocolo; `wpp/sandbox/` y `wpp/Dockerfile`, un nodo de pruebas abierto con contactos inventados; `wpp/mcp.js`, un servidor MCP para manejar un nodo propio desde un asistente (con `wpp/server.json` para el registro de MCP); y `wpp/docs/`, una guía para quien implementa y otra para quien organiza una comunidad.
 
 **Desde Claude:** con PRO, el copiloto y el conector suman `ver_caminos` y `buscar_camino` (que acepta para qué es, si apura, y dejarla en pie).
 

@@ -14,6 +14,9 @@ Node 20.
 | `vectors.json`, `tools/vectors.js` | Test vectors: fixed keys, strings to accept and strings to refuse. |
 | `peer.js` | A second implementation in one file: a one-person node, or a sandbox peer. |
 | `conformance.js` | A runner that checks any installation, from its card to a countersigned receipt. |
+| `mcp.js` | An MCP server, so an assistant can drive a node for its owner. |
+| `site/`, `sandbox/`, `Dockerfile` | The public page, and a sandbox node anyone can pair with. |
+| `docs/` | [Implementing the protocol](docs/implementing.md); [for people who run a community](docs/for-communities.md). |
 | `bin/wpp.js` | The command line for all of the above. |
 
 ## Check a receipt
@@ -106,6 +109,31 @@ named to anyone before saying yes.
 
 With `"sandbox": true` the node answers, introduces and completes on its own. That is for testing another
 implementation against it. Never run it with real contacts.
+
+## Drive a node from an assistant (MCP)
+
+Any assistant that speaks the Model Context Protocol can look for a path, pick one and say how it went, through a
+node you run. It can see what is waiting for you to decide; it cannot decide it.
+
+```bash
+WPP_ADMIN_URL=https://ana.example WPP_ADMIN_TOKEN='<the node admin token>' npx warm-path-protocol
+```
+
+The tools are `find_path`, `list_paths`, `pick_path`, `withdraw_path`, `report_outcome` and `pending_decisions`.
+`server.json` is the manifest for the MCP registry.
+
+## Host the public page and a sandbox
+
+One container serves the page, the reference files and a sandbox node that hands a pairing code to anyone who
+asks. Its contacts are made up, it answers and introduces on its own, and it forgets everything after a week.
+
+```bash
+docker build -t wpp-sandbox wpp
+```
+
+```bash
+docker run -p 8787:8787 -e WPP_ORIGIN=https://sandbox.example -v wpp-state:/app/sandbox wpp-sandbox
+```
 
 ## What the node does not do
 

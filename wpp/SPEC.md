@@ -937,6 +937,21 @@ What it does not change: a verifier still relies on the installation having reco
 
 ## 13. From v0 to v1: proposals
 
+This section keeps the proposals as they were written, each with a note of what was built since. Where they stand
+today:
+
+| Proposal | Status |
+|---|---|
+| Signed requests and key rotation (§13.1) | Built (0.6). Still proposed: pairing with no bearer secret at all; keeping request keys outside the database. |
+| Push instead of polling (§13.2) | Not built. |
+| Intro receipts (§13.3) | Built: countersigned (0.6), across installations and with the target's own key (0.7), as Verifiable Credentials (1.0). Still proposed: relaying through a third installation; value classes. |
+| Language-independent concepts (§13.4) | Wire values are language-neutral (1.0). Concept ids for the need: not built. |
+| Seeker pseudonymity at hop 2 (§13.5) | Built as the late name (0.7, §5.7). |
+| Agent card and versioning (§13.6) | Built. |
+| MCP binding (§13.7) | Built: for outside agents through a door (0.2), and for a node's own owner (`wpp/mcp.js`, 1.0). |
+| Opt-out across installations (§13.8) | Not built. |
+| A2A binding (not in the original list) | Built for doors (1.0, §17.5). |
+
 ### 13.1 Signed requests and key rotation
 
 *Built in 0.6 ([§5.5](#55-signed-requests-and-keys)): per-installation request keys, RFC 9421 signatures on every
@@ -1216,6 +1231,41 @@ revocable, at most 10 per node. There is no listing of doors or agents.
   disclosed: in v0.2 neither a guest nor a local seeker sees any "waiting" state ([§6.3](#63-answer-modes)).
 - `/.well-known/wpp.json` describes the installation ([§5.6](#56-installation-card-and-features)). It names no person.
 
+#### A2A binding
+
+The same door also speaks Agent2Agent (A2A) 1.0, for agents built on that protocol. The rules are the ones above;
+only the envelope differs. The door's signed card says so (`a2a`), without carrying the token.
+
+- **Card.** `GET <door>/.well-known/agent-card.json` returns an A2A agent card: one interface
+  (`<door>/a2a`, `JSONRPC`, protocol version `1.0`), one skill (`find_path`), and the extension
+  `urn:wpp:a2a:1.0`, not required. This card does contain the door's address, which is the key to it: whoever
+  reads it already has it.
+- **An ask is a task.** `SendMessage` with no `taskId` starts one. The need is the text of the message, or a data
+  part `{ "need", "intent", "urgency" }`. The task's `id` is the ask's id. An ask that cannot be made (too short,
+  quota used) creates no task: the result is a `message` saying why.
+- **Following up** is `SendMessage` with the task's `taskId` and a data part: `{ "action": "pick", "path": id }`,
+  `{ "action": "withdraw", "path": id }` or `{ "action": "outcome", "path": id, "useful": true | false }`.
+  `CancelTask` closes the ask. `GetTask` returns the task; a caller polls it as it would poll the ask.
+- **Paths are data.** Every task carries one artifact, `paths`, with a data part `{ "need", "paths": [offer, …] }`
+  in the wire values of [§5.9](#59-wire-values): exactly the offer object of
+  [§5.3](#53-offer-object-on-the-wire), and nothing more.
+
+| Task state | When |
+|---|---|
+| `TASK_STATE_WORKING` | Nothing visible yet, or every visible path ended; or a path is picked or accepted. |
+| `TASK_STATE_INPUT_REQUIRED` | A path is available to pick; or the introduction is done and the outcome is owed. |
+| `TASK_STATE_COMPLETED` | The outcome was reported. |
+| `TASK_STATE_CANCELED` | The ask was closed. |
+
+- **I2.** With nothing visible the task is `working` with one constant message, whether or not an owner is being
+  asked and whether or not anyone matched. A path that ended does not end the task, because that would say no
+  other path is coming.
+- **I4.** No message answers a decision of the owner.
+- A request MUST carry `A2A-Version: 1.0`; otherwise the answer is `VersionNotSupportedError` (-32009). An unknown
+  task is `TaskNotFoundError` (-32001), a message for a task that ended is `UnsupportedOperationError` (-32004),
+  as is any method this binding does not have (streaming, push notifications, listing tasks).
+- The quota and every rule of [§6](#6-answering-rules) apply as through MCP. No receipt is issued through a door.
+
 ### 17.6 Weekly digest
 
 Each node shows its owner what the agent did in the last 7 days: asks received and how many had a match, paths
@@ -1249,6 +1299,7 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
 | Verbs (§17.3) | `sendSignal`, `answerSignal`, `sigInbox`, `signalsOf`; trips: `tripSync`, `around`, `overlap` |
 | Credentials (§17.4) | `issueReceipt`, `present`, `checkPresentation`, `shownBy`, `shownFrom`, `credBonus` |
 | Doors (§17.5) | `newDoor`, `doorCard`, `doorCall`, `signCard`, `verifyCard`, `wellKnown`; routes `/puerta/:token` |
+| A2A binding (§17.5) | `a2aTask`, `doorA2A`, `doorA2ACard`; routes `/puerta/:token/a2a` and `/puerta/:token/.well-known/agent-card.json` |
 | Digest (§17.6) | `weekDigest`, `weekFor` |
 
 ### 17.9 Not built
@@ -1287,6 +1338,10 @@ Nothing in the rules changed. What changed is how things are written on the wire
   keys are JWKs named by thumbprint and published as a JWK Set. Documents of 0.x keep verifying.
 - **Schemas, test vectors, a second implementation and a conformance runner** ([§19](#19-conformance)).
 - Feature `neutral-wire`; the card carries each key also as a JWK, and the address of the JWK Set.
+- **A2A binding for doors** ([§17.5](#175-doors-outside-agents)): an A2A 1.0 agent card and JSON-RPC endpoint,
+  where an ask is a task. Feature `a2a`.
+- **An MCP server for a node's owner** (`wpp/mcp.js`), a sandbox node anyone can pair with, and a public page.
+- The specification is licensed under CC BY 4.0 and the code in `wpp/` under Apache 2.0.
 
 ### 0.7
 

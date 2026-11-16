@@ -1196,6 +1196,19 @@ app.post('/puerta/:token', async (req, res) => { try {
   res.json(batch ? out : out[0]);
 } catch (e) { console.error('puerta', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
+// La misma puerta para un agente que habla A2A (Agent2Agent 1.0): su tarjeta, y un punto de entrada JSON-RPC donde un
+// pedido es una tarea. Las reglas son las mismas que por MCP: nada decide por el dueño.
+const doorBase = (req) => rp(req).origin + '/puerta/' + req.params.token;
+app.get('/puerta/:token/.well-known/agent-card.json', async (req, res, next) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json({ error: 'Too many requests' });
+  const link = await doorOf(req); if (!link) return res.status(404).json({ error: 'This door is closed.' });
+  res.set('cache-control', 'no-store').set('referrer-policy', 'no-referrer').json(await runAs(0, () => agents.doorA2ACard(link, doorBase(req))));
+} catch (e) { next(e); } });
+app.post('/puerta/:token/a2a', async (req, res) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Too many requests'));
+  const link = await doorOf(req); if (!link) return res.status(404).json(rpcErr(null, -32001, 'This door is closed.'));
+  res.set('cache-control', 'no-store').set('A2A-Version', makeAgents.A2A_VERSION).json(await runAs(0, () => agents.doorA2A(link, req.body, req.headers['a2a-version'] || req.query['A2A-Version'])));
+} catch (e) { console.error('puerta a2a', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceiptFull(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, ...p } : { valid: false }); } catch (e) { next(e); } });
