@@ -2111,19 +2111,19 @@ function vImport() {
   <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">${__('Elegir archivo .vcf o .csv')}<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
   ${picker ? `<button class="btn full" data-act="imppick">${__('Elegir de la agenda del teléfono')}</button>` : ''}
   <div class="tiny muted" style="line-height:1.5">${__('<b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.')}</div></div>`;
-  b += `<div class="section">${__('Chats de WhatsApp')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('<b>Chat con una persona:</b> queda anotado cuándo hablaron por última vez (así "se enfría" es real). <b>Grupo:</b> los de tu red quedan como que se conocen entre sí. En WhatsApp: el chat → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Podés subir varios a la vez.')}</div>
-  <label class="btn full" style="margin:0">${__('Elegir uno o varios .txt')}<input id="wa-file" type="file" accept=".txt,text/plain" multiple class="hidden"></label>
-  <textarea id="wa-text" style="min-height:70px" placeholder="${__('…o pegá un chat acá')}" aria-label="${__('Chat de WhatsApp')}"></textarea><button class="btn" data-act="waparse">${__('Leer el chat')}</button><div id="wa1-res">${wa1Result()}</div><div id="wa-res">${waResult()}</div></div>`;
   if (L) {
     const n = L.filter((x) => x.on).length, sug = L.filter((x) => x.sug && !x.dup).length;
     b += `<div class="section" id="imp-head">${__('{0} encontrados · {1} para importar', L.length, n)}</div>`;
     if (L.length > IMP_ALL_MAX) b += `<div class="card small" style="line-height:1.45;border-color:var(--teal)">${__('Arrancan todos sin marcar: elegí solo a quienes querés en tu red. El resto no se importa (podés volver a subir el archivo cuando quieras).')}${sug ? ' ' + __('<b>Sugeridos</b> son los que tienen favorito, cumpleaños, notas o más de un dato, y no parecen un servicio.') : ''}</div>`;
     b += `<input id="imp-q" type="search" placeholder="${__('Buscar por nombre, empresa, mail o teléfono')}" aria-label="${__('Buscar en la agenda')}" autocomplete="off" value="${esc(S.impQ || '')}">
     <div class="chips" style="flex-wrap:wrap;padding-top:8px">${sug ? `<button class="chip" data-act="impsel" data-v="sug">${__('Marcar sugeridos ({0})', sug)}</button>` : ''}<button class="chip" data-act="impsel" data-v="shown">${__('Marcar los que se ven')}</button><button class="chip" data-act="impsel" data-v="none">${__('Desmarcar todos')}</button></div>
+    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div></div>
     <div id="imp-list">${impListHtml()}</div>
-    <div class="imp-bar"><div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div>
-    <button class="btn primary full" style="margin-top:10px" data-act="impsave" ${n ? '' : 'disabled'}>${impBtnText(n)}</button></div></div>`;
+    <div class="imp-bar"><button class="btn primary full" data-act="impsave" ${n ? '' : 'disabled'}>${impBtnText(n)}</button></div>`;
   }
+  b += `<div class="section">${__('Chats de WhatsApp')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('<b>Chat con una persona:</b> queda anotado cuándo hablaron por última vez (así "se enfría" es real). <b>Grupo:</b> los de tu red quedan como que se conocen entre sí. En WhatsApp: el chat → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Podés subir varios a la vez.')}</div>
+  <label class="btn full" style="margin:0">${__('Elegir uno o varios .txt')}<input id="wa-file" type="file" accept=".txt,text/plain" multiple class="hidden"></label>
+  <textarea id="wa-text" style="min-height:70px" placeholder="${__('…o pegá un chat acá')}" aria-label="${__('Chat de WhatsApp')}"></textarea><button class="btn" data-act="waparse">${__('Leer el chat')}</button><div id="wa1-res">${wa1Result()}</div><div id="wa-res">${waResult()}</div></div>`;
   return shell(b, 'form');
 }
 // Una agenda grande arranca sin marcar: se elige a quién traer. Arriba los que parecen gente de verdad (favoritos, con
@@ -2138,7 +2138,7 @@ function setImport(list, o = {}) {
     .sort((x, y) => (!!x.dup - !!y.dup) || (x.svc - y.svc) || (y.sc - x.sc) || x.name.localeCompare(y.name));
   S.impQ = ''; S.impShow = IMP_PAGE;
   if (!S.importList.length) toast(__('No encontré contactos en ese archivo'));
-  render();
+  render(); setTimeout(() => document.getElementById('imp-head')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
 }
 const impShown = () => { const q = norm(S.impQ || '').trim(); const L = S.importList || []; return q ? L.filter((x) => q.split(/\s+/).every((w) => x.key.includes(w))) : L; };
 function impListHtml() {
