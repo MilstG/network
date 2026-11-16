@@ -1038,8 +1038,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const verify = async (base, receipt) => (await fetch(base + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt }) })).json();
           const one = async (url, sql) => { const c = new Client({ connectionString: url }); await c.connect(); try { return (await c.query(sql)).rows.map((r) => r.data); } finally { await c.end(); } };
           const rA = mine.receipts.find((r) => r.foreign); let prB = (await apiB('GET', '/api/pro')).body; let rB = prB.receipts[0];
-          ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
-          ok(!!rB && rB.text.split(';')[0] === rA.text.split(';')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
+          ok(!!rA && rA.foreign === UB.slice(0, -1) && rA.issuer === UB.slice(0, -1) && rA.seekerAt === U.slice(0, -1) && rA.connector === 'Berta Remota' && rA.v === 4 && rA.text.split('~')[0].split('.').length === 3 && !rA.to && !JSON.stringify(rA).includes('Mario'), 'cuando una presentación entre dos instalaciones da fruto, quien buscó recibe el recibo que firmó la otra, sin el nombre de la persona presentada');
+          ok(!!rB && rB.text.split('~')[0] === rA.text.split('~')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
           const qB = (await questRows(dbB)).pop().data;
           ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
           ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
@@ -1057,6 +1057,27 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
             ok(/fintech en México/.test(stored) && /PRIVATE KEY/.test(stored) && raw.includes(itB.optin.b.token) === false && stored.includes(itB.optin.b.token) && !/fintech en México|PRIVATE KEY|"connector"|"holder":"u0"/.test(raw) && /"th":"[0-9a-f]{64}"/.test(raw), 'en la base van cifrados lo que se buscó, quién encajó, los nombres del recibo, las claves y el link de la persona presentada (del que queda solo la huella)'); }
           await tc.close(); }
       } finally { srvB.kill(); }
+      console.log('Red PRO: otra implementación del protocolo le habla a esta instalación y la revisa');
+      { // El corredor de conformidad (wpp/conformance.js) se conecta como un nodo mínimo, hecho aparte de esta app, y
+        // recorre el protocolo entero. Del lado de Red hay una persona: confirma la conexión, dice que hay un camino,
+        // elige a quién presentar; y la persona presentada dice que sí.
+        const { runConformance } = require('../../wpp/conformance.js');
+        await api('POST', '/api/contact', { name: 'Clara Conformidad', closeness: 4, canHelp: 'auditorías de conformidad de protocolos entre agentes', rubros: [{ name: 'Auditoría de protocolos', role: 'auditora' }] });
+        await api('POST', '/api/contact', { name: 'Ciro Conforme', closeness: 4, canHelp: 'auditorías de conformidad de protocolos', rubros: [{ name: 'Auditoría de protocolos', role: 'socio' }] });
+        const code = (await post('/api/pro/links', {})).body.code; let done = false; const steps = [];
+        const drive = (async () => { while (!done) { try {
+          const st = await proOf();
+          for (const l of st.links.filter((x) => x.status === 'confirmar' && x.name === 'WPP conformance runner')) await post(`/api/pro/links/${l.id}/confirm`, { ok: true });
+          for (const x of st.inbox.filter((i) => /auditor/.test(i.need))) {
+            if (x.kind === 'pre') await post('/api/pro/answer', { q: x.q, o: x.o, ok: true });
+            if (x.kind === 'hold') { const acc = await post('/api/pro/answer', { q: x.q, o: x.o, ok: true, candidate: x.candidates[0].id }); const it = (await api('GET', '/api/all')).intros.find((i) => i.id === acc.body.intro);
+              await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ answer: 'si' }) });
+              await api('PUT', '/api/intro/' + it.id, { ...(await api('GET', '/api/all')).intros.find((i) => i.id === it.id), bOk: true, status: 'hecha' }); }
+          } } catch (_) { /* se vuelve a intentar */ } await wait(300); } })();
+        const r = await runConformance({ target: U.slice(0, -1), code, allowLocal: true, waitMs: 40000, full: { need: 'alguien que haga auditorías de conformidad de protocolos' }, onStep: (x) => steps.push(x) });
+        done = true; await drive;
+        ok(r.failed === 0 && r.passed >= 24 && r.results.some((x) => x.id === 'full-receipt' && x.status === 'pass'), 'Red pasa el corredor de conformidad, de la tarjeta al recibo contrafirmado' + (r.failed ? ': ' + r.results.filter((x) => x.status === 'fail').map((x) => x.id + ' (' + x.detail + ')').join('; ') : ''));
+        ok(!(await proOf()).links.some((l) => l.name === 'WPP conformance runner'), 'y al terminar, el corredor corta el vínculo'); }
       await put('/api/pro/settings', { mode: 'ask' }); await put('/api/admin/settings', { pro: false });
       await p.goto(U + '#/conectar'); await p.reload(); await wait(1500);
       ok(await p.locator('[data-go=agentes]').count() === 0 && (await proOf()).enabled === false, 'al apagar PRO, Red vuelve a ser LITE'); }
@@ -1381,7 +1402,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(await p.locator('.section:has-text("El pulso de la red")').count() === 1 && await p.locator('[role=img][aria-label^="Semana del"]').count() === 8, 'quien administra ve el pulso semana a semana');
       // recibos: la presentación dio fruto, y los que participaron tienen su recibo firmado
       { const rc = (await cami.get('/api/pro')).body.receipts || []; const rd = (await dino.get('/api/pro')).body.receipts || [];
-        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && !('to' in rc[0]) && !Buffer.from(rc[0].text.split('.')[0], 'base64url').toString('utf8').includes('Fer Fiscal') && rc[0].from === 'Cami Busca' && rc[0].outcome === 'dio fruto' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
+        ok(rc.length === 1 && rd.length === 1 && rc[0].connector === 'Dino Conoce' && !('to' in rc[0]) && !Buffer.from(rc[0].text.split('.')[1], 'base64url').toString('utf8').includes('Fer Fiscal') && Buffer.from(rc[0].text.split('.')[1], 'base64url').toString('utf8').includes('VerifiableCredential') && rc[0].from === 'Cami Busca' && rc[0].outcome === 'fruit' && !JSON.stringify(rc[0]).match(/monto|amount|\$/), 'cuando la presentación da fruto, quien buscó y quien presentó tienen el mismo recibo firmado, sin montos');
         ok(!((await api('GET', '/api/pro')).receipts || []).some((r) => r.id === rc[0].id) && !((await (await fetch(U + 'api/public/receipts/key')).json()).list), 'quien no participó no lo ve: no hay directorio');
         const v = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: rc[0].text }) })).json();
         const t = rc[0].text; const bad = t.slice(0, 30) + (t[30] === 'A' ? 'B' : 'A') + t.slice(31);
@@ -1392,12 +1413,12 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await p.goto(U + 'recibo'); await p.fill('#r', rc[0].text); await p.click('#go'); await wait(600);
         ok(await p.locator('.ok:has-text("Auténtico")').count() === 1, 'la página /recibo lo comprueba');
         // contrafirmas: quien buscó firma al decir que dio fruto; la persona presentada, cuando dice que le sirvió
-        ok(rc[0].v === 3 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
+        ok(rc[0].v === 4 && rc[0].signed && rc[0].signed.seeker === true && v.countersigned && v.countersigned.seeker === true, 'el recibo lleva la firma de quien buscó, además de la de la instalación');
         await fetch(U + 'api/public/optin/' + it.optin.b.token, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ outcome: 'si' }) });
         const rc2 = (await cami.get('/api/pro')).body.receipts; const full = rc2[0].text;
         const v3 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: full }) })).json();
-        ok(rc2[0].signed.target === true && /;s=.+;t=/.test(full) && v3.valid === true && v3.countersigned.seeker === true && v3.countersigned.target === true && !JSON.stringify(v3).includes('Fer Fiscal'), 'cuando la persona presentada dice que le sirvió, también lo firma, sin que el recibo diga quién es');
-        const swap = full.replace(/;t=[^;]+/, (m) => ';t=' + rc2[0].text.match(/;s=([^;]+)/)[1]); // la firma de otro en el lugar de la persona presentada
+        ok(rc2[0].signed.target === true && full.split('~').length === 3 && v3.valid === true && v3.countersigned.seeker === true && v3.countersigned.target === true && !JSON.stringify(v3).includes('Fer Fiscal'), 'cuando la persona presentada dice que le sirvió, también lo firma, sin que el recibo diga quién es');
+        const swap = [full.split('~')[0], full.split('~')[1], full.split('~')[1]].join('~'); // la firma de otro en el lugar de la persona presentada
         const v4 = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ receipt: swap }) })).json();
         ok(v4.valid === true && v4.countersigned.seeker === true && v4.countersigned.target === false, 'una contrafirma que no es de quien el recibo dice no cuenta'); }
       // que me encuentren a mí: el pedido encaja con la persona misma, por lo que contó de sí (nunca por sus contactos)
@@ -1637,6 +1658,36 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(/1 hop, close relationship, available/.test(await call('list_paths', {})) && (await proN()).doors[0].lastUsed, 'con su OK, el agente de afuera ve que hay un camino');
         const d2 = (await N('POST', '/api/pro/doors', { name: 'Otro' })).body; await O('DELETE', '/api/pro/links/' + d2.id);
         ok((await fetch(U + d2.path.slice(1))).status === 200 && (await N('DELETE', '/api/pro/links/' + d2.id)).status === 200 && (await fetch(U + d2.path.slice(1))).status === 404, 'la puerta la cierra solo su dueño, y cerrada deja de existir');
+        { // la misma puerta para un agente que habla A2A: otra puerta, para otra persona, y el camino entero
+          const da = (await N('POST', '/api/pro/doors', { name: 'Ariel A2A' })).body; const abase = U + da.path.slice(1); const tok = da.path.split('/').pop();
+          const acard = await (await fetch(abase + '/.well-known/agent-card.json')).json(); const wcard = await (await fetch(abase)).json();
+          ok(acard.supportedInterfaces[0].url === abase + '/a2a' && acard.supportedInterfaces[0].protocolBinding === 'JSONRPC' && acard.supportedInterfaces[0].protocolVersion === '1.0' && acard.skills[0].id === 'find_path' && Array.isArray(acard.skills[0].tags) && acard.capabilities.extensions[0].uri === 'urn:wpp:a2a:1.0' && ['name', 'description', 'version', 'defaultInputModes', 'defaultOutputModes'].every((f) => f in acard) && /Nilda Nodo/.test(acard.name) && /Ariel A2A/.test(acard.description), 'la puerta tiene también su tarjeta de A2A, con lo que se puede pedir');
+          ok(wcard.a2a.version === '1.0' && !JSON.stringify(wcard).includes(tok) && AG.verifyCard(ikey.key, wcard) && (await fetch(U + 'puerta/' + 'a'.repeat(48) + '/.well-known/agent-card.json')).status === 404, 'la tarjeta firmada de la puerta dice que habla A2A, sin llevar la llave; y una puerta que no existe no tiene tarjeta');
+          const a2a = async (method, params, headers = { 'A2A-Version': '1.0' }) => (await fetch(abase + '/a2a', { method: 'POST', headers: { ...JSONH, ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: 7, method, params }) })).json();
+          const msg = (parts, extra = {}) => ({ message: { messageId: 'm-' + Math.random().toString(36).slice(2), role: 'ROLE_USER', parts, ...extra } });
+          ok((await a2a('SendMessage', msg([{ text: 'alguien de pastelería fina' }]), {})).error.code === -32009 && (await a2a('tasks/get', { id: '1' })).error.code === -32601 && (await a2a('SendStreamingMessage', {})).error.code === -32004 && (await a2a('GetTask', { id: '999999999' })).error.code === -32001 && (await a2a('SendMessage', { message: { role: 'ROLE_USER', parts: [] } })).error.code === -32602, 'sin decir la versión, con un método de antes o con algo que no hace, contesta el error que corresponde');
+          const named = (await a2a('SendMessage', msg([{ text: 'está Pía Pastelera en tu red' }]))).result.task;
+          ok(named.status.state === 'TASK_STATE_WORKING' && /No paths yet/.test(named.status.message.parts[0].text) && named.artifacts[0].parts[0].data.paths.length === 0, 'un pedido que nombra a alguien queda como cualquier otro sin camino');
+          const short = (await a2a('SendMessage', msg([{ text: 'hola' }]))).result; ok(!!short.message && short.message.role === 'ROLE_AGENT' && /more detail/.test(short.message.parts[0].text) && !short.task, 'un pedido que no alcanza no arma una tarea: vuelve un mensaje');
+          let t = (await a2a('SendMessage', msg([{ data: { need: 'una pastelera para un evento de empresa', intent: 'service' }, mediaType: 'application/json' }]))).result.task;
+          const waiting = t.status.state === 'TASK_STATE_WORKING' && t.artifacts[0].parts[0].data.paths.length === 0 && t.status.message.parts[0].text === named.status.message.parts[0].text;
+          const pre = (await proN()).inbox.find((x) => x.kind === 'pre' && /evento/.test(x.need)); await N('POST', '/api/pro/answer', { q: pre.q, o: pre.o, ok: true });
+          ok(waiting && !!pre && pre.who === 'Ariel A2A', 'mientras la dueña decide, la tarea "trabaja" y dice lo mismo que una sin nadie: no se nota que le están preguntando');
+          t = (await a2a('GetTask', { id: t.id })).result; const path = t.artifacts[0].parts[0].data.paths[0];
+          ok(t.status.state === 'TASK_STATE_INPUT_REQUIRED' && path.state === 'available' && path.strength && path.revealed === null && !JSON.stringify(t).includes('Pía') && !('kind' in t), 'cuando hay un camino, la tarea pide que se elija; los caminos van como datos, con los valores del protocolo y sin nombres');
+          ok((await a2a('SendMessage', msg([{ text: 'el primero' }], { taskId: t.id }))).error.code === -32602 && (await a2a('SendMessage', msg([{ data: { action: 'pick', path: 1 } }], { taskId: t.id }))).error.code === -32602 && (await a2a('SendMessage', msg([{ data: { action: 'pick', path: path.id } }], { taskId: t.id, contextId: 'otro' }))).error.code === -32602, 'para seguir hace falta decir qué (elegir, retirar, contar cómo fue) y sobre qué camino de esa tarea');
+          t = (await a2a('SendMessage', msg([{ data: { action: 'pick', path: path.id } }], { taskId: t.id, contextId: t.contextId }))).result.task;
+          const hold = (await proN()).inbox.find((x) => x.kind === 'hold' && /evento/.test(x.need));
+          ok(t.status.state === 'TASK_STATE_WORKING' && t.artifacts[0].parts[0].data.paths[0].state === 'picked' && !!hold && hold.candidates.length >= 1, 'al elegir, le llega a la dueña a quién presentar: lo decide ella');
+          const acc = await N('POST', '/api/pro/answer', { q: hold.q, o: hold.o, ok: true, candidate: hold.candidates[0].id }); const allN = (await N('GET', '/api/all')).body; const itA = allN.intros.find((i) => i.id === acc.body.intro);
+          await fetch(U + 'api/public/optin/' + itA.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ answer: 'si' }) }); await N('PUT', '/api/intro/' + itA.id, { ...(await N('GET', '/api/all')).body.intros.find((i) => i.id === itA.id), bOk: true, status: 'hecha' });
+          t = (await a2a('GetTask', { id: t.id })).result; const dn = t.artifacts[0].parts[0].data.paths[0];
+          ok(t.status.state === 'TASK_STATE_INPUT_REQUIRED' && dn.state === 'done' && dn.revealed.target === hold.candidates[0].name && /Say whether it was useful/.test(t.status.message.parts[0].text), 'hecha la presentación, se revela a quién, y la tarea pide contar cómo fue');
+          t = (await a2a('SendMessage', msg([{ data: { action: 'outcome', path: dn.id, useful: true } }], { taskId: t.id }))).result.task;
+          ok(t.status.state === 'TASK_STATE_COMPLETED' && t.artifacts[0].parts[0].data.paths[0].state === 'fruit' && (await a2a('SendMessage', msg([{ data: { action: 'pick', path: dn.id } }], { taskId: t.id }))).error.code === -32004 && (await a2a('CancelTask', { id: t.id })).error.code === -32002, 'al contar que sirvió la tarea termina, y una tarea terminada no acepta más mensajes');
+          const t2 = (await a2a('SendMessage', msg([{ text: 'alguien que haga catering de eventos grandes' }]))).result.task; const cn = (await a2a('CancelTask', { id: t2.id })).result;
+          ok(cn.status.state === 'TASK_STATE_CANCELED' && (await a2a('SendMessage', msg([{ text: 'otro pedido más para la misma puerta ya' }]))).result.message && /quota/.test((await a2a('SendMessage', msg([{ text: 'y otro pedido más para esta puerta' }]))).result.message.parts[0].text), 'cancelar la tarea cierra el pedido, y el cupo de la puerta vale igual que por MCP');
+          await N('DELETE', '/api/pro/links/' + da.id); ok((await fetch(abase + '/a2a', { method: 'POST', headers: { ...JSONH, 'A2A-Version': '1.0' }, body: '{}' })).status === 404, 'cerrada la puerta, tampoco contesta por A2A'); }
         // credenciales: una presentación que da fruto
         const q3 = (await O('POST', '/api/pro/quest', { need: 'una pastelera para la torta de un casamiento' })).body; let pre = (await proN()).inbox.find((x) => x.q === q3.id);
         ok(!!pre && !pre.shown, 'sin credenciales, quien pide no muestra nada');
@@ -1649,7 +1700,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const vc = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.creds[0].text }) })).json();
         ok(po.creds.length === 1 && po.creds[0].role === 'seeker' && pn.creds[0].role === 'connector' && po.creds_on === false && vc.valid && vc.receipt.type === 'red.intro-credential' && !/Omar|Nilda|Pía/.test(JSON.stringify(vc.receipt)), 'cuando da fruto, cada uno recibe una credencial sin nombres; mostrarla viene apagado');
         // tu agente esta semana
-        ok(pn.week.asked >= 3 && pn.week.said >= 2 && pn.week.intros === 1 && pn.week.fruit === 1 && po.week.searches === 3 && po.week.trust[0].name === 'Nilda Nodo' && /dio fruto/.test(po.week.trust[0].reason), 'cada uno ve lo que hizo su agente en la semana, con motivos');
+        ok(pn.week.asked >= 3 && pn.week.said >= 2 && pn.week.intros === 2 && pn.week.fruit === 2 && po.week.searches === 3 && po.week.trust[0].name === 'Nilda Nodo' && /dio fruto/.test(po.week.trust[0].reason), 'cada uno ve lo que hizo su agente en la semana, con motivos');
         // otros verbos
         const s1 = (await O('POST', '/api/pro/signal', { verb: 'ask', text: '¿Qué proveedor de harina usan las pastelerías?' })).body; pn = await proN();
         ok(pn.sigs.length === 1 && pn.sigs[0].who === 'Omar Otro' && (await O('POST', `/api/pro/signal/${s1.id}/answer`, { ok: true, reply: 'yo' })).status === 409, 'una pregunta le llega a su gente, y contesta solo a quien le llegó');

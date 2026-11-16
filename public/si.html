@@ -72,9 +72,15 @@ button:disabled{opacity:.6}
     if (!receipt || !(window.crypto && crypto.subtle && window.indexedDB)) return Promise.resolve(false);
     return ownKey().then(function (k) {
       if (!k || !k.priv) return false;
-      var msg = new TextEncoder().encode(['wpp-countersign', String(receipt).split(';')[0], 'target', 'fruit'].join('|'));
-      return crypto.subtle.sign({ name: 'Ed25519' }, k.priv, msg).then(function (sig) {
-        return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ countersign: k.pub + '.' + b64u(sig) }) }).then(function (r) { return r.ok; });
+      var te = new TextEncoder(); var text = String(receipt).split(/[;~]/)[0];
+      var send = function (cs) { return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ countersign: cs }) }).then(function (r) { return r.ok; }); };
+      // un recibo de antes (dos partes): la firma va sobre un texto simple
+      if (text.split('.').length !== 3) return crypto.subtle.sign({ name: 'Ed25519' }, k.priv, te.encode(['wpp-countersign', text, 'target', 'fruit'].join('|'))).then(function (sig) { return send(k.pub + '.' + b64u(sig)); });
+      // un recibo 1.0 es una credencial firmada (JWS): la contrafirma es otro JWS, que nombra al recibo por su huella
+      var j = function (o) { return b64u(te.encode(JSON.stringify(o))); };
+      return crypto.subtle.digest('SHA-256', te.encode(text)).then(function (h) {
+        var signed = j({ alg: 'Ed25519', typ: 'wpp-countersign+jwt', jwk: { kty: 'OKP', crv: 'Ed25519', x: k.pub } }) + '.' + j({ receipt: b64u(h), role: 'target', outcome: 'fruit', iat: Math.floor(Date.now() / 1000) });
+        return crypto.subtle.sign({ name: 'Ed25519' }, k.priv, te.encode(signed)).then(function (sig) { return send(signed + '.' + b64u(sig)); });
       });
     }).catch(function () { return false; });
   };

@@ -16,6 +16,9 @@ const crypto = require('crypto');
 const { AsyncLocalStorage } = require('async_hooks');
 const { tx } = require('./public/i18n.js');
 const core = require('./public/core.js');
+// Las firmas y los formatos del protocolo viven aparte (wpp/), para que cualquiera los pueda usar sin esta app
+const wpp = require('./wpp');
+const { RECEIPT_TYPE, CRED_TYPE, VOUCH_TYPE, SIGNED_TYPES, canonical, signReceipt, verifyReceipt, b64u, rawPub, pemOfRaw, keyId, deep, signCard, verifyCard, SIG_WINDOW_S, SIG_COMPS, digestOf, sigBase, signRequest, verifyRequest, RAW_KEY, HANDLE, SINCE, verNum, supportsIn, FEATURES, csMsg, countersign, withCountersigs, splitReceipt, countersigned, ASK_SIG_S, normNeed, nameHashOf, SALT, revealedName, askMsg, signAsk, derivedKey, verifyAsk, newKeyPair, monthsAgo, credFresh, present, checkPresentation, normAud, oneLine, WPP_VERSION, CRED_MONTHS, PRESENT_MS } = wpp;
 
 const HOLD_MS = 48 * 3600e3; // plazo para contestar un pedido elegido
 // A cuántos agentes de esta instalación les llega, como mucho, un mismo pedido: en una comunidad grande no se le
@@ -69,7 +72,7 @@ const URGENCY = ['ya', 'normal', 'sin_apuro'];
 const FUNDING = /\b(inversor(es|a|as)?|inversionistas?|investors?|levantar (capital|una ronda|fondos|plata)|rais(e|ing) (a round|capital|money|funds)|ronda (seed|semilla|pre-?seed|serie [a-c])|(seed|series [a-c]) round|fundrais\w*|angel investors?|inversores ángeles?|venture capital)\b/i;
 const JOBS = /\b(contratar|reclut\w+|recruit\w*|hir(e|ing)|candidat[oa]s?|candidates?|vacante|búsqueda laboral|busco (trabajo|empleo)|job (opening|search)|looking for a job|sumar (a|al|a mi|a nuestro) equipo|head ?hunt\w*)\b/i;
 function briefOf(need, given = {}) {
-  const g = given && typeof given === 'object' ? given : {}; const text = String(need || '');
+  const g = wpp.briefFromWire(given && typeof given === 'object' ? given : {}); const text = String(need || ''); // de otra instalación puede llegar con los valores en inglés
   const intent = SALES.test(text) ? 'venta' : FUNDING.test(text) ? 'inversion' : JOBS.test(text) ? 'trabajo' : INTENTS.includes(g.intent) ? g.intent : '';
   return { intent, urgency: URGENCY.includes(g.urgency) ? g.urgency : 'normal' };
 }
@@ -250,145 +253,14 @@ function readDecision(secret, token, now = Date.now()) {
   return { u: +u, q: +q, o: +o, k };
 }
 
-// ---------- recibos de presentación ----------
-// Cuando quien buscó dice que una presentación dio fruto, la instalación firma un recibo: quién buscó, quién lo
-// conectó (y por quién pasó), a quién conoció, de qué tema y cuándo. Lo tienen solo quienes participaron; no hay
-// directorio ni montos. Cualquiera con el recibo puede comprobar la firma con la clave pública de la instalación.
-const RECEIPT_TYPE = 'red.intro-receipt';
-// Lo que firma una instalación: el recibo (con nombres, para quienes participaron), la credencial (el mismo hecho sin
-// nombres, para mostrar) y la referencia (alguien responde por otro, a pedido de esa persona).
-const CRED_TYPE = 'red.intro-credential', VOUCH_TYPE = 'red.vouch'; const SIGNED_TYPES = [RECEIPT_TYPE, CRED_TYPE, VOUCH_TYPE];
-const canonical = (o) => JSON.stringify(Object.keys(o).sort().reduce((a, k) => ((a[k] = o[k]), a), {}));
-function signReceipt(privPem, payload) {
-  const body = canonical(payload);
-  return Buffer.from(body).toString('base64url') + '.' + crypto.sign(null, Buffer.from(body), crypto.createPrivateKey(privPem)).toString('base64url');
-}
-// → el contenido si la firma es de esa clave, o null
-function verifyReceipt(pubPem, text) {
-  const m = /^([A-Za-z0-9_-]{20,6000})\.([A-Za-z0-9_-]{60,120})$/.exec(String(text || '').trim()); if (!m) return null;
-  try {
-    const body = Buffer.from(m[1], 'base64url');
-    if (!crypto.verify(null, body, crypto.createPublicKey(pubPem), Buffer.from(m[2], 'base64url'))) return null;
-    const p = JSON.parse(body.toString('utf8')); return p && SIGNED_TYPES.includes(p.type) ? p : null;
-  } catch (_) { return null; }
-}
 
 // ---------- la puerta: que el agente de otra persona (Claude u otro, no solo Red) le pregunte al tuyo ----------
 // Una puerta es una dirección que nadie puede adivinar, para UNA persona con nombre. No hay listado ni buscador de
 // agentes: solo llega quien recibió la dirección. Por ahí su agente puede pedir caminos con las mismas reglas que
 // cualquiera (respuestas gruesas, cupo, el dueño decide todo), y nada más. La tarjeta que describe la puerta va
 // firmada por la instalación, así quien la lee sabe que es de acá.
-const WPP_VERSION = '0.7'; const DOOR_MAX = 10;
-const b64u = (buf) => Buffer.from(buf).toString('base64url');
-const rawPub = (pem) => crypto.createPublicKey(pem).export({ type: 'spki', format: 'der' }).subarray(-32); // los 32 bytes de una clave Ed25519
-const pemOfRaw = (raw) => crypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), Buffer.from(raw, 'base64url')]), format: 'der', type: 'spki' });
-const keyId = (raw) => b64u(crypto.createHash('sha256').update(Buffer.from(raw, 'base64url')).digest()).slice(0, 22); // huella corta de una clave
-const deep = (v) => (Array.isArray(v) ? v.map(deep) : v && typeof v === 'object' ? Object.keys(v).sort().reduce((a, k) => ((a[k] = deep(v[k])), a), {}) : v);
-const signCard = (privPem, card) => ({ ...card, sig: b64u(crypto.sign(null, Buffer.from(JSON.stringify(deep(card))), crypto.createPrivateKey(privPem))) });
-function verifyCard(pubPem, card) {
-  try { const { sig, ...rest } = card || {}; return typeof sig === 'string' && crypto.verify(null, Buffer.from(JSON.stringify(deep(rest))), crypto.createPublicKey(pubPem), Buffer.from(sig, 'base64url')); } catch (_) { return false; }
-}
-// ---------- pedidos firmados entre instalaciones (HTTP Message Signatures, RFC 9421, con Ed25519) ----------
-// Cada instalación tiene una clave para firmar lo que le manda a otra. Se firma el método, la dirección completa, a qué
-// vínculo va (wpp-link: el nombre que le puso quien recibe) y, si hay cuerpo, su huella (Content-Digest, RFC 9530).
-// Así el secreto no viaja en cada pedido, un pedido no se puede cambiar por el camino ni volver a mandar más tarde, y
-// la clave se puede renovar. Los componentes van siempre en este orden.
-const SIG_WINDOW_S = 300; const SIG_COMPS = ['@method', '@target-uri', 'wpp-link', 'content-digest'];
-const digestOf = (body) => 'sha-256=:' + crypto.createHash('sha256').update(body || '').digest('base64') + ':';
-const sigBase = (vals, comps, params) => comps.map((c) => `"${c}": ${vals[c]}`).join('\n') + `\n"@signature-params": ${params}`;
-// key: { kid, priv }; link: el nombre del vínculo del otro lado → las cabeceras que se suman al pedido
-function signRequest(key, { method, url, body, link }, now = Date.now()) {
-  const vals = { '@method': String(method).toUpperCase(), '@target-uri': url, 'wpp-link': link }; const comps = ['@method', '@target-uri', 'wpp-link']; const headers = { 'wpp-link': link };
-  if (body != null && body !== '') { vals['content-digest'] = digestOf(body); comps.push('content-digest'); headers['content-digest'] = vals['content-digest']; }
-  const params = `(${comps.map((c) => `"${c}"`).join(' ')});created=${Math.floor(now / 1000)};nonce="${b64u(crypto.randomBytes(12))}";keyid="${key.kid}";alg="ed25519"`; // nonce: dos pedidos iguales en el mismo segundo no dan la misma firma
-  return { ...headers, 'signature-input': 'sig1=' + params, signature: 'sig1=:' + crypto.sign(null, Buffer.from(sigBase(vals, comps, params)), crypto.createPrivateKey(key.priv)).toString('base64') + ':' };
-}
-// pubRaw: la clave del otro lado; urls: las formas en que esta instalación se conoce a sí misma (detrás de un proxy puede
-// haber más de una); body: los bytes que llegaron. → { keyid, created, sig } si la firma vale y es reciente; si no, null.
-function verifyRequest(pubRaw, { method, urls, body, headers }, now = Date.now()) {
-  try {
-    const m = /^sig1=(\(([^)]{1,200})\);created=(\d{1,12});nonce="[A-Za-z0-9_-]{8,64}";keyid="([A-Za-z0-9_-]{1,64})";alg="ed25519")$/.exec(String((headers || {})['signature-input'] || '')); const sg = /^sig1=:([A-Za-z0-9+/]{86}==):$/.exec(String((headers || {}).signature || ''));
-    if (!m || !sg) return null;
-    const comps = m[2].split(' ').map((c) => c.replace(/^"|"$/g, '')); const has = !!(body && body.length);
-    // lo que tiene que estar firmado sí o sí; y nada que no se conozca
-    if (new Set(comps).size !== comps.length || comps.some((c) => !SIG_COMPS.includes(c)) || !['@method', '@target-uri', 'wpp-link'].every((c) => comps.includes(c)) || comps.includes('content-digest') !== has) return null;
-    if (Math.abs(now / 1000 - +m[3]) > SIG_WINDOW_S) return null;
-    if (has && String(headers['content-digest'] || '') !== digestOf(body)) return null;
-    const pub = pemOfRaw(pubRaw); const sig = Buffer.from(sg[1], 'base64');
-    for (const url of urls || []) { const vals = { '@method': String(method).toUpperCase(), '@target-uri': url, 'wpp-link': String(headers['wpp-link'] || ''), 'content-digest': String(headers['content-digest'] || '') }; if (crypto.verify(null, Buffer.from(sigBase(vals, comps, m[1])), pub, sig)) return { keyid: m[4], created: +m[3], sig: sg[1] }; }
-    return null;
-  } catch (_) { return null; }
-}
-const RAW_KEY = /^[A-Za-z0-9_-]{43}$/, HANDLE = /^[A-Za-z0-9_-]{16,64}$/; // una clave Ed25519 (32 bytes) y el nombre de un vínculo
-// Qué sabe hacer otra instalación, según su tarjeta (/.well-known/wpp.json): lo que lista en `features` o, para lo que
-// es anterior a que las listara, la versión que dice hablar.
-const SINCE = { close: '0.4', unlink: '0.4', 'reason-codes': '0.4', idempotency: '0.4', withdraw: '0.5', confirm: '0.5' };
-const verNum = (v) => { const [a, b] = String(v || '').split('.').map((x) => parseInt(x, 10) || 0); return a * 1000 + b; };
-const supportsIn = (card, f) => !!card && ((Array.isArray(card.features) && card.features.includes(f)) || (!!SINCE[f] && Array.isArray(card.wpp) && card.wpp.some((v) => verNum(v) >= verNum(SINCE[f]))));
-const FEATURES = ['receipts', 'credentials', 'doors', 'brief', 'standing', 'reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'rotate', 'countersigned-receipts', 'signed-asks', 'remote-receipts', 'target-keys', 'communities', 'late-name'];
+const DOOR_MAX = 10;
 
-// ---------- recibos con contrafirma ----------
-// El recibo lo firma la instalación. Además lo firman quien buscó (con la clave de su agente) y la persona presentada
-// (con una clave que existe solo para esa presentación, así no dice quién es): cada uno firma "este recibo, mi papel,
-// dio fruto". Las contrafirmas van pegadas al recibo: recibo;s=clave.firma;t=clave.firma. El recibo dice de antemano
-// la huella de cada clave (seekerKey, targetKey), así nadie puede contrafirmar con otra.
-// Desde 0.7 la persona presentada puede tener además una clave propia, creada en su navegador al decir que sí
-// (targetOwnKey): esa no la tiene la instalación. Su contrafirma vale con cualquiera de las dos, y se dice con cuál.
-const csMsg = (text, role) => Buffer.from(['wpp-countersign', text, role, 'fruit'].join('|'));
-const countersign = (key, text, role) => key.pub + '.' + b64u(crypto.sign(null, csMsg(text, role), crypto.createPrivateKey(key.priv)));
-const withCountersigs = (text, cs) => text + (cs && cs.s ? ';s=' + cs.s : '') + (cs && cs.t ? ';t=' + cs.t : '');
-function splitReceipt(full) {
-  const [text, ...rest] = String(full || '').trim().split(';'); const out = { text };
-  rest.forEach((x) => { const m = /^([st])=([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{86})$/.exec(x); if (m && !out[m[1]]) out[m[1]] = { pub: m[2], sig: m[3] }; });
-  return out;
-}
-// payload: el recibo ya comprobado → quién lo contrafirmó de verdad (null si es un recibo de antes, sin huellas)
-function countersigned(payload, full) {
-  if (!payload || payload.type !== RECEIPT_TYPE || !(payload.seekerKey || payload.targetKey || payload.targetOwnKey)) return null;
-  const p = splitReceipt(full); const ok = (c, role, fp) => { try { return !!c && !!fp && keyId(c.pub) === fp && crypto.verify(null, csMsg(p.text, role), pemOfRaw(c.pub), Buffer.from(c.sig, 'base64url')); } catch (_) { return false; } };
-  const own = ok(p.t, 'target', payload.targetOwnKey);
-  return { seeker: ok(p.s, 'seeker', payload.seekerKey), target: own || ok(p.t, 'target', payload.targetKey), ...(payload.targetOwnKey ? { targetOwn: own } : {}) };
-}
-// ---------- el pedido firmado por quien busca ----------
-// Quien busca firma su pedido con la clave de su agente: qué pide, con qué nombre, para qué instalación (aud) y cuándo.
-// Así quien lo pasa a otra red no puede cambiarle el nombre ni el pedido, ni hacerlo pasar por un pedido directo: si
-// `aud` no es quien lo recibe, llegó pasado por alguien y no se pasa más lejos. La clave queda anotada en el pedido:
-// con ella se sabe después de quién es la contrafirma del recibo.
-const ASK_SIG_S = 300;
-const normNeed = (s) => String(s || '').trim().replace(/\s+/g, ' ').slice(0, 300);
-// El nombre puede no viajar con el pedido: en su lugar va una huella (nameHash, de un valor al azar y el nombre), y el
-// nombre llega recién cuando quien busca elige ese camino. Así una red que no tiene a nadie no se entera de quién pidió,
-// y quien sí tiene comprueba que el nombre que llega después es el que se firmó.
-const nameHashOf = (salt, name) => b64u(crypto.createHash('sha256').update(String(salt) + '|' + oneLine(name, 80)).digest());
-const SALT = /^[A-Za-z0-9_-]{16,64}$/;
-// reveal: { name, salt } → el nombre, si es el que firmó quien busca; si no, ''
-const revealedName = (seeker, reveal) => { const r = reveal && typeof reveal === 'object' ? reveal : {}; const name = typeof r.name === 'string' ? oneLine(r.name, 80) : ''; return seeker && seeker.nameHash && name && name === r.name && SALT.test(String(r.salt || '')) && nameHashOf(r.salt, name) === seeker.nameHash ? name : ''; };
-const askMsg = (s, need) => Buffer.from('wpp-ask\n' + canonical({ aud: s.aud, created: s.created, ...(s.nameHash ? { nameHash: s.nameHash } : { name: s.name }), need: normNeed(need), nonce: s.nonce }));
-// salt: si viene, el nombre no viaja (va su huella)
-function signAsk(agent, { need, name, aud, salt }, now = Date.now()) {
-  const s = { key: agent.pub, ...(salt ? { nameHash: nameHashOf(salt, name) } : { name: oneLine(name, 80) }), aud: normAud(aud), nonce: b64u(crypto.randomBytes(12)), created: Math.floor(now / 1000) };
-  return { ...s, sig: b64u(crypto.sign(null, askMsg(s, need), crypto.createPrivateKey(agent.priv))) };
-}
-// La clave con la que alguien firma sus pedidos para UNA instalación: sale de la clave de su agente y de esa dirección.
-// Es siempre la misma para esa instalación (ahí valen sus recibos y credenciales) y distinta para cada otra, así dos
-// instalaciones no pueden saber, comparando claves, que les pidió la misma persona.
-function derivedKey(agent, aud) {
-  const seed = crypto.createHmac('sha256', String(agent.priv)).update('wpp-seeker|' + normAud(aud)).digest();
-  const priv = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]), format: 'der', type: 'pkcs8' });
-  return { pub: b64u(rawPub(crypto.createPublicKey(priv).export({ type: 'spki', format: 'pem' }))), priv: priv.export({ type: 'pkcs8', format: 'pem' }) };
-}
-// → lo firmado ({ key, name | nameHash, aud, nonce, created, sig }) si la firma vale y es reciente; si no, null
-function verifyAsk(s, need, now = Date.now()) {
-  try {
-    if (!s || typeof s !== 'object' || !RAW_KEY.test(String(s.key || ''))) return null;
-    const hidden = s.nameHash != null; // el nombre o su huella: una de las dos, nunca las dos
-    if (hidden ? s.name != null || !RAW_KEY.test(String(s.nameHash)) : typeof s.name !== 'string' || !s.name || s.name !== oneLine(s.name, 80)) return null;
-    if (typeof s.aud !== 'string' || !s.aud || s.aud.length > 200 || s.aud !== normAud(s.aud) || !/^[A-Za-z0-9_-]{8,64}$/.test(String(s.nonce || '')) || !/^[A-Za-z0-9_-]{86}$/.test(String(s.sig || ''))) return null;
-    if (!Number.isInteger(s.created) || Math.abs(now / 1000 - s.created) > ASK_SIG_S) return null;
-    if (!crypto.verify(null, askMsg(s, need), pemOfRaw(s.key), Buffer.from(s.sig, 'base64url'))) return null;
-    return { key: s.key, ...(hidden ? { nameHash: s.nameHash } : { name: s.name }), aud: s.aud, nonce: s.nonce, created: s.created, sig: s.sig };
-  } catch (_) { return null; }
-}
 // ¿Es de esa comunidad? comm 0: la de quien administra (él y quienes entraron con su link); si no, la que creó un miembro
 const inComm = (node, comm, P) => { const v = P.get(node); if (!v || !v.active || String(node)[0] !== 'u') return false; return +comm === 0 ? node === 'u0' || (!!v.community && !v.hosted) : (v.comms || []).includes(+comm); };
 // ---------- lo que ya no hace falta guardar ----------
@@ -414,13 +286,12 @@ function pruneQuest(q, now = Date.now(), dry = false) {
   }
   return ch;
 }
-const newKeyPair = () => { const k = crypto.generateKeyPairSync('ed25519'); return { pub: b64u(rawPub(k.publicKey.export({ type: 'spki', format: 'pem' }))), priv: k.privateKey.export({ type: 'pkcs8', format: 'pem' }) }; };
 
 // Lo que puede hacer un agente de afuera (los nombres de la propuesta §13.7 del protocolo). Va en inglés: del otro
 // lado puede haber cualquier asistente. No hay ninguna herramienta que decida por el dueño.
 const DOOR_TOOLS = [
   { name: 'find_path', title: 'Find a warm path', write: true, description: 'Ask this person\'s agent whether their network reaches someone who fits a need. Describe who you need in one sentence, without naming a specific person (asks that name or pinpoint someone are never answered). The answer is coarse: whether a path exists, never who. The owner may be asked first, so paths can appear later: check list_paths. Uses one of a small monthly quota.',
-    inputSchema: { type: 'object', properties: { need: { type: 'string', description: 'Who you need to reach, e.g. "someone who has opened operations in Mexico, ideally fintech". 8 to 300 characters.' }, intent: { type: 'string', enum: INTENTS, description: 'What it is for, if clear: consejo (advice), servicio (hire a service), trabajo (hiring / job search), inversion (fundraising), socio (partner), venta (selling).' }, urgency: { type: 'string', enum: URGENCY, description: 'ya (this week), normal, or sin_apuro (no rush).' } }, required: ['need'], additionalProperties: false } },
+    inputSchema: { type: 'object', properties: { need: { type: 'string', description: 'Who you need to reach, e.g. "someone who has opened operations in Mexico, ideally fintech". 8 to 300 characters.' }, intent: { type: 'string', enum: [...Object.values(wpp.WIRE.intent), ...INTENTS], description: 'What it is for, if clear: advice, service (hire a service), job (hiring / job search), investment (fundraising), partner, sales. The Spanish values of earlier versions are still accepted.' }, urgency: { type: 'string', enum: [...new Set([...Object.values(wpp.WIRE.urgency), ...URGENCY])], description: 'now (this week), normal, or no_rush.' } }, required: ['need'], additionalProperties: false } },
   { name: 'list_paths', title: 'List your asks and their paths', write: false, description: 'Your asks through this door and the state of each path: asking (owner deciding), available (you can pick it), picked, accepted (the third person is being asked), done (introduced: names are revealed), plus outcomes. A person\'s name only appears after they said yes.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   { name: 'pick_path', title: 'Pick a path', write: true, description: 'Choose an available path. The introducer then has 48 hours to accept and ask the third person, who decides for themselves.',
@@ -430,6 +301,26 @@ const DOOR_TOOLS = [
   { name: 'report_outcome', title: 'Say whether an introduction was useful', write: true, description: 'After an introduction is done, say whether it was useful. This is what trust is learned from.',
     inputSchema: { type: 'object', properties: { ask: { type: 'integer' }, path: { type: 'integer' }, useful: { type: 'boolean' } }, required: ['ask', 'path', 'useful'], additionalProperties: false } },
 ];
+// ---------- la puerta, también para agentes que hablan A2A (Agent2Agent 1.0) ----------
+// Lo mismo que por MCP, con otro sobre: un pedido es una tarea (task) de A2A. Mientras no hay nada a la vista la tarea
+// está "trabajando", y dice siempre lo mismo (no cuenta si al dueño le están preguntando); cuando hay caminos o falta
+// decir cómo fue, pide una respuesta (input-required); termina cuando se cuenta cómo fue, o se cancela al cerrarla.
+// Los caminos viajan como datos, con los valores del protocolo. offers: los caminos a la vista, ya en esos valores.
+const A2A_VERSION = '1.0', A2A_EXT = 'urn:wpp:a2a:1.0';
+const A2A_TERMINAL = ['TASK_STATE_COMPLETED', 'TASK_STATE_CANCELED', 'TASK_STATE_FAILED', 'TASK_STATE_REJECTED'];
+const A2A_NO_PATH = 'No paths yet. Owners are usually asked before anything is answered, so one may appear later: ask again with GetTask. No answer never means nobody.';
+const a2aMessage = (text) => ({ messageId: 'wpp-' + crypto.randomBytes(9).toString('base64url'), role: 'ROLE_AGENT', parts: [{ text }] });
+function a2aTask(qid, need, offers, closed, now = Date.now()) {
+  const list = offers || []; const by = (...s) => list.filter((o) => s.includes(o.state));
+  const ended = by('fruit', 'no_fruit')[0], done = by('done')[0], live = by('picked', 'accepted')[0], avail = by('available');
+  const [state, text] = ended ? ['TASK_STATE_COMPLETED', ended.state === 'fruit' ? 'The introduction was reported as useful.' : 'The introduction was reported as not useful.']
+    : closed ? ['TASK_STATE_CANCELED', 'This ask was closed.']
+    : done ? ['TASK_STATE_INPUT_REQUIRED', `Introduced to ${done.revealed ? done.revealed.target : 'someone'} by ${done.revealed ? done.revealed.holder : 'the introducer'}. Say whether it was useful: send a data part {"action":"outcome","path":${done.id},"useful":true}.`]
+    : live ? ['TASK_STATE_WORKING', live.state === 'picked' ? 'Path picked. The introducer has 48 hours to accept and then asks the third person, who decides for themselves.' : 'The introducer accepted and is asking the third person, who decides for themselves.']
+    : avail.length ? ['TASK_STATE_INPUT_REQUIRED', `${avail.length} path${avail.length > 1 ? 's' : ''} available. Pick one: send a data part {"action":"pick","path":${avail[0].id}}. A person is named only after they agreed to that introduction.`]
+    : ['TASK_STATE_WORKING', A2A_NO_PATH];
+  return { id: String(qid), contextId: 'wpp-' + qid, status: { state, message: a2aMessage(text), timestamp: new Date(now).toISOString() }, artifacts: [{ artifactId: 'paths', name: 'paths', description: 'The paths of this ask, in Warm Path Protocol wire values.', parts: [{ data: { need, paths: list }, mediaType: 'application/json' }], extensions: [A2A_EXT] }] };
+}
 const DOOR_STATE = { preguntando: 'asking', disponible: 'available', elegida: 'picked', aceptada: 'accepted', hecha: 'done', fruto: 'useful', sin_fruto: 'not useful', rechazada: 'declined', vencida: 'expired' };
 
 // ---------- credenciales: un recibo sin nombres ----------
@@ -438,27 +329,10 @@ const DOOR_STATE = { preguntando: 'asking', disponible: 'available', elegida: 'p
 // mostrarla, tu agente firma "esta credencial, para este destinatario, hasta tal hora", así nadie más la puede usar ni
 // reenviar. Cada agente decide cuánto le vale: acá, un poco más de confianza de entrada, con tope. No hay puntaje, ni
 // suma, ni lista: la tiene su dueño y la muestra solo si quiere.
-const CRED_SHOW = 5, CRED_BONUS = 0.05, CRED_BONUS_MAX = 0.15, CRED_MONTHS = 24, PRESENT_MS = 3600e3;
+const CRED_SHOW = 5, CRED_BONUS = 0.05, CRED_BONUS_MAX = 0.15;
 const credBonus = (n) => Math.min(CRED_BONUS_MAX, CRED_BONUS * Math.max(0, +n || 0));
-const monthsAgo = (month, now = Date.now()) => { const [y, m] = String(month || '').split('-').map(Number); const d = new Date(now); return y && m ? (d.getUTCFullYear() - y) * 12 + (d.getUTCMonth() + 1 - m) : Infinity; };
-const credFresh = (p, now = Date.now()) => { const a = monthsAgo(p && p.month, now); return a >= -1 && a <= CRED_MONTHS; };
-// agent: { pub, priv } del dueño; aud: para quién es (el nodo o la dirección de la otra instalación)
-function present(agent, cred, aud, now = Date.now()) {
-  const exp = Math.floor((now + PRESENT_MS) / 1000).toString(36);
-  return [cred, agent.pub, exp, b64u(crypto.sign(null, Buffer.from([cred, aud, exp].join('|')), crypto.createPrivateKey(agent.priv)))].join('~');
-}
-// → el contenido de la credencial si la firmó esa instalación, es de quien la muestra, es para mí y no venció; o null
-function checkPresentation(issuerPem, text, aud, now = Date.now()) {
-  const parts = String(text || '').split('~'); if (parts.length !== 4) return null; const [cred, pub, exp, sig] = parts;
-  const p = verifyReceipt(issuerPem, cred); if (!p || p.type !== CRED_TYPE || !credFresh(p, now)) return null;
-  try {
-    if (keyId(pub) !== p.holder || !(parseInt(exp, 36) * 1000 > now)) return null;
-    return crypto.verify(null, Buffer.from([cred, aud, exp].join('|')), pemOfRaw(pub), Buffer.from(sig, 'base64url')) ? p : null;
-  } catch (_) { return null; }
-}
 // Lo que ve quien recibe el pedido: cuántas y de qué temas. Nada más.
 const shownOf = (payloads) => { const ok = (payloads || []).filter(Boolean).slice(0, CRED_SHOW); return { n: ok.length, topics: [...new Set(ok.map((p) => String(p.topic || '').slice(0, 40)).filter(Boolean))].slice(0, CRED_SHOW) }; };
-const normAud = (u) => String(u || '').trim().toLowerCase().replace(/\/+$/, '');
 
 // ---------- otros verbos: preguntar, pasar una oportunidad, pedir que respondan por vos, y por dónde anda tu gente ----------
 // Hasta acá los agentes solo sabían decir "¿conocés a alguien que…?". Estos verbos usan las mismas reglas:
@@ -470,7 +344,6 @@ const normAud = (u) => String(u || '').trim().toLowerCase().replace(/\/+$/, '');
 const VERBS = ['ask', 'pass', 'vouch']; const VERB_MONTH = { ask: 3, pass: 5, vouch: 5 };
 const SIGNAL_MS = 7 * 864e5, VOUCH_DAYS = 90, REPLY_MAX = 500;
 const signalOpen = (s, now = Date.now()) => !!s && !s.closed && now - Date.parse(s.at) < SIGNAL_MS;
-const oneLine = (v, max) => String(v || '').trim().replace(/\s+/g, ' ').slice(0, max);
 // Viajes que alguien eligió contarle a su gente: ¿coinciden en el lugar y en las fechas?
 const samePlace = (a, b) => { const n = core.norm; return n(a.city) && n(b.city) ? n(a.city) === n(b.city) : !!n(a.country) && n(a.country) === n(b.country) && !(n(a.city) && n(b.city)); };
 // Lo que se comparte de un viaje llega a otras personas: solo fechas con forma de fecha y lugares de largo razonable
@@ -597,8 +470,8 @@ module.exports = function makeAgents(d) {
   // tuvo). t: clave.firma. Reemplaza a la firma hecha con la clave de la instalación, si había.
   async function countersignOwn(qid, oid, t) {
     const found = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); if (!found || !found.payload.targetOwnKey) throw fail('No existe', 404);
-    if (typeof t !== 'string' || t.length > 200) throw fail('Pedido inválido.');
-    await csSet(found.id, (row) => { const c = countersigned(row.payload, row.text + ';t=' + t); if (!c || !c.targetOwn) throw fail('Esa firma no es de la clave de esta presentación.', 409); if (row.cs && row.cs.t === t) return false; row.cs = { ...(row.cs || {}), t, own: true }; return true; });
+    if (typeof t !== 'string' || t.length > 1500) throw fail('Pedido inválido.');
+    await csSet(found.id, (row) => { const c = countersigned(row.payload, withCountersigs(row.text, { t })); if (!c || !c.targetOwn) throw fail('Esa firma no es de la clave de esta presentación.', 409); if (row.cs && row.cs.t === t) return false; row.cs = { ...(row.cs || {}), t, own: true }; return true; });
     return { ok: true };
   }
   // ¿Falta la firma propia de la persona presentada? (el recibo nombra su clave y todavía no firmó con ella)
@@ -617,14 +490,15 @@ module.exports = function makeAgents(d) {
     let own = '';
     if (!o.self && o.intro) { const it = await runAs(uidOf(o.holder), async () => (await pool.query(`SELECT data->'optin'->'b'->>'key' AS key FROM items WHERE id=$1 AND kind='intro'`, [o.intro])).rows[0]); if (it && RAW_KEY.test(String(it.key || ''))) own = it.key; }
     if (!o.self && !o.tkey) o.tkey = newKeyPair();
-    const payload = { type: RECEIPT_TYPE, v: 3, ...(seekerPub ? { seekerKey: keyId(seekerPub) } : {}), ...(o.tkey ? { targetKey: keyId(o.tkey.pub) } : {}), ...(own ? { targetOwnKey: keyId(own) } : {}), id: 'rc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '',
+    const tp = wpp.thumbprint; const inst = { priv: k.priv, pub: b64u(rawPub(k.pub)) }; // la clave de la instalación, como la pide wpp.signDoc
+    const payload = { type: RECEIPT_TYPE, ...(seekerPub ? { seekerKey: tp(seekerPub) } : {}), ...(o.tkey ? { targetKey: tp(o.tkey.pub) } : {}), ...(own ? { targetOwnKey: tp(own) } : {}), id: 'rc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '',
       ...(far ? { seekerAt: normAud(link.url) } : {}),
       // quien pasó el pedido desde la otra red (la persona del vínculo) figura como quien respondió por quien busca; una comunidad no responde por nadie
       from: q.behalf || (q.seeker && q.seeker.name) || nm(q.from), connector: nm(o.holder), via: [...(far && q.behalf && !link.peerComm ? [nm(q.from)] : []), ...(o.via || []).map(nm)].filter(Boolean), ...(o.self ? { direct: true } : {}), topic: o.topic || '', // sin el nombre de la persona presentada: aceptó una presentación, no un comprobante con su nombre
-      introducedOn: String(o.doneAt || '').slice(0, 10), confirmedOn: localDate(), outcome: 'dio fruto' };
-    const text = signReceipt(k.priv, payload);
-    const cred = (role, pub) => signReceipt(k.priv, { type: CRED_TYPE, v: 1, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: keyId(pub) });
-    const r = await create('receipt', { text, payload, parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {},
+      introducedOn: String(o.doneAt || '').slice(0, 10), confirmedOn: localDate(), outcome: 'fruit' };
+    const text = wpp.signDoc(inst, payload);
+    const cred = (role, pub) => wpp.signDoc(inst, { type: CRED_TYPE, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: tp(pub) });
+    const r = await create('receipt', { text, payload: verifyReceipt(k.pub, text), parties: [q.from, o.holder], q: q.id, o: o.id, cs: seeker ? { s: countersign(seeker, text, 'seeker') } : {},
       ...(far && seekerPub ? { scred: cred('seeker', seekerPub) } : {}) }); // scred: la credencial de quien buscó, que se guarda allá
     o.receipt = r.id; await countersignTarget(o); // si la persona ya había dicho que le sirvió, su firma va desde el principio
     // y a cada uno de acá que participó, su credencial: lo mismo sin nombres, atada a la clave de su agente
@@ -646,7 +520,7 @@ module.exports = function makeAgents(d) {
     const pem = await peerKey(link); if (!pem) return false;
     const sp = splitReceipt(res.receipt); const payload = verifyReceipt(pem, sp.text); if (!payload || payload.type !== RECEIPT_TYPE) return false;
     // la clave con la que firmó ese pedido: la suya para esa instalación (o, en un pedido de antes, la de su agente)
-    const key = [await seekerKey(q.from, link.url), await agentKey(q.from)].find((k) => payload.seekerKey === keyId(k.pub)); const P = await people();
+    const key = [await seekerKey(q.from, link.url), await agentKey(q.from)].find((k) => payload.seekerKey === wpp.fingerprint(payload, k.pub)); const P = await people();
     if (!key || (payload.issuer && normAud(payload.issuer) !== normAud(link.url))) return false;
     const sent = (q.remotes || []).find((x) => x.node === o.holder && x.qid === o.remote.q); // el nombre con el que salió ese pedido
     if (oneLine(payload.from, 80) !== oneLine((sent && sent.name) || P.get(q.from)?.name, 80) || (o.revealed && o.revealed.holder && oneLine(payload.connector, 80) !== o.revealed.holder)) return false;
@@ -656,7 +530,7 @@ module.exports = function makeAgents(d) {
       if (all.some((x) => x.payload && x.payload.id === payload.id)) return false; // un recibo, una presentación
       row = await create('receipt', { text: sp.text, payload, parties: [q.from], q: q.id, o: o.id, cs: { s: countersign(key, sp.text, 'seeker') }, from: normAud(link.url) }); o.receipt = row.id;
       // su credencial, firmada por la otra instalación: se guarda acá y se le muestra solo a esa instalación
-      if (typeof res.cred === 'string' && res.cred.length < 4000) { const cp = verifyReceipt(pem, res.cred); if (cp && cp.type === CRED_TYPE && cp.role === 'seeker' && cp.holder === keyId(key.pub) && credFresh(cp)) await create('cred', { owner: q.from, text: res.cred, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); }
+      if (typeof res.cred === 'string' && res.cred.length < 4000) { const cp = verifyReceipt(pem, res.cred); if (cp && cp.type === CRED_TYPE && cp.role === 'seeker' && cp.holder === wpp.fingerprint(cp, key.pub) && credFresh(cp)) await create('cred', { owner: q.from, text: res.cred, payload: cp, q: q.id, o: o.id, foreign: normAud(link.url) }); }
     }
     await mergeTargetCs(o, res.receipt);
     await sendCountersig(o, link, row);
@@ -667,8 +541,8 @@ module.exports = function makeAgents(d) {
   // su propia clave reemplaza a la que hizo la instalación)
   async function mergeTargetCs(o, full) {
     if (!o.receipt || typeof full !== 'string' || full.length > 8000) return false; const sp = splitReceipt(full); if (!sp.t) return false;
-    const t = sp.t.pub + '.' + sp.t.sig; let changed = false;
-    await csSet(o.receipt, (row) => { if (sp.text !== row.text || (row.cs && row.cs.t === t)) return false; const c = countersigned(row.payload, row.text + ';t=' + t); if (!c || !c.target || (row.cs && row.cs.t && !c.targetOwn)) return false; row.cs = { ...(row.cs || {}), t, ...(c.targetOwn ? { own: true } : {}) }; changed = true; return true; });
+    const t = sp.t.raw; let changed = false;
+    await csSet(o.receipt, (row) => { if (sp.text !== row.text || (row.cs && row.cs.t === t)) return false; const c = countersigned(row.payload, withCountersigs(row.text, { t })); if (!c || !c.target || (row.cs && row.cs.t && !c.targetOwn)) return false; row.cs = { ...(row.cs || {}), t, ...(c.targetOwn ? { own: true } : {}) }; changed = true; return true; });
     return changed;
   }
   // foreign: la firmó otra instalación (de qué dirección): vale solo para mostrársela a esa
@@ -678,7 +552,7 @@ module.exports = function makeAgents(d) {
   const shownBy = async (node) => { if (isRemote(node) || !(await prefs(node)).creds) return null; const s = shownOf((await credsOf(node)).filter((c) => !c.foreign)); return { ...s, own: s.n }; };
   // a otra instalación: primero las que firmó ella (son las que le abren los dos saltos), después las de acá
   // (cada una se muestra con la clave a la que está atada: la de su agente, o la suya para esa instalación)
-  const presentTo = async (node, aud) => { const k = await agentKey(node); const mine = await seekerKey(node, aud); const to = normAud(aud); const all = (await credsOf(node)).filter((c) => !c.foreign || c.foreign === to); return [...all.filter((c) => c.foreign), ...all.filter((c) => !c.foreign)].slice(0, CRED_SHOW).map((c) => present(c.holder === keyId(mine.pub) ? mine : k, c.text, to)); };
+  const presentTo = async (node, aud) => { const k = await agentKey(node); const mine = await seekerKey(node, aud); const to = normAud(aud); const all = (await credsOf(node)).filter((c) => !c.foreign || c.foreign === to); return [...all.filter((c) => c.foreign), ...all.filter((c) => !c.foreign)].slice(0, CRED_SHOW).map((c) => present(c.holder === wpp.fingerprint(c, mine.pub) ? mine : k, c.text, to)); };
   const seekerKey = async (node, aud) => derivedKey(await agentKey(node), aud);
   // La clave con la que firma otra instalación (se pide una vez por hora, como mucho)
   const peerKeys = new Map();
@@ -923,8 +797,10 @@ module.exports = function makeAgents(d) {
         const late = (own && named) || hidden ? supportsIn(await peerCard(l), 'late-name') : false;
         if (hidden && !late) return null; // sin nombre no se le puede pedir a una red que lo espera con el pedido
         const salt = own && late ? b64u(crypto.randomBytes(16)) : '';
-        const seeker = own ? signAsk(await seekerKey(asker, l.url), { need, name: askerName, aud: l.url, ...(salt ? { salt } : {}) }) : opts.seeker || null;
-        const r = await fed(l, 'POST', '/ask', { idem: crypto.randomBytes(12).toString('base64url'), need, hop, behalf: named && !late ? askerName : '', brief: ctx.brief, ...(seeker ? { seeker } : {}), ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && Number.isInteger(r.qid)) return { remote: { node, via, qid: r.qid, ...(salt ? { salt, name: askerName } : {}) }, offers: (Array.isArray(r.offers) ? r.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS).map((ro) => fromRemote(node, via, r.qid, ro)) };
+        // a una instalación de 0.7 (no lista `jose`) el pedido firmado le va como objeto, que es lo que sabe leer
+        const signer = supportsIn(await peerCard(l), 'jose') ? signAsk : wpp.legacy.signAsk;
+        const seeker = own ? signer(await seekerKey(asker, l.url), { need, name: askerName, aud: l.url, ...(salt ? { salt } : {}) }) : (opts.seeker && (opts.seeker.raw || opts.seeker)) || null;
+        const r = await fed(l, 'POST', '/ask', { idem: crypto.randomBytes(12).toString('base64url'), need, hop, behalf: named && !late ? askerName : '', brief: supportsIn(await peerCard(l), 'neutral-wire') ? wpp.briefToWire(ctx.brief) : ctx.brief, ...(seeker ? { seeker } : {}), ...(ctx.shown && !via.length && !opts.behalf && !isRemote(asker) ? { creds: await presentTo(asker, l.url) } : {}) }); if (r && Number.isInteger(r.qid)) return { remote: { node, via, qid: r.qid, ...(salt ? { salt, name: askerName } : {}) }, offers: (Array.isArray(r.offers) ? r.offers : []).filter(remoteOk).slice(0, REMOTE_OFFERS).map((ro) => fromRemote(node, via, r.qid, ro)) };
       } catch (e) { console.error('red de agentes: otra red no contestó:', e.message); }
       return null;
     };
@@ -1035,7 +911,7 @@ module.exports = function makeAgents(d) {
     const first = firstOf(o); const name = ctx.P.get(first)?.name || 'alguien';
     const hops = (o.via ? o.via.length : 0) + 1 + (o.far ? 1 : 0);
     const out = { id: o.id, state: o.state, strength: o.strength, hops, deadline: o.deadline || null, revealed: o.revealed || null, why: o.why || '', whyCode: WHY_CODE[o.why] || o.whyCode || '' };
-    if (forRemote) return out; // entre redes viaja en español, que es la clave
+    if (forRemote) return out; // a otra red: los valores se pasan a los del protocolo al contestar (server.js), según qué versión habla
     if (o.why) out.why = tx(o.why); // se guarda en español; quien mira lo lee en su idioma
     if (o.self) out.self = true; // puede ayudar la persona misma, no alguien de su red
     const row = ctx.L.get(q.from + '>' + first); const topic = topicFor(q.need, Object.keys((row && row.topics) || {}));
@@ -1374,7 +1250,7 @@ module.exports = function makeAgents(d) {
     else headers.authorization = 'Bearer ' + link.out;
     const r = await call(url, { method, headers, body: text, timeout: 8000 });
     const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'La otra red respondió ' + r.status);
-    return j;
+    return wpp.responseFromWire(j); // los estados llegan en inglés (1.0) o en español (antes): acá se guardan como siempre
   }
   // Cambiar la fila de un vínculo: de a una por vínculo y siempre sobre lo que está guardado (nunca sobre una copia vieja)
   const withLink = (id, fn) => serial('link:' + id, async () => { const link = (await links()).find((x) => x.id === id); if (!link) return null; const out = await fn(link); await save('fedlink', link.id, link); return out === undefined ? link : out; });
@@ -1554,8 +1430,8 @@ module.exports = function makeAgents(d) {
   // del otro lado: quien buscó contrafirma el recibo que le mandó esta instalación
   async function fedCountersign(link, qid, b) {
     const q = await questOf(link, qid); const o = q.offers.find((x) => x.id === +(b || {}).o); if (!o || !o.receipt) throw fail('No existe', 404);
-    const s = String((b || {}).s || ''); if (s.length > 200) throw fail('Pedido inválido.');
-    const r = await csSet(o.receipt, (row) => { const c = countersigned(row.payload, row.text + ';s=' + s); if (!c || !c.seeker) throw fail('Esa firma no es de quien buscó.', 409); if (row.cs && row.cs.s) return false; row.cs = { ...(row.cs || {}), s }; return true; });
+    const s = String((b || {}).s || ''); if (s.length > 1500) throw fail('Pedido inválido.');
+    const r = await csSet(o.receipt, (row) => { const c = countersigned(row.payload, withCountersigs(row.text, { s })); if (!c || !c.seeker) throw fail('Esa firma no es de quien buscó.', 409); if (row.cs && row.cs.s) return false; row.cs = { ...(row.cs || {}), s }; return true; });
     if (!r) throw fail('No existe', 404);
     return { ok: true, receipt: withCountersigs(r.text, r.cs) };
   }
@@ -1610,7 +1486,7 @@ module.exports = function makeAgents(d) {
     } else {
       // responder por alguien: la instalación firma lo que dijo, para el destinatario que nombró quien lo pidió
       const k = await receiptKey(); const payload = { type: VOUCH_TYPE, v: 1, id: 'vc_' + crypto.randomBytes(9).toString('base64url'), issuer: process.env.APP_ORIGIN || (await adminSetting('origin')) || '', voucher: myName, subject: P.get(s.from)?.name || '', audience: s.audience || '', about: s.text, note: oneLine(b.note, 300), date: localDate(), validUntil: localDate(new Date(Date.now() + VOUCH_DAYS * 864e5)) };
-      Object.assign(e, { state: 'si', vouch: signReceipt(k.priv, payload), validUntil: payload.validUntil, note: payload.note }); notify(s.from, { title: tx('{0} respondió por vos', myName), body: tx('Ante {0}. Copiá la referencia y mandásela.', s.audience || '') });
+      Object.assign(e, { state: 'si', vouch: wpp.signDoc({ priv: k.priv, pub: b64u(rawPub(k.pub)) }, payload), validUntil: payload.validUntil, note: payload.note }); notify(s.from, { title: tx('{0} respondió por vos', myName), body: tx('Ante {0}. Copiá la referencia y mandásela.', s.audience || '') });
     }
     await save('signal', s.id, s); return { ...out, state: e.state };
   }
@@ -1682,14 +1558,63 @@ module.exports = function makeAgents(d) {
     const P = await people(); const owner = U(link.owner); const k = await receiptKey();
     return signCard(k.priv, { type: 'wpp.agent-card', wpp: WPP_VERSION, agent: P.get(owner)?.name || '', for: link.name || '', installation: origin, key: (await agentKey(owner)).pub, installationKey: b64u(rawPub(k.pub)),
       tools: DOOR_TOOLS.map((t) => t.name), mcp: 'POST to this same URL (JSON-RPC, Model Context Protocol)',
+      a2a: { version: A2A_VERSION, card: 'GET <this URL>/.well-known/agent-card.json', endpoint: 'POST <this URL>/a2a (JSON-RPC, Agent2Agent)' },
       http: { auth: 'Authorization: Bearer <the token at the end of this URL>', ask: origin + '/api/fed/ask', state: origin + '/api/fed/quest/{id}', pick: origin + '/api/fed/quest/{id}/pick', withdraw: origin + '/api/fed/quest/{id}/withdraw', outcome: origin + '/api/fed/quest/{id}/outcome' },
       limits: { asksPerMonth: QUEST_BASE, hops: 2, needChars: [8, 300], decisionHours: HOLD_MS / 3600e3 },
       rules: ['Answers are coarse: whether a path exists and how close it is. Never who.', 'A person is named only after they said yes to that introduction.', 'Asks that name or pinpoint a person are not answered.', 'A human decides every introduction; no tool can decide for the owner.', 'No answer never means nobody: the agent sometimes stays silent.'] });
   }
+  // La tarjeta de la puerta para un agente que habla A2A. base: la dirección de la puerta (que es la llave: quien lee
+  // esta tarjeta ya la tiene, por eso acá sí figura).
+  async function doorA2ACard(link, base) {
+    const P = await people(); const owner = P.get(U(link.owner))?.name || 'someone';
+    return { name: `${owner}: warm introductions`, description: `Ask whether the network of ${owner} reaches someone who fits a need. This door was opened for ${link.name || 'one person'}. Answers are coarse (a path exists and how close it is, never who); a person is named only after they agreed to that introduction; a human decides every introduction, so a task can stay working for hours.`,
+      supportedInterfaces: [{ url: base + '/a2a', protocolBinding: 'JSONRPC', protocolVersion: A2A_VERSION }], version: WPP_VERSION,
+      capabilities: { streaming: false, pushNotifications: false, extensions: [{ uri: A2A_EXT, description: 'Warm Path Protocol over A2A: an ask is a task; picks and outcomes are data parts; paths come back as a data artifact.', required: false }] },
+      defaultInputModes: ['text/plain', 'application/json'], defaultOutputModes: ['application/json', 'text/plain'],
+      skills: [{ id: 'find_path', name: 'Find a warm path', description: 'Send who you need to reach, as text or as a data part {"need": "...", "intent": "advice|service|job|investment|partner|sales", "urgency": "now|normal|no_rush"}. Do not name a specific person: asks that name or pinpoint someone are never answered. Then, on the same task: {"action":"pick","path":id}, {"action":"withdraw","path":id}, {"action":"outcome","path":id,"useful":true|false}.', tags: ['introductions', 'network', 'warm-path-protocol'], examples: ['someone who has opened operations in Mexico'], inputModes: ['text/plain', 'application/json'], outputModes: ['application/json'] }] };
+  }
+  // Un mensaje de A2A (JSON-RPC) por la puerta → la respuesta. version: lo que dice la cabecera A2A-Version.
+  async function doorA2A(link, m, version) {
+    const id = m && m.id != null ? m.id : null; const err = (code, message) => ({ jsonrpc: '2.0', id, error: { code, message } }); const ok = (result) => ({ jsonrpc: '2.0', id, result });
+    if (!m || typeof m !== 'object' || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return err(-32600, 'Invalid request');
+    if (String(version || '') !== A2A_VERSION) return err(-32009, `This agent speaks A2A ${A2A_VERSION}: send the header A2A-Version: ${A2A_VERSION}.`);
+    await touchDoor(link); const me = 'r' + link.id; const p = m.params && typeof m.params === 'object' ? m.params : {};
+    const taskOf = async (qid) => { const q = await questOf(link, qid); const ctx = { P: await people(), L: await ledger() }; await sync(q, ctx); return { q, task: a2aTask(q.pid || q.id, q.need, wpp.responseToWire({ offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) }).offers, !!q.closed) }; };
+    const find = async (qid) => { try { return await taskOf(qid); } catch (e) { if (e.status === 404) return null; throw e; } };
+    try {
+      if (m.method === 'GetTask') { const t = /^\d{1,16}$/.test(String(p.id || '')) ? await find(p.id) : null; return t ? ok(t.task) : err(-32001, 'Task not found'); }
+      if (m.method === 'CancelTask') {
+        const t = /^\d{1,16}$/.test(String(p.id || '')) ? await find(p.id) : null; if (!t) return err(-32001, 'Task not found');
+        if (A2A_TERMINAL.includes(t.task.status.state)) return err(-32002, 'That task already ended.');
+        await serial('q:' + t.q.id, () => closeQuest(me, t.q.id)); return ok((await taskOf(p.id)).task);
+      }
+      if (m.method === 'SendMessage') {
+        const msg = p.message; if (!msg || typeof msg !== 'object' || msg.role !== 'ROLE_USER' || !Array.isArray(msg.parts) || !msg.parts.length || typeof msg.messageId !== 'string') return err(-32602, 'A message needs messageId, role "ROLE_USER" and at least one part.');
+        const data = (msg.parts.find((x) => x && x.data && typeof x.data === 'object' && !Array.isArray(x.data)) || {}).data || {}; const text = msg.parts.filter((x) => x && typeof x.text === 'string').map((x) => x.text).join(' ');
+        if (msg.taskId == null) { // un pedido nuevo: una tarea nueva
+          try { const r = await fedAsk(link, { need: typeof data.need === 'string' ? data.need : text, hop: 1, brief: { intent: data.intent, urgency: data.urgency } }); return ok({ task: (await taskOf(r.qid)).task }); }
+          catch (e) { if (!e.status) throw e; return ok({ message: a2aMessage(e.status === 429 ? 'Monthly quota used. Asks are limited so nobody can sweep a network.' : 'The ask needs more detail: 8 to 300 characters describing who you need, as text or as a data part {"need": "..."}.') }); }
+        }
+        const t = /^\d{1,16}$/.test(String(msg.taskId)) ? await find(msg.taskId) : null; if (!t) return err(-32001, 'Task not found');
+        if (msg.contextId != null && msg.contextId !== t.task.contextId) return err(-32602, 'contextId does not belong to that task.');
+        if (A2A_TERMINAL.includes(t.task.status.state)) return err(-32004, 'That task ended and cannot accept further messages.');
+        const path = +data.path;
+        try {
+          if (data.action === 'pick') await pickS(me, t.q.id, path);
+          else if (data.action === 'withdraw') await serial('q:' + t.q.id, () => withdraw(me, t.q.id, path));
+          else if (data.action === 'outcome') await outcomeS(me, t.q.id, path, data.useful === true);
+          else return err(-32602, 'Send a data part with "action": "pick", "withdraw" or "outcome", and "path": the id of a path of this task.');
+        } catch (e) { if (!e.status) throw e; return err(-32602, e.status === 409 ? 'That path is not in a state that allows this.' : 'That path does not exist.'); }
+        return ok({ task: (await taskOf(msg.taskId)).task });
+      }
+      if (['SendStreamingMessage', 'SubscribeToTask', 'ListTasks', 'GetExtendedAgentCard', 'CreateTaskPushNotificationConfig', 'GetTaskPushNotificationConfig', 'ListTaskPushNotificationConfigs', 'DeleteTaskPushNotificationConfig'].includes(m.method)) return err(-32004, 'This agent does not support ' + m.method + '.');
+      return err(-32601, 'Method not found: ' + m.method.slice(0, 60));
+    } catch (e) { if (e.status === 403) return err(-32004, 'The agent network is off on this installation.'); throw e; }
+  }
   // Lo que cualquier instalación dice de sí (§13.6): versiones, qué soporta, límites y la clave con la que firma. De personas, nada.
   async function wellKnown(origin) {
     if (!(await enabled())) return null;
-    return { wpp: ['0.1', WPP_VERSION], installation: origin, features: FEATURES, limits: { hops: 2, asksPerMonth: QUEST_BASE, pairAsksPer30Days: PAIR_CAP, needChars: [8, 300] }, keys: { receipts: { alg: 'Ed25519', key: b64u(rawPub((await receiptKey()).pub)), pem: (await receiptKey()).pub }, requests: await (async () => { const fk = await fedKeys(); return { alg: 'Ed25519', key: fk.keys[fk.cur].pub, kid: fk.cur }; })() }, verify: origin + '/api/public/receipts/verify' };
+    return { wpp: ['0.1', WPP_VERSION], installation: origin, features: FEATURES, limits: { hops: 2, asksPerMonth: QUEST_BASE, pairAsksPer30Days: PAIR_CAP, needChars: [8, 300] }, keys: { receipts: await (async () => { const raw = b64u(rawPub((await receiptKey()).pub)); return { alg: 'Ed25519', key: raw, pem: (await receiptKey()).pub, jwk: wpp.jwkOf(raw), thumbprint: wpp.thumbprint(raw) }; })(), requests: await (async () => { const fk = await fedKeys(); return { alg: 'Ed25519', key: fk.keys[fk.cur].pub, kid: fk.cur, jwk: wpp.jwkOf(fk.keys[fk.cur].pub) }; })(), jwks: origin + '/.well-known/jwks.json' }, verify: origin + '/api/public/receipts/verify' };
   }
   const doorQuests = async (link) => { const ctx = { P: await people(), L: await ledger() }; const mine = (await quests()).filter((q) => q.from === 'r' + link.id && !q.closed).sort((a, b) => b.id - a.id).slice(0, 20); for (const q of mine) await sync(q, ctx); return mine.map((q) => ({ id: q.pid || q.id, need: q.need, offers: q.offers.filter((o) => VISIBLE.has(o.state)).map((o) => publicOffer(o, q, ctx, true)) })); };
   // Sin camino a la vista se dice siempre lo mismo: si no, la respuesta contaría si la red del dueño encajó antes de que él decida
@@ -1757,13 +1682,15 @@ module.exports = function makeAgents(d) {
   }
 
   const receiptPublicKey = async () => (await receiptKey()).pub;
+  // Las claves públicas de la instalación como JWK Set: con la primera firma lo que emite; con la otra, sus pedidos
+  const jwkSet = async () => { if (!(await enabled())) return null; const fk = await fedKeys(); return wpp.jwks([{ raw: b64u(rawPub((await receiptKey()).pub)) }, { raw: fk.keys[fk.cur].pub }]); };
   // → el contenido si lo firmó esta instalación (y, si es un recibo, quién lo contrafirmó); o null
   const checkReceipt = async (text) => verifyReceipt((await receiptKey()).pub, splitReceipt(text).text);
   // Un recibo que firmó otra instalación se comprueba con la clave que publica esa dirección, si es una con la que hay un vínculo
   const checkReceiptFull = async (text) => {
     const sp = splitReceipt(text); let receipt = verifyReceipt((await receiptKey()).pub, sp.text); let issuedBy = '';
     if (!receipt) {
-      let issuer = ''; try { issuer = normAud(JSON.parse(Buffer.from(sp.text.split('.')[0], 'base64url').toString('utf8')).issuer); } catch (_) { /* no es un recibo */ }
+      const issuer = normAud(wpp.peekIssuer(sp.text)); // quién dice que lo firmó (todavía sin comprobar)
       const l = issuer && (await links()).find((x) => x.status === 'activo' && !x.guest && normAud(x.url) === issuer); const pem = l ? await peerKey(l) : null;
       receipt = pem ? verifyReceipt(pem, sp.text) : null; if (receipt) issuedBy = issuer;
     }
@@ -1771,12 +1698,12 @@ module.exports = function makeAgents(d) {
   };
   // el recibo de una presentación, para la persona presentada (desde su link): solo si existe
   const receiptFor = async (qid, oid) => { const r = (await rowsOf('receipt')).find((x) => x.q === +qid && x.o === +oid); return r ? withCountersigs(r.text, r.cs) : ''; };
-  return { touchDoor, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
-    newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o, reveal) => pickS('r' + link.id, (await questOf(link, q)).id, o, link.guest ? null : reveal), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
+  return { touchDoor, doorA2A, doorA2ACard, weekFor, sendSignal: (uid, b) => serial('sig:' + U(uid), () => scoped(() => sendSignal(uid, b))), answerSignal: (uid, id, b) => serial('s:' + +id, () => answerSignal(uid, id, b)), closeSignal, tripSync, newDoor: (uid, name) => serial('door:' + U(uid), () => newDoor(uid, name)), doorByToken, doorCard, doorCall, wellKnown, doorTools: () => DOOR_TOOLS, receiptPublicKey, checkReceipt, receiptFor, decisionView, decide, signDecision: async (x) => signDecision(await noiseSecret(), x), enabled, stateFor: (uid) => scoped(() => stateFor(uid)), badge: (uid) => scoped(() => badge(uid)), createQuest: (uid, need, brief) => askS(U(uid), need, { brief }), pick: (uid, q, o) => pickS(U(uid), q, o), answer: answerS, outcome: (uid, q, o, ok) => outcomeS(U(uid), q, o, ok), closeQuest: (uid, q) => serial('q:' + +q, () => closeQuest(U(uid), q)), setStanding: (uid, q, on) => serial('ask:' + U(uid), () => setStanding(U(uid), q, on)), setPrefs, tick: () => scoped(tick),
+    jwkSet, newLink, joinLink, dropLink, fedJoin, linkByBearer, linkBySignature, fedRotate, rotateKey, checkReceiptFull, fedAsk, fedQuest, fedCountersign, ownSigDue, countersignOwn: (q, o, t) => countersignOwn(q, o, t), fedPick: async (link, q, o, reveal) => pickS('r' + link.id, (await questOf(link, q)).id, o, link.guest ? null : reveal), fedOutcome: async (link, q, o, ok) => outcomeS('r' + link.id, (await questOf(link, q)).id, o, ok),
     fedWithdraw: async (link, q, o) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => withdraw('r' + link.id, id, o)); }, confirmLink,
     withdraw: (uid, q, o) => serial('q:' + +q, () => withdraw(U(uid), q, o)),
     fedClose: async (link, q) => { const id = (await questOf(link, q)).id; return serial('q:' + id, () => closeQuest('r' + link.id, id)); }, fedUnlink };
 };
 // El motivo que se guarda en una intro de la red de agentes ("Busca: …"), en el idioma de quien abre el link
 const introWhy = (why, __) => { const m = /^Busca: ([\s\S]*)$/.exec(String(why || '')); return m ? __('Busca: {0}', m[1]) : String(why || ''); };
-Object.assign(module.exports, { signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });
+Object.assign(module.exports, { wpp, a2aTask, A2A_VERSION, A2A_EXT, signRequest, verifyRequest, digestOf, signAsk, verifyAsk, ASK_SIG_S, normNeed, inComm, derivedKey, nameHashOf, revealedName, pruneQuest, PRUNE_CANDS_MS, PRUNE_MS, supportsIn, FEATURES, countersign, countersigned, splitReceipt, withCountersigs, newKeyPair, keyId, sameNeed, placeKeysOf, holdStep, HOLD_MIN_MS, HOLD_MAX_MS, LIVE_PICK, needTopic, topicOfNeed, identifies, WHY_CODE, faultOf, newId, STAND_JITTER_MS, PAIR_MS, AUTO_K, TRIP_MAX, WPP_VERSION, STAND_LIFE_MS, REMOTE_MONTH, introWhy, tripOk, weekDigest, VERBS, VERB_MONTH, SIGNAL_MS, signalOpen, overlap, samePlace, CRED_TYPE, VOUCH_TYPE, present, checkPresentation, shownOf, credBonus, credFresh, monthsAgo, CRED_SHOW, CRED_BONUS_MAX, signCard, verifyCard, keyId, rawPub, pemOfRaw, DOOR_TOOLS, DOOR_MAX, WPP_VERSION, briefOf, accepts, INTENTS, URGENCY, standingOn, standingDue, STAND_MS, STAND_EVERY_MS, STAND_MAX, signReceipt, verifyReceipt, RECEIPT_TYPE, SELF_MAX, MAX_ASK, blankProfile, pickable, BLIND_BLANKS, BLIND_WEEK, BLIND_PER_QUEST, pulse, weekStart, signDecision, readDecision, DECIDE_MS, ASK_MS, AVAIL_MS, ACCEPT_MS, offerScore, HOP, aged, knownTo, VOUCH_CLOSE, helpedOf, noiseKey, note, pinpoints, sameAsk, toks, jaccard, score, trustOf, reasonOf, quotaMax, noisy, namesSomeone, eligible, meetings, priority, rankCands, strengthOf, autoOk, staleNote, topicOf, topicFor, emptyStats, SALES, HOLD_MS, QUEST_BASE, PAIR_CAP });

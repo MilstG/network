@@ -304,18 +304,26 @@ test('quien busca firma su pedido: quien lo pasa no puede cambiarle el nombre, e
   const ana = agentOf(pair()), eva = agentOf(pair()); const now = Date.parse('2026-11-15T12:00:00Z');
   const need = 'alguien que haya abierto operación en México';
   const s = A.signAsk(ana, { need, name: 'Ana  Pérez', aud: 'https://B.ejemplo/' }, now);
-  assert.equal(s.name, 'Ana Pérez'); assert.equal(s.aud, 'https://b.ejemplo', 'la dirección va normalizada');
-  assert.deepEqual(A.verifyAsk(s, need, now + 60e3), s);
-  assert.deepEqual(A.verifyAsk(JSON.parse(JSON.stringify(s)), '  alguien que haya abierto   operación en México ', now), s, 'el pedido se compara normalizado');
+  assert.equal(typeof s, 'string'); assert.equal(s.split('.').length, 3, 'desde 1.0 es un JWS');
+  const v = A.verifyAsk(s, need, now + 60e3);
+  assert.deepEqual({ key: v.key, name: v.name, aud: v.aud, raw: v.raw }, { key: ana.pub, name: 'Ana Pérez', aud: 'https://b.ejemplo', raw: s }, 'el nombre y la dirección van normalizados');
+  assert.equal(A.wpp.readJws(s).header.typ, 'wpp-ask+jwt'); assert.equal(A.wpp.readJws(s).header.alg, 'Ed25519');
+  assert.ok(A.verifyAsk(s, '  alguien que haya abierto   operación en México ', now), 'el pedido se compara normalizado');
   assert.equal(A.verifyAsk(s, need + ' y Chile', now), null, 'otro pedido');
-  assert.equal(A.verifyAsk({ ...s, name: 'Otra Persona' }, need, now), null, 'otro nombre');
-  assert.equal(A.verifyAsk({ ...s, aud: 'https://c.ejemplo' }, need, now), null, 'no se puede hacer pasar por un pedido directo a otra instalación');
-  assert.equal(A.verifyAsk({ ...s, key: eva.pub }, need, now), null, 'otra clave');
-  assert.equal(A.verifyAsk({ ...s, nonce: 'otro-nonce-1234' }, need, now), null);
   assert.equal(A.verifyAsk(s, need, now + (A.ASK_SIG_S + 5) * 1000), null, 'vence a los cinco minutos: no se puede guardar para después');
-  assert.equal(A.verifyAsk({ ...s, created: String(s.created) }, need, now), null);
-  for (const bad of [null, 'x', {}, { ...s, sig: 'corta' }, { ...s, name: '' }, { ...s, name: 'a\nb' }, { ...s, aud: 'https://B.ejemplo/' }]) assert.equal(A.verifyAsk(bad, need, now), null);
-  assert.notEqual(A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo' }, now).sig, s.sig, 'dos pedidos iguales no llevan la misma firma');
+  // cambiarle algo a lo firmado (el nombre, para quién era) rompe la firma
+  const [h, p, sig] = s.split('.'); const body = JSON.parse(Buffer.from(p, 'base64url').toString('utf8')); const re = (o) => [h, Buffer.from(JSON.stringify(o)).toString('base64url'), sig].join('.');
+  assert.equal(A.verifyAsk(re({ ...body, name: 'Otra Persona' }), need, now), null, 'otro nombre');
+  assert.equal(A.verifyAsk(re({ ...body, aud: 'https://c.ejemplo' }), need, now), null, 'no se puede hacer pasar por un pedido directo a otra instalación');
+  assert.ok(A.verifyAsk(re(body), need, now), 'armado igual, vale');
+  // con otra clave en la cabecera la firma no da
+  const hh = JSON.parse(Buffer.from(h, 'base64url').toString('utf8')); const otra = [Buffer.from(JSON.stringify({ ...hh, jwk: A.wpp.jwkOf(eva.pub) })).toString('base64url'), p, sig].join('.');
+  assert.equal(A.verifyAsk(otra, need, now), null, 'otra clave');
+  for (const bad of [null, 'x', {}, 'a.b.c', s.slice(0, -2)]) assert.equal(A.verifyAsk(bad, need, now), null);
+  assert.notEqual(A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo' }, now), s, 'dos pedidos iguales no llevan la misma firma');
+  // el pedido firmado como en 0.7 (un objeto) se sigue aceptando
+  const old = A.wpp.legacy.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo' }, now);
+  assert.deepEqual(A.verifyAsk(old, need, now), old); assert.equal(A.verifyAsk({ ...old, name: 'Otra Persona' }, need, now), null);
   assert.ok(A.FEATURES.includes('signed-asks') && A.FEATURES.includes('remote-receipts') && A.FEATURES.includes('target-keys') && A.FEATURES.includes('communities'));
 });
 
@@ -351,24 +359,27 @@ test('quien busca firma con una clave distinta para cada instalación, siempre l
   assert.notEqual(b1.pub, c.pub, 'otra para otra instalación'); assert.notEqual(b1.pub, ana.pub, 'y ninguna es la del agente');
   assert.notEqual(A.derivedKey(eva, 'https://b.ejemplo').pub, b1.pub);
   const now = Date.now(); const s = A.signAsk(b1, { need: 'alguien que sepa de vinos', name: 'Ana', aud: 'https://b.ejemplo' }, now);
-  assert.equal(s.key, b1.pub); assert.ok(A.verifyAsk(s, 'alguien que sepa de vinos', now), 'firma como cualquier clave');
+  assert.equal(A.verifyAsk(s, 'alguien que sepa de vinos', now).key, b1.pub, 'firma como cualquier clave');
   const text = A.signReceipt(pair().priv, { type: A.RECEIPT_TYPE, v: 3, id: 'rc_k', seekerKey: A.keyId(b1.pub) });
   assert.equal(A.countersigned({ type: A.RECEIPT_TYPE, seekerKey: A.keyId(b1.pub) }, A.withCountersigs(text, { s: A.countersign(b2, text, 'seeker') })).seeker, true, 'y contrafirma el recibo que nombra esa clave');
 });
 
 test('el nombre de quien busca puede llegar recién al elegir un camino, y tiene que ser el que firmó', () => {
   const ana = agentOf(pair()); const now = Date.now(); const need = 'alguien que sepa de derecho marítimo'; const salt = 'c2FsLWFsLWF6YXItMTIzNA';
-  const s = A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo', salt }, now);
-  assert.ok(s.nameHash && !('name' in s) && !JSON.stringify(s).includes('Ana'), 'con el pedido viaja la huella, no el nombre');
-  const v = A.verifyAsk(JSON.parse(JSON.stringify(s)), need, now); assert.ok(v && v.nameHash === s.nameHash && !('name' in v));
+  const s = A.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo', salt }, now); const body = A.wpp.readJws(s).payload;
+  assert.ok(body.name_hash && !('name' in body) && !JSON.stringify(body).includes('Ana'), 'con el pedido viaja la huella, no el nombre');
+  const v = A.verifyAsk(s, need, now); assert.ok(v && v.nameHash === body.name_hash && !('name' in v));
   assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt }), 'Ana Pérez');
   assert.equal(A.revealedName(v, { name: 'Otra Persona', salt }), '', 'otro nombre no pasa');
   assert.equal(A.revealedName(v, { name: 'Ana Pérez', salt: 'otro-valor-al-azar-1' }), '');
   assert.equal(A.revealedName(v, { name: 'Ana  Pérez', salt }), '', 'tal cual se firmó');
   for (const bad of [null, {}, { name: 'Ana Pérez' }, { salt }, 'Ana Pérez']) assert.equal(A.revealedName(v, bad), '');
-  assert.equal(A.revealedName({ key: s.key, name: 'Ana Pérez' }, { name: 'Ana Pérez', salt }), '', 'un pedido que ya traía el nombre no espera otro');
-  assert.equal(A.verifyAsk({ ...s, nameHash: A.nameHashOf(salt, 'Otra') }, need, now), null, 'la huella va firmada');
-  assert.equal(A.verifyAsk({ ...s, name: 'Ana Pérez' }, need, now), null, 'el nombre o su huella, nunca los dos');
+  assert.equal(A.revealedName({ key: v.key, name: 'Ana Pérez' }, { name: 'Ana Pérez', salt }), '', 'un pedido que ya traía el nombre no espera otro');
+  const [h, , sig] = s.split('.'); const re = (o) => [h, Buffer.from(JSON.stringify(o)).toString('base64url'), sig].join('.');
+  assert.equal(A.verifyAsk(re({ ...body, name_hash: A.nameHashOf(salt, 'Otra') }), need, now), null, 'la huella va firmada');
+  const both = A.wpp.signJws(ana.priv, { typ: 'wpp-ask+jwt', jwk: A.wpp.jwkOf(ana.pub) }, { ...body, name: 'Ana Pérez' });
+  assert.equal(A.verifyAsk(both, need, now), null, 'el nombre o su huella, nunca los dos');
+  const old = A.wpp.legacy.signAsk(ana, { need, name: 'Ana Pérez', aud: 'https://b.ejemplo', salt }, now); assert.equal(A.revealedName(A.verifyAsk(old, need, now), { name: 'Ana Pérez', salt }), 'Ana Pérez', 'también con el formato de 0.7');
   assert.ok(A.FEATURES.includes('late-name'));
 });
 
@@ -400,4 +411,105 @@ test('limpieza: una búsqueda que todavía se puede volver a dejar en pie recuer
   assert.equal(A.pruneQuest(old, now), true); assert.ok(!('cands' in old.offers[0])); assert.equal(A.pruneQuest(old, now, true), false);
   const closed = { ...lapsed, closed: true, offers: [{ id: 1, holder: 'u2', state: 'rechazada', cands: [5] }] }; assert.equal(A.pruneQuest(closed, now), true, 'cerrada: sí');
   const yr = { id: 2, from: 'u1', need: 'x', at: ago(400), offers: [{ id: 1, holder: 'u2', state: 'fruto' }] }; assert.equal(A.pruneQuest(yr, now, true), true); assert.equal(yr.need, 'x');
+});
+
+// ---------- 1.0: formatos estándar (JOSE y credenciales verificables del W3C) y valores neutros ----------
+test('1.0: el recibo es una credencial verificable firmada (vc+jwt), y uno de antes se sigue comprobando igual', () => {
+  const W = A.wpp; const inst = W.newKeyPair(), seeker = W.newKeyPair(), made = W.newKeyPair(), own = W.newKeyPair(), otro = W.newKeyPair();
+  const pem = W.pemOfRaw(inst.pub).export({ type: 'spki', format: 'pem' });
+  const flat = { type: A.RECEIPT_TYPE, id: 'rc_abc', issuer: 'https://red.ejemplo', from: 'Cami', connector: 'Dino', via: ['Eva'], topic: 'impuestos', introducedOn: '2026-11-01', confirmedOn: '2026-11-15', outcome: 'fruit', seekerKey: W.thumbprint(seeker.pub), targetKey: W.thumbprint(made.pub), targetOwnKey: W.thumbprint(own.pub) };
+  const text = W.signDoc(inst, flat); const j = W.readJws(text);
+  assert.deepEqual([j.header.alg, j.header.typ, j.header.cty], ['Ed25519', 'vc+jwt', 'vc']);
+  assert.equal(j.header.kid, 'https://red.ejemplo/.well-known/jwks.json#urn:ietf:params:oauth:jwk-thumbprint:sha-256:' + W.thumbprint(inst.pub));
+  const vc = j.payload;
+  assert.equal(vc['@context'][0], 'https://www.w3.org/ns/credentials/v2'); assert.equal(vc['@context'].at(-1), 'https://www.w3.org/ns/credentials/undefined-terms/v2');
+  assert.deepEqual(vc.type, ['VerifiableCredential', 'WppIntroReceipt']); assert.equal(vc.issuer, 'https://red.ejemplo'); assert.equal(vc.iss, vc.issuer); assert.equal(vc.id, 'urn:wpp:rc_abc');
+  assert.equal(vc.validFrom, '2026-11-15T00:00:00Z'); assert.equal(vc.credentialSubject.from, 'Cami'); assert.ok(!('vc' in vc) && !('to' in vc.credentialSubject), 'sin envoltorio "vc" y sin el nombre de la persona presentada');
+  assert.deepEqual(A.verifyReceipt(pem, text), { ...flat, v: 4 }, 'para la app es el mismo documento de siempre');
+  assert.equal(A.verifyReceipt(W.pemOfRaw(otro.pub).export({ type: 'spki', format: 'pem' }), text), null, 'firmado por otra instalación no vale');
+  const [h, p, sig] = text.split('.'); assert.equal(A.verifyReceipt(pem, [h, Buffer.from(JSON.stringify({ ...vc, credentialSubject: { ...vc.credentialSubject, connector: 'Otro' } })).toString('base64url'), sig].join('.')), null, 'cambiado no vale');
+  const eddsa = (() => { const signed = Buffer.from(JSON.stringify({ ...j.header, alg: 'EdDSA' })).toString('base64url') + '.' + p; return signed + '.' + crypto.sign(null, Buffer.from(signed), crypto.createPrivateKey(inst.priv)).toString('base64url'); })();
+  assert.ok(A.verifyReceipt(pem, eddsa), 'el nombre anterior del algoritmo (EdDSA) se acepta');
+  // contrafirmas: cada una es un JWS que nombra al recibo por su huella
+  const s = A.countersign(seeker, text, 'seeker'), tMade = A.countersign(made, text, 'target'), tOwn = A.countersign(own, text, 'target');
+  assert.equal(W.readJws(s).header.typ, 'wpp-countersign+jwt'); assert.equal(W.readJws(s).payload.outcome, 'fruit');
+  const P = A.verifyReceipt(pem, text);
+  assert.deepEqual(A.countersigned(P, text), { seeker: false, target: false, targetOwn: false });
+  assert.deepEqual(A.countersigned(P, A.withCountersigs(text, { s, t: tMade })), { seeker: true, target: true, targetOwn: false });
+  assert.deepEqual(A.countersigned(P, A.withCountersigs(text, { s, t: tOwn })), { seeker: true, target: true, targetOwn: true });
+  assert.deepEqual(A.countersigned(P, A.withCountersigs(text, { s, t: A.countersign(otro, text, 'target') })), { seeker: true, target: false, targetOwn: false }, 'otra clave no cuenta');
+  assert.deepEqual(A.countersigned(P, A.withCountersigs(text, { s: A.countersign(seeker, text, 'target'), t: A.countersign(own, text, 'seeker') })), { seeker: false, target: false, targetOwn: false }, 'ni la firma de otro papel');
+  const other = W.signDoc(inst, { ...flat, id: 'rc_otro' }); assert.deepEqual(A.countersigned(A.verifyReceipt(pem, other), A.withCountersigs(other, { s, t: tOwn })), { seeker: false, target: false, targetOwn: false }, 'ni la contrafirma de otro recibo');
+  const sp = A.splitReceipt(A.withCountersigs(text, { s, t: tOwn })); assert.ok(sp.text === text && sp.s.raw === s && sp.t.raw === tOwn && sp.t.pub === own.pub);
+  assert.equal(W.peekIssuer(A.withCountersigs(text, { s })), 'https://red.ejemplo');
+  // un recibo de 0.6/0.7 (dos partes, huellas cortas) sigue igual
+  const oldFlat = { type: A.RECEIPT_TYPE, v: 3, id: 'rc_viejo', issuer: 'https://red.ejemplo', from: 'Cami', connector: 'Dino', seekerKey: A.keyId(seeker.pub), targetKey: A.keyId(made.pub) };
+  const old = A.signReceipt(inst.priv, oldFlat); assert.equal(old.split('.').length, 2); assert.deepEqual(A.verifyReceipt(pem, old), oldFlat);
+  const oldFull = A.withCountersigs(old, { s: A.countersign(seeker, old, 'seeker'), t: A.countersign(made, old, 'target') });
+  assert.ok(oldFull.includes(';s=') && oldFull.includes(';t=')); assert.deepEqual(A.countersigned(oldFlat, oldFull), { seeker: true, target: true });
+  assert.equal(A.splitReceipt(oldFull).s.raw, A.countersign(seeker, old, 'seeker')); assert.equal(W.peekIssuer(oldFull), 'https://red.ejemplo');
+  // sin dirección configurada, quien firma se nombra por su clave (y para la app sigue sin dirección)
+  const sin = W.signDoc(inst, { ...flat, issuer: '' }); assert.equal(W.readJws(sin).payload.issuer, 'urn:wpp:installation:' + W.thumbprint(inst.pub)); assert.equal(A.verifyReceipt(pem, sin).issuer, '');
+});
+
+test('1.0: la credencial va atada a su dueño (cnf.jkt) y se muestra con una firma para ese destinatario (kb+jwt)', () => {
+  const W = A.wpp; const inst = W.newKeyPair(), ana = W.newKeyPair(), eva = W.newKeyPair(); const pem = W.pemOfRaw(inst.pub).export({ type: 'spki', format: 'pem' }); const now = Date.parse('2026-11-15T12:00:00Z');
+  const flat = { type: A.CRED_TYPE, id: 'cr_x', issuer: 'https://red.ejemplo', role: 'connector', topic: 'finanzas', month: '2026-10', holder: W.thumbprint(ana.pub) };
+  const cred = W.signDoc(inst, flat, now); const vc = W.readJws(cred).payload;
+  assert.deepEqual(vc.type, ['VerifiableCredential', 'WppIntroCredential']); assert.deepEqual(vc.cnf, { jkt: W.thumbprint(ana.pub) });
+  assert.equal(vc.validFrom, '2026-10-01T00:00:00Z', 'dice el mes, no el día');
+  assert.deepEqual(Object.keys(vc.credentialSubject).sort(), ['month', 'role', 'topic'], 'ni nombres ni con quién');
+  assert.deepEqual(A.verifyReceipt(pem, cred), { ...flat, v: 4 });
+  const shown = A.present(ana, cred, 'https://b.ejemplo', now); const [c, kb] = shown.split('~'); const k = W.readJws(kb);
+  assert.equal(c, cred); assert.equal(k.header.typ, 'kb+jwt'); assert.deepEqual(Object.keys(k.payload).sort(), ['aud', 'iat', 'nonce', 'sd_hash']);
+  assert.deepEqual(A.checkPresentation(pem, shown, 'https://b.ejemplo', now + 60e3), { ...flat, v: 4 });
+  assert.equal(A.checkPresentation(pem, shown, 'https://c.ejemplo', now), null, 'para otro destinatario no vale');
+  assert.equal(A.checkPresentation(pem, shown, 'https://b.ejemplo', now + 2 * 3600e3), null, 'vence en una hora');
+  assert.equal(A.checkPresentation(pem, A.present(eva, cred, 'https://b.ejemplo', now), 'https://b.ejemplo', now), null, 'otra persona no puede mostrarla como propia');
+  assert.equal(A.checkPresentation(W.pemOfRaw(eva.pub).export({ type: 'spki', format: 'pem' }), shown, 'https://b.ejemplo', now), null);
+  const otra = W.signDoc(inst, { ...flat, id: 'cr_y' }, now); assert.equal(A.checkPresentation(pem, otra + '~' + kb, 'https://b.ejemplo', now), null, 'la firma es para esa credencial y no para otra');
+  // una credencial de antes se muestra y se comprueba como antes
+  const old = A.signReceipt(inst.priv, { type: A.CRED_TYPE, v: 1, id: 'cr_v', issuer: 'https://red.ejemplo', role: 'seeker', topic: 'vinos', month: '2026-10', holder: A.keyId(ana.pub) });
+  const oldShown = A.present(ana, old, 'https://b.ejemplo', now); assert.equal(oldShown.split('~').length, 4); assert.equal(A.checkPresentation(pem, oldShown, 'https://b.ejemplo', now).id, 'cr_v');
+  assert.equal(W.fingerprint({ v: 4 }, ana.pub), W.thumbprint(ana.pub)); assert.equal(W.fingerprint({ v: 3 }, ana.pub), A.keyId(ana.pub));
+  // la huella de una clave es la del RFC 7638 (el ejemplo del RFC 8037, apéndice A.3)
+  assert.equal(W.thumbprint('11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo'), 'kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k');
+  assert.deepEqual(W.jwks([{ raw: ana.pub }]).keys[0], { kty: 'OKP', crv: 'Ed25519', x: ana.pub, kid: W.thumbprint(ana.pub), alg: 'Ed25519', use: 'sig' });
+});
+
+test('1.0: en el protocolo viajan valores en inglés; se aceptan los dos', () => {
+  const W = A.wpp;
+  assert.equal(W.toWire('state', 'disponible'), 'available'); assert.equal(W.fromWire('state', 'available'), 'disponible'); assert.equal(W.fromWire('state', 'disponible'), 'disponible', 'el de antes pasa igual');
+  assert.equal(W.toWire('state', 'algo-nuevo'), 'algo-nuevo'); assert.equal(W.fromWire('state', 'constructor'), 'constructor', 'lo desconocido no se toca');
+  for (const kind of Object.keys(W.WIRE)) for (const [es, en] of Object.entries(W.WIRE[kind])) { assert.equal(W.fromWire(kind, en), es); assert.equal(W.fromWire(kind, W.toWire(kind, es)), es); }
+  const r = { qid: 5, offers: [{ id: 1, state: 'disponible', strength: 'cercano', hops: 1, why: '' }, { id: 2, state: 'vencida', strength: 'conocido', hops: 2 }] };
+  const out = W.responseToWire(r); assert.deepEqual(out.offers.map((o) => [o.state, o.strength]), [['available', 'close'], ['expired', 'acquaintance']]); assert.equal(r.offers[0].state, 'disponible', 'sin tocar el original');
+  assert.deepEqual(W.responseFromWire(out), r); assert.deepEqual(W.responseFromWire(r), r);
+  assert.deepEqual(W.responseToWire({ ok: true, state: 'fruto' }), { ok: true, state: 'fruit' }); assert.deepEqual(W.responseToWire({ id: 3, state: 'elegida', strength: 'cercano' }), { id: 3, state: 'picked', strength: 'close' });
+  assert.deepEqual(W.responseToWire({ ok: true }), { ok: true }); assert.equal(W.responseToWire(null), null);
+  assert.deepEqual(W.briefToWire({ intent: 'inversion', urgency: 'sin_apuro' }), { intent: 'investment', urgency: 'no_rush' });
+  assert.deepEqual(A.briefOf('un abogado societario', { intent: 'service', urgency: 'now' }), { intent: 'servicio', urgency: 'ya' }, 'lo que llega en inglés se entiende');
+  assert.deepEqual(A.briefOf('un abogado societario', { intent: 'servicio', urgency: 'ya' }), { intent: 'servicio', urgency: 'ya' });
+  assert.equal(W.speaksNeutral('1.0'), true); assert.equal(W.speaksNeutral('0.7'), false); assert.equal(W.speaksNeutral(undefined), false); assert.equal(W.speaksNeutral('1.2'), true);
+  assert.ok(A.FEATURES.includes('neutral-wire')); assert.equal(A.WPP_VERSION, '1.0');
+});
+
+// ---------- la puerta para agentes que hablan A2A ----------
+test('A2A: un pedido es una tarea; sin nada a la vista siempre dice lo mismo, y los caminos viajan como datos', () => {
+  const now = Date.parse('2026-11-16T12:00:00Z'); const o = (id, state, extra = {}) => ({ id, state, strength: 'close', hops: 1, deadline: null, revealed: null, why: '', whyCode: '', ...extra });
+  const t0 = A.a2aTask(123456789, 'un sommelier', [], false, now);
+  assert.equal(t0.id, '123456789'); assert.equal(t0.contextId, 'wpp-123456789'); assert.equal(t0.status.state, 'TASK_STATE_WORKING'); assert.equal(t0.status.timestamp, '2026-11-16T12:00:00.000Z');
+  assert.equal(t0.status.message.role, 'ROLE_AGENT'); assert.match(t0.status.message.parts[0].text, /No paths yet/); assert.ok(t0.status.message.messageId);
+  assert.deepEqual(t0.artifacts[0].parts[0], { data: { need: 'un sommelier', paths: [] }, mediaType: 'application/json' }); assert.deepEqual(t0.artifacts[0].extensions, [A.A2A_EXT]);
+  assert.ok(!('kind' in t0) && !('kind' in t0.status.message) && !('kind' in t0.artifacts[0].parts[0]), 'A2A 1.0 no usa "kind"');
+  // que al dueño le estén preguntando no se nota: quien pide solo recibe los caminos a la vista, y sin ninguno la tarea es idéntica
+  const again = A.a2aTask(123456789, 'un sommelier', [], false, now); assert.deepEqual({ ...again.status, message: again.status.message.parts }, { ...t0.status, message: t0.status.message.parts });
+  const st = (offers, closed) => A.a2aTask(1, 'x', offers, closed, now).status;
+  assert.equal(st([o(5, 'available'), o(6, 'available')]).state, 'TASK_STATE_INPUT_REQUIRED'); assert.match(st([o(5, 'available'), o(6, 'available')]).message.parts[0].text, /2 paths available.*"action":"pick","path":5/);
+  assert.equal(st([o(5, 'picked'), o(6, 'available')]).state, 'TASK_STATE_WORKING'); assert.equal(st([o(5, 'accepted')]).state, 'TASK_STATE_WORKING');
+  const done = st([o(5, 'done', { revealed: { holder: 'Dino', target: 'Fer' } })]); assert.equal(done.state, 'TASK_STATE_INPUT_REQUIRED'); assert.match(done.message.parts[0].text, /Introduced to Fer by Dino.*"action":"outcome","path":5/);
+  assert.equal(st([o(5, 'fruit')]).state, 'TASK_STATE_COMPLETED'); assert.equal(st([o(5, 'no_fruit')]).state, 'TASK_STATE_COMPLETED'); assert.match(st([o(5, 'no_fruit')]).message.parts[0].text, /not useful/);
+  assert.equal(st([o(5, 'declined'), o(6, 'expired')]).state, 'TASK_STATE_WORKING', 'que un camino no haya llegado no termina el pedido: puede aparecer otro');
+  assert.equal(st([], true).state, 'TASK_STATE_CANCELED'); assert.equal(st([o(5, 'fruit')], true).state, 'TASK_STATE_COMPLETED', 'lo que ya dio fruto, dio fruto');
+  assert.ok(A.FEATURES.includes('a2a')); assert.equal(A.A2A_VERSION, '1.0');
 });

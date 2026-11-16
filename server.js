@@ -996,7 +996,10 @@ const fedAuth = (handler) => async (req, res) => {
     req.fedSigned = signed;
     if (limited({ ip: 'link' + link.id }, 'fedlink', 600, 3600e3)) return res.status(429).set('Retry-After', '3600').json({ error: 'Demasiados pedidos', code: 'rate_limited' });
     if (link.guest) await runAs(0, () => agents.touchDoor(link)).catch(() => {}); // su dueño ve cuándo se usó, también por HTTP directo
-    res.json(await runAs(0, () => handler(link, req)));
+    // a quien habla 1.0 se le contesta con los valores del protocolo (en inglés); a una instalación de antes, y a una
+    // puerta que no dice versión, como siempre
+    const out = await runAs(0, () => handler(link, req));
+    res.json(makeAgents.wpp.speaksNeutral(req.headers['wpp-version']) ? makeAgents.wpp.responseToWire(out) : out);
   } catch (e) { const st = e.status || 500; if (st === 429) res.set('Retry-After', '3600'); res.status(st).json({ error: e.status ? e.message : 'Error', code: FED_CODE[st] || 'error' }); if (!e.status) console.error('fed', e); }
 };
 // El texto del error es para una persona; el código, para la otra instalación
@@ -1193,6 +1196,19 @@ app.post('/puerta/:token', async (req, res) => { try {
   res.json(batch ? out : out[0]);
 } catch (e) { console.error('puerta', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.all('/puerta/:token', (req, res) => res.status(405).set('Allow', 'GET, POST').json({ error: 'GET or POST' }));
+// La misma puerta para un agente que habla A2A (Agent2Agent 1.0): su tarjeta, y un punto de entrada JSON-RPC donde un
+// pedido es una tarea. Las reglas son las mismas que por MCP: nada decide por el dueño.
+const doorBase = (req) => rp(req).origin + '/puerta/' + req.params.token;
+app.get('/puerta/:token/.well-known/agent-card.json', async (req, res, next) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json({ error: 'Too many requests' });
+  const link = await doorOf(req); if (!link) return res.status(404).json({ error: 'This door is closed.' });
+  res.set('cache-control', 'no-store').set('referrer-policy', 'no-referrer').json(await runAs(0, () => agents.doorA2ACard(link, doorBase(req))));
+} catch (e) { next(e); } });
+app.post('/puerta/:token/a2a', async (req, res) => { try {
+  if (limited(req, 'door', 300, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Too many requests'));
+  const link = await doorOf(req); if (!link) return res.status(404).json(rpcErr(null, -32001, 'This door is closed.'));
+  res.set('cache-control', 'no-store').set('A2A-Version', makeAgents.A2A_VERSION).json(await runAs(0, () => agents.doorA2A(link, req.body, req.headers['a2a-version'] || req.query['A2A-Version'])));
+} catch (e) { console.error('puerta a2a', e); res.status(500).json(rpcErr(null, -32603, 'Internal error')); } });
 app.get('/recibo', (req, res) => res.sendFile(path.join(__dirname, 'public', 'recibo.html')));
 app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({ alg: 'Ed25519', key: await runAs(0, () => agents.receiptPublicKey()) }); } catch (e) { next(e); } });
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceiptFull(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, ...p } : { valid: false }); } catch (e) { next(e); } });
@@ -3296,6 +3312,7 @@ app.all(['/mcp', '/mcp/:token'], (req, res) => res.status(405).set('Allow', 'POS
 // Las apps de Claude buscan acá los datos de OAuth: no hay (se entra con el token), y la respuesta no puede ser la página de la app
 // Lo que esta instalación dice de sí a otras (versiones del protocolo, qué soporta, la clave con la que firma). Solo con PRO.
 app.get('/.well-known/wpp.json', async (req, res, next) => { try { const w = await runAs(0, async () => agents.wellKnown(process.env.APP_ORIGIN || (await adminSetting('origin')) || rp(req).origin)); if (!w) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(w); /* sin guardar: de acá se lee la clave vigente cuando se renueva */ } catch (e) { next(e); } });
+app.get('/.well-known/jwks.json', async (req, res, next) => { try { const k = await runAs(0, () => agents.jwkSet()); if (!k) return res.status(404).json({ error: 'not_found' }); res.set('cache-control', 'no-cache').json(k); } catch (e) { next(e); } }); // las claves con las que firma esta instalación (JWK Set, RFC 7517)
 app.use('/.well-known', (req, res) => res.status(404).json({ error: 'not_found' }));
 
 // ---------- static ----------

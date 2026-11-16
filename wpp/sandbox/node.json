@@ -1,0 +1,10 @@
+{
+  "name": "WPP Sandbox",
+  "sandbox": true,
+  "openPairing": true,
+  "site": true,
+  "trustProxy": true,
+  "host": "0.0.0.0",
+  "noise": 0,
+  "contacts": "contacts.json"
+}
