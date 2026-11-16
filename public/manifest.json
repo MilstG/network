@@ -24,6 +24,7 @@
     { "name": "Registrar encuentro", "short_name": "Encuentro", "url": "/#/encuentro", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Buscar contacto", "short_name": "Buscar", "url": "/#/buscar", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Nuevo contacto", "short_name": "Nuevo", "url": "/#/editar/nuevo", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Mostrar mi QR", "short_name": "Mi QR", "url": "/#/qr", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Contacto por voz", "short_name": "Por voz", "url": "/#/voz", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] },
     { "name": "Conectar", "url": "/#/conectar", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
   ],

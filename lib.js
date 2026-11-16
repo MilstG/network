@@ -312,4 +312,15 @@ function forgetSelf(data) {
 // ¿Lo que cuenta la persona dice algo distinto de lo que ya tiene la ficha? (para no proponer un cambio que no cambia nada)
 const selfDiffers = (data, profile) => SELF_FIELDS.some((k) => (profile[k] || (k === 'seeks' && selfValue(data, k)) ? core.norm(selfValue(data, k)) !== core.norm(profile[k] || '') : false));
 
-module.exports = { cleanImported, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// Un mensaje tuyo como ejemplo de estilo para Claude: sin links, mails, teléfonos ni los nombres de las personas
+// (names: los de quienes recibieron o se mencionan). Queda [nombre], [link], [mail], [teléfono].
+function styleScrub(text, names) {
+  let s = String(text || '').replace(/\r/g, '').slice(0, 1500);
+  s = s.replace(/https?:\/\/\S+|\bwww\.\S+/gi, '[link]').replace(/\S+@\S+\.\S+/g, '[mail]').replace(/\+?\d[\d\s().-]{6,}\d/g, '[teléfono]');
+  // el nombre entero y cada palabra suya de 3 letras o más (sin la puntuación de alrededor), de la más larga a la más corta
+  const words = (full) => full.split(/\s+/).map((w) => w.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '')).filter((w) => w.length >= 3);
+  const parts = [...new Set(names.flatMap((n) => { const full = String(n || '').trim(); return full ? [full, ...words(full)] : []; }))].sort((x, y) => y.length - x.length);
+  for (const p of parts) s = s.replace(new RegExp(`(^|[^\\p{L}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'giu'), '$1[nombre]');
+  return s.replace(/(\[nombre\])(\s+\[nombre\])+/g, '$1').trim().slice(0, 600);
+}
+module.exports = { cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
