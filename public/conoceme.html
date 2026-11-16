@@ -51,6 +51,8 @@ button:disabled{opacity:.6}
         <div><label for="city">Ciudad</label><input id="city" name="city" autocomplete="address-level2"></div>
         <div><label for="linkedin">LinkedIn</label><input id="linkedin" name="linkedin" type="url" inputmode="url" placeholder="linkedin.com/in/…"></div>
       </div>
+      <label for="contactPref">Por dónde preferís que te escriban</label><input id="contactPref" name="contactPref" maxlength="80" list="prefs" placeholder="Ej: WhatsApp, mail, LinkedIn">
+      <datalist id="prefs"></datalist>
     </details>
     <div class="trap" aria-hidden="true"><label for="website">No completar</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
     <button type="submit">Enviar</button>
@@ -67,6 +69,7 @@ button:disabled{opacity:.6}
   var token = location.pathname.split('/').filter(Boolean)[1] || '';
   var ev = new URLSearchParams(location.search).get('e') || '';
   var from = '';
+  document.getElementById('prefs').innerHTML = ['WhatsApp', __('Llamada'), 'Mail', 'LinkedIn', 'Telegram', 'Instagram'].map(function (o) { return '<option value="' + o + '">'; }).join('');
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   fetch('/api/public/meet/' + encodeURIComponent(token) + (ev ? '?e=' + encodeURIComponent(ev) : '')).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
     if (!j) return; from = String(j.from || '').split(/\s+/)[0];
@@ -75,7 +78,7 @@ button:disabled{opacity:.6}
   }).catch(function () {});
   f.addEventListener('submit', function (e) {
     e.preventDefault();
-    var data = { e: ev }; ['name', 'phone', 'email', 'role', 'company', 'seeks', 'canHelp', 'city', 'linkedin', 'website'].forEach(function (k) { data[k] = document.getElementById(k).value.trim(); });
+    var data = { e: ev }; ['name', 'phone', 'email', 'role', 'company', 'seeks', 'canHelp', 'city', 'linkedin', 'contactPref', 'website'].forEach(function (k) { data[k] = document.getElementById(k).value.trim(); });
     if (!data.name) { msg.style.color = 'var(--err)'; msg.textContent = __('Completá tu nombre.'); return; }
     if (data.phone.replace(/\D/g, '').length < 6 && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(data.email)) { msg.style.color = 'var(--err)'; msg.textContent = __('Dejá un teléfono o un mail para que te pueda escribir.'); return; }
     var b = f.querySelector('button'); b.disabled = true; msg.textContent = '';

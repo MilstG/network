@@ -359,11 +359,12 @@ Lo que busca cada persona envejece, y es el dato que más pesa en las sugerencia
 - Cuando lo que busca se pone viejo: en *Tu minuto de la semana* ("¿Sigue buscando…?") y en el *Repaso* está **Que lo cuente {nombre}**. Si ya lo había contado, el mensaje le pregunta si sigue igual.
 
 **Qué ve y qué carga la persona**
-- Qué hace, a qué se dedica y dónde trabaja (opcionales), qué busca ahora, qué le interesa, ciudad y país. Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes por este mismo link (nunca con lo que contó por el link de otra red).
+- Qué hace, a qué se dedica y dónde trabaja (opcionales), qué busca ahora, qué le interesa, ciudad y país y **por dónde prefiere que le escriban** (opcional; texto libre con sugerencias: WhatsApp, llamada, mail, LinkedIn…). Nunca ve lo que tenías anotado de ella (ni esos campos ni tus notas): el formulario arranca vacío o con lo que ella misma cargó antes por este mismo link (nunca con lo que contó por el link de otra red).
 - Puede tildar *No quiero que me propongan presentaciones* (lo mismo que `/no-ofrecer`) y **Borrar lo que cargué**.
 
 **Qué pasa en tu red**
 - Lo que carga reemplaza esos campos en su ficha (a qué se dedica va al primer rubro); lo que tenías queda guardado. "Ahora busca" vacío quiere decir "no busco nada". Lo que busca y el perfil quedan al día (vigencia), entra en las sugerencias y Claude lo vuelve a etiquetar.
+- **Por dónde prefiere que le escriban** se ve en su ficha, arriba de los medios de contacto: el medio que coincide queda marcado *preferido* y su botón va primero y resaltado (si no lo tenés cargado, te lo dice). También lo podés cargar vos al editar el contacto. Va en el mensaje para el grupo de una intro ("A Ana le queda mejor que le escriban por mail"), en la tarjeta que pasás con *Pasar el contacto*, y Claude lo tiene en cuenta al redactar. El mismo campo está en el formulario del QR (`/conoceme`) y en *Cómo te ven tus invitados*.
 - Te llega un aviso y queda como novedad ("Contó que ahora busca…"), una buena excusa para escribirle.
 - En la ficha se ve *✓ Lo contó {nombre} el…*, con **No usar lo que carga** para volver a lo tuyo (y **Volver a usarlo**).
 

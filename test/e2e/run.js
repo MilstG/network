@@ -739,11 +739,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       const short = (await msend('POST', '/api/contact', { name: 'Otra Rita', closeness: 3, seeks: 'otra cosa', methods: [{ type: 'phone', value: '5555-9911' }] })).body;
       const l1 = await api('POST', `/api/contacts/${mine.id}/claim`, {});
       ok(l1.spread === true && (await msend('POST', `/api/contacts/${short.id}/claim`, {})).body.spread === false, 'un teléfono con menos de 10 dígitos no alcanza para decir que es la misma persona en otra red');
-      await pub(l1.token, { canHelp: 'diseño de producto', role: 'product manager', company: 'Fintech Nueva', seeks: 'clientes en Chile', share: true });
+      await pub(l1.token, { canHelp: 'diseño de producto', role: 'product manager', company: 'Fintech Nueva', seeks: 'clientes en Chile', contactPref: 'WhatsApp, de tarde', share: true });
       let ownC = (await data()).contacts.find((c) => c.id === mine.id); let gC = (await mget('/api/all')).body.contacts.find((c) => c.id === hers.id);
       const sC = (await mget('/api/all')).body.contacts.find((c) => c.id === short.id);
       ok(ownC.seeks === 'clientes en Chile' && ownC.company === 'Fintech Nueva' && ownC.rubros?.[0]?.name === 'product manager', 'en la red del link se usa enseguida, también dónde trabaja y a qué se dedica');
-      ok(gC.seeks === 'lo que anotó la invitada' && gC.selfPending?.seeks === 'clientes en Chile' && sC.seeks === 'otra cosa' && !sC.selfPending, 'en otra red no se usa solo: queda para que su dueña diga si lo usa (y a la de 8 dígitos no le llega)');
+      ok(ownC.contactPref === 'WhatsApp, de tarde' && (await pub(l1.token)).profile.contactPref === 'WhatsApp, de tarde', 'por dónde prefiere que le escriban queda en su ficha y vuelve a su link');
+      const was = p.url(); await p.goto(U + '#/contacto/' + mine.id); await p.reload(); await idle(); await p.waitForSelector('.qa');
+      ok((await p.locator('.mrow b', { hasText: /preferido|preferred/ }).count()) === 1 && /primary/.test(await p.locator('.qa a').first().getAttribute('class')), 'la ficha marca el medio preferido y lo pone primero');
+      await p.goto(was); await idle(); // las pruebas que siguen esperan la pantalla donde estaba
+      ok(gC.seeks === 'lo que anotó la invitada' && gC.selfPending?.seeks === 'clientes en Chile' && gC.selfPending?.contactPref === 'WhatsApp, de tarde' && sC.seeks === 'otra cosa' && !sC.selfPending, 'en otra red no se usa solo: queda para que su dueña diga si lo usa (y a la de 8 dígitos no le llega)');
       const l2 = (await msend('POST', `/api/contacts/${hers.id}/claim`, {})).body; const g = await pub(l2.token);
       ok(g.profile === null && !JSON.stringify(g).includes('Chile') && !('shared' in g), 'el link de otra red no muestra lo que contó por otro lado');
       await mp.goto(U + '#/contacto/' + hers.id); await mp.reload(); await settle(mp);

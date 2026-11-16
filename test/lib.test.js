@@ -149,7 +149,7 @@ test('cifrado: los campos sensibles van cifrados a la base y vuelven en claro', 
 test('reclamá tu ficha: lo que carga la persona pisa lo anotado y se puede deshacer', () => {
   const c = { name: 'Paula', canHelp: 'contactos en bancos', seeks: 'socio', interests: 'pádel', city: 'Rosario', events: [] };
   const p = lib.cleanSelf({ canHelp: '  diseño   de producto ', seeks: '', interests: '', city: '', country: 'Argentina', extra: 'x' });
-  assert.deepEqual(p, { canHelp: 'diseño de producto', seeks: '', interests: '', city: '', country: 'Argentina', company: '', role: '', noOffer: false });
+  assert.deepEqual(p, { canHelp: 'diseño de producto', seeks: '', interests: '', city: '', country: 'Argentina', company: '', role: '', contactPref: '', noOffer: false });
   const out = lib.applySelf(c, p, '2026-11-12T10:00:00Z', (ch) => ch.join(','));
   assert.equal(out.canHelp, 'diseño de producto');
   assert.equal(out.seeks, '', '"ahora busca" vacío es "no busco nada"');
@@ -227,4 +227,15 @@ test('cifrado: lo de la red de agentes, las claves y los links de una intro tamb
   const e = s.sealOptin({ token: 'otro-token-de-prueba', answer: 'si', note: 'mejor la semana que viene' }); assert.ok(enc(e.token) && e.th === lib.tokenHash('otro-token-de-prueba') && e.answer === 'si' && enc(e.note), 'y lo que escribió al contestar');
   assert.notEqual(lib.tokenHash('a'), lib.tokenHash('b')); assert.match(lib.tokenHash('a'), /^[0-9a-f]{64}$/);
   const off = lib.makeSealer(''); assert.equal(off.sealData(q, 'quest'), q); assert.equal(off.sealOptin(intro.optin.b), intro.optin.b, 'sin DATA_KEY no cambia nada');
+});
+
+test('ficha propia: por dónde prefiere que le escriban', () => {
+  const p = lib.cleanSelf({ canHelp: 'x', contactPref: '  WhatsApp,   después de las 18 ' + 'z'.repeat(200) });
+  assert.equal(p.contactPref.length, 80); assert.ok(p.contactPref.startsWith('WhatsApp, después de las 18'));
+  const out = lib.applySelf({ name: 'Ana', contactPref: 'Mail' }, lib.cleanSelf({ canHelp: 'x', contactPref: 'WhatsApp' }), '2026-11-12T10:00:00Z');
+  assert.equal(out.contactPref, 'WhatsApp'); assert.equal(out.self.prev.contactPref, 'Mail');
+  assert.equal(lib.forgetSelf(out).contactPref, 'Mail', 'al borrar vuelve lo que tenía quien la agendó');
+  const kept = lib.applySelf({ name: 'Ana', contactPref: 'Mail' }, lib.cleanSelf({ canHelp: 'x' }), '2026-11-12T10:00:00Z');
+  assert.equal(kept.contactPref, 'Mail', 'vacío no pisa');
+  assert.ok(lib.selfDiffers({ contactPref: 'Mail' }, lib.cleanSelf({ contactPref: 'LinkedIn' })));
 });

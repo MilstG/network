@@ -62,6 +62,7 @@ button:disabled{opacity:.6}
     html += '<label for="seeks">' + __('¿Qué estás buscando ahora?') + '</label><span class="hint">' + __('Ej: clientes en Chile, un socio técnico, local en Palermo. Si no buscás nada, dejalo vacío.') + '</span><textarea id="seeks" maxlength="300">' + esc(p.seeks) + '</textarea>';
     html += '<label for="interests">' + __('¿Qué te interesa? (opcional)') + '</label><span class="hint">' + __('Ej: vinos, pádel, inteligencia artificial') + '</span><input type="text" id="interests" maxlength="300" value="' + esc(p.interests) + '">';
     html += '<div class="grid"><div><label for="city">' + __('Ciudad') + '</label><input type="text" id="city" maxlength="80" value="' + esc(p.city) + '"></div><div><label for="country">' + __('País') + '</label><input type="text" id="country" maxlength="80" value="' + esc(p.country) + '"></div></div>';
+    html += '<label for="contactPref">' + __('¿Por dónde preferís que te escriban? (opcional)') + '</label><span class="hint">' + __('Así, cuando te presenten a alguien, sabe cuál es la mejor forma de contactarte.') + '</span><input type="text" id="contactPref" maxlength="80" list="prefs" placeholder="' + esc(__('Ej: WhatsApp, mail, LinkedIn')) + '" value="' + esc(p.contactPref) + '"><datalist id="prefs">' + ['WhatsApp', __('Llamada'), 'Mail', 'LinkedIn', 'Telegram', 'Instagram'].map(function (o) { return '<option value="' + esc(o) + '">'; }).join('') + '</datalist>';
     if (d.spread) html += '<label class="check"><input type="checkbox" id="share" checked><span>' + __('Que les llegue también a otras personas que usan Red y me tienen agendado') + '<small>' + __('Solo a quienes te tienen con este mismo teléfono o mail, y cada uno decide si lo usa. No te decimos quiénes son, ni a ellos por quién les llegó.') + '</small></span></label>';
     html += '<label class="check"><input type="checkbox" id="noOffer"' + (p.noOffer ? ' checked' : '') + '><span>' + __('No quiero que me propongan presentaciones') + '</span></label>';
     html += '<div class="btns"><button class="yes" id="save">' + __('Guardar') + '</button></div><div id="msg" role="status" aria-live="polite"></div>';
@@ -70,7 +71,7 @@ button:disabled{opacity:.6}
     m.innerHTML = html;
     var val = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
     document.getElementById('save').addEventListener('click', function () {
-      var body = { canHelp: val('canHelp'), role: val('role'), company: val('company'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), noOffer: document.getElementById('noOffer').checked };
+      var body = { canHelp: val('canHelp'), role: val('role'), company: val('company'), seeks: val('seeks'), interests: val('interests'), city: val('city'), country: val('country'), contactPref: val('contactPref'), noOffer: document.getElementById('noOffer').checked };
       if (document.getElementById('share')) body.share = document.getElementById('share').checked;
       lock(true);
       post(body).then(function () { done(__('¡Listo!'), __('Gracias. Cuando cambie algo, volvé a este mismo link.')); })

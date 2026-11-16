@@ -78,6 +78,12 @@
     if (c.email) out.push({ type: 'email', value: c.email });
     return out;
   }
+  // Por dónde prefiere que le escriban (texto libre: "WhatsApp", "mail, después de las 18") → el medio al que apunta, o ''
+  const PREF_RE = [['whatsapp', /whats\s?app|\bwh?a(pp)?\b|\bwpp\b|\bwsp\b/], ['email', /mail|correo/], ['linkedin', /linkedin/], ['telegram', /telegram/], ['instagram', /instagram|\big\b/], ['x', /twitter|\bx\b/], ['phone', /llam|telefono|\btel\b|celular|phone|call/]];
+  const PREF_OPTIONS = ['WhatsApp', __('Llamada'), 'Mail', 'LinkedIn', 'Telegram', 'Instagram'];
+  const prefType = (s) => { const t = norm(s); const hit = t.trim() && PREF_RE.find(([, re]) => re.test(t)); return hit ? hit[0] : ''; };
+  // El medio preferido de un contacto, si lo tiene cargado (WhatsApp y teléfono valen uno por el otro)
+  const prefMethod = (c) => { const t = prefType(c && c.contactPref); if (!t) return null; const ms = methodsOf(c); const alt = t === 'whatsapp' ? 'phone' : t === 'phone' ? 'whatsapp' : ''; return ms.find((m) => m.type === t) || (alt && ms.find((m) => m.type === alt)) || null; };
   const methodHref = (m) => (METHODS[m.type] ? METHODS[m.type].href(m.value) : null);
   const firstOf = (c, types) => (methodsOf(c).find((m) => types.includes(m.type)) || {}).value || '';
   const emailsOf = (c) => methodsOf(c).filter((m) => m.type === 'email').map((m) => String(m.value).trim().toLowerCase());
@@ -1110,6 +1116,7 @@
       else { const h = methodHref(m); if (h) L.push('URL:' + e(h)); }
     });
     if (c.city || c.country) L.push(`ADR:;;;${e(c.city)};;;${e(c.country)}`);
+    if (c.contactPref) L.push('NOTE:' + e(__('Prefiere que le escriban por: {0}', c.contactPref)));
     L.push('END:VCARD');
     return L.join('\r\n') + '\r\n';
   }
@@ -1402,5 +1409,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { hintsOf, sameRubro, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
