@@ -553,8 +553,10 @@ module.exports = function makeAgents(d) {
   // recién cuando la persona presentada confirmó que le sirvió. Si quien ayudó era la persona buscada (direct), no hay a
   // quién esperar. A cada uno de acá que participó, la suya, atada a la clave de su agente; a quien buscó desde otra
   // instalación, la suya (scred) viaja con el recibo y se guarda allá.
-  async function issueCreds(q, o, ctx) {
-    if (o.credsAt || !o.receipt || o.remote || !(o.self || o.targetSaid === 'si')) return false;
+  // De a una por presentación, y sin repetir la de nadie: dos puestas al día a la vez (la del link de la persona y la de
+  // quien mira la búsqueda) leen cada una su copia de la búsqueda y las dos llegan acá.
+  const issueCreds = (q, o, ctx) => (o.credsAt || !o.receipt || o.remote || !(o.self || o.targetSaid === 'si') ? Promise.resolve(false) : serial('creds:' + q.id + ':' + o.id, () => issueCredsNow(q, o, ctx)));
+  async function issueCredsNow(q, o, ctx) {
     const row = await receiptById(o.receipt); if (!row) return false;
     const k = await receiptKey(); const inst = { priv: k.priv, pub: b64u(rawPub(k.pub)) }; const tp = wpp.thumbprint;
     const cred = (role, pub) => wpp.signDoc(inst, { type: CRED_TYPE, id: 'cr_' + crypto.randomBytes(9).toString('base64url'), issuer: row.payload.issuer, role, topic: o.topic || '', month: localDate().slice(0, 7), holder: tp(pub) });
@@ -563,6 +565,7 @@ module.exports = function makeAgents(d) {
     const roles = [[q.from, 'seeker'], [o.holder, 'connector'], ...(o.via || []).map((n) => [n, 'voucher'])];
     for (const [node, role] of roles) {
       if (isRemote(node) || !ctx.P.has(node)) continue;
+      if ((await gq(`SELECT 1 FROM items WHERE kind='cred' AND data->>'owner'=$1 AND (data->>'q')::int=$2 AND (data->>'o')::int=$3 LIMIT 1`, [node, q.id, o.id])).rows.length) continue; // ya la tiene
       const text = cred(role, (await agentKey(node)).pub);
       await create('cred', { owner: node, text, payload: verifyReceipt(k.pub, text), q: q.id, o: o.id });
     }
