@@ -1,5 +1,5 @@
 /* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
-const VERSION = 'red-v43';
+const VERSION = 'red-v44';
 const SHELL = ['/', '/i18n.js', '/en.js', '/app.js', '/core.js', '/ext.js', '/pro.js', '/tour.js', '/qr.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
 const FONTS = 'red-fonts';
 const SHARE = 'red-share';
@@ -38,7 +38,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   // fuera de la app: la API, los links públicos (pedidos y confirmar intros) y lo compartido sin conexión
-  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/conoceme/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname.startsWith('/ficha/') || u.pathname.startsWith('/sumate/') || u.pathname.startsWith('/clave/') || u.pathname.startsWith('/conocidos/') || u.pathname.startsWith('/puerta/') || u.pathname.startsWith('/.well-known/') || u.pathname === '/no-ofrecer' || u.pathname === '/recibo' || u.pathname === '/crear' || u.pathname === '/__share') return;
+  if (u.origin !== location.origin || u.pathname.startsWith('/api/') || u.pathname.startsWith('/pedir/') || u.pathname.startsWith('/conoceme/') || u.pathname.startsWith('/si/') || u.pathname.startsWith('/ok/') || u.pathname.startsWith('/ficha/') || u.pathname.startsWith('/sumate/') || u.pathname.startsWith('/clave/') || u.pathname.startsWith('/conocidos/') || u.pathname.startsWith('/puerta/') || u.pathname.startsWith('/avisos-mail/') || u.pathname.startsWith('/.well-known/') || u.pathname === '/no-ofrecer' || u.pathname === '/recibo' || u.pathname === '/crear' || u.pathname === '/__share') return;
   // App: primero la red (siempre la última versión), y si no hay conexión, la copia guardada
   e.respondWith(fetch(req).then((r) => {
     if (r.ok && r.type === 'basic') { const cp = r.clone(); if (req.mode !== 'navigate') caches.open(VERSION).then((c) => c.put(req, cp)); else if (u.pathname === '/' || u.pathname === '/index.html') caches.open(VERSION).then((c) => c.put('/', cp)); } // como "la app" se guarda solo la app: otra página no la pisa
@@ -49,7 +49,7 @@ self.addEventListener('fetch', (e) => {
 self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data.json(); } catch (_) { d = { title: 'Red', body: e.data && e.data.text() }; }
   const actions = Array.isArray(d.actions) ? d.actions.slice(0, 2) : [];
-  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, actions, requireInteraction: !!d.decide, data: { url: d.url || '/', decide: d.decide || '' } }));
+  e.waitUntil(self.registration.showNotification(d.title || 'Red', { body: d.body || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: d.tag, actions, requireInteraction: !!d.decide, data: { url: d.url || '/', decide: d.decide || '', act: d.act || '' } }));
 });
 const sameOrigin = (url) => { try { return new URL(url, location.origin).origin === location.origin ? url : '/'; } catch (_) { return '/'; } }; // un aviso solo abre la app
 const openUrl = (url0) => { const url = sameOrigin(url0); return clients.matchAll({ type: 'window', includeUncontrolled: true }).then((ws) => { for (const w of ws) { if ('focus' in w) { w.navigate(url); return w.focus(); } } return clients.openWindow(url); }); };
@@ -63,8 +63,18 @@ async function decideFromNotification(token, choice, url) {
     return self.registration.showNotification('Red', { body: j.done || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: 'decided', silent: true, data: { url: '/#/agentes' } });
   } catch (_) { return openUrl(url); }
 }
+// Lo de todos los días (¿dio fruto?, ¿hecho?, ¿se vieron?): el botón lo resuelve sin abrir la app. Si no se puede, la abre.
+async function actFromNotification(token, choice, url) {
+  try {
+    const r = await fetch('/api/public/act/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ choice }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return openUrl(url);
+    return self.registration.showNotification('Red', { body: j.done || '', icon: '/icon-192.png', badge: '/icon-192.png', tag: 'acted', silent: true, data: { url } });
+  } catch (_) { return openUrl(url); }
+}
 self.addEventListener('notificationclick', (e) => {
   e.notification.close(); const data = e.notification.data || {}; const url = data.url || '/';
+  if (data.act && (e.action === 'yes' || e.action === 'no')) { e.waitUntil(actFromNotification(data.act, e.action, url)); return; }
   if (data.decide && (e.action === 'yes' || e.action === 'no')) { e.waitUntil(decideFromNotification(data.decide, e.action, url)); return; }
   e.waitUntil(openUrl(url));
 });

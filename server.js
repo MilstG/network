@@ -419,7 +419,7 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
       if (o.d.quest) agents.touchQuest(o.d.quest.q);
       if (!o.d.optin[o.side].outcome) { // te avisa una vez: así podés cerrar la intro con lo que contó
         const nm = (await pool.query(`SELECT data->>'name' AS name FROM items WHERE kind='contact' AND id=$1`, [+o.d[o.side]])).rows[0]?.name || '';
-        pushAll({ title: req.body.outcome === 'si' ? tx('A {0} le sirvió la intro', String(nm).split(/\s+/)[0]) : tx('A {0} no le sirvió la intro', String(nm).split(/\s+/)[0]), body: tx('Lo contó desde su link.'), url: '/#/conectar', tag: 'outcome-' + o.id }).catch(() => {});
+        pushAll({ title: req.body.outcome === 'si' ? tx('A {0} le sirvió la intro', String(nm).split(/\s+/)[0]) : tx('A {0} no le sirvió la intro', String(nm).split(/\s+/)[0]), body: tx('Lo contó desde su link.'), url: '/#/conectar', tag: 'outcome-' + o.id , mail: true }).catch(() => {});
       }
       return res.json({ ok: true });
     }
@@ -438,7 +438,7 @@ app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) =>
     const who = nm[+d[s]] || 'Alguien', with_ = nm[+d[o.other]] || 'la otra persona';
     const both = d.aOk === true && d.bOk === true;
     if (d.quest) agents.touchQuest(d.quest.q);
-    pushAll({ title: both ? tx('¡Los dos dijeron que sí!') : answer === 'si' ? tx('{0} dijo que sí', who) : tx('{0} prefiere no', who), body: both ? tx('Ya podés presentar a {0} y {1}.', nm[+d.a] || '', nm[+d.b] || '') : tx('A conocer a {0}.{1}', with_, note ? ' "' + note.slice(0, 100) + '"' : ''), url: '/#/conectar', tag: 'optin-' + o.id }).catch(() => {});
+    pushAll({ title: both ? tx('¡Los dos dijeron que sí!') : answer === 'si' ? tx('{0} dijo que sí', who) : tx('{0} prefiere no', who), body: both ? tx('Ya podés presentar a {0} y {1}.', nm[+d.a] || '', nm[+d.b] || '') : tx('A conocer a {0}.{1}', with_, note ? ' "' + note.slice(0, 100) + '"' : ''), url: '/#/conectar', tag: 'optin-' + o.id , mail: true }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 }));
@@ -459,7 +459,7 @@ app.post('/api/public/ext/:token', asTenant(byRequestLink, async (req, res, next
     const { contact: cs } = await loadAll(); const cd = core.digits(contact); const ce = contact.toLowerCase();
     const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)));
     for (const x of people) await insert('ext', { ...x, rubro: '', via: match ? match.id : null, viaName: match ? '' : name, status: 'nuevo', source: 'link', date: localDate() });
-    pushAll({ title: tx('{0} te contó a quién conoce', name), body: people.map((x) => x.role).join(' · ').slice(0, 140), url: '/#/hoy' }).catch(() => {});
+    pushAll({ title: tx('{0} te contó a quién conoce', name), body: people.map((x) => x.role).join(' · ').slice(0, 140), url: '/#/hoy', mail: true }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 }));
@@ -478,7 +478,7 @@ app.post('/api/public/request/:token', asTenant(byRequestLink, async (req, res, 
     // solo por teléfono o mail: el nombre solo no alcanza (dos personas pueden llamarse igual)
     const match = cs.find((c) => (cd.length >= 8 && core.phonesOf(c).some((p) => p.slice(-8) === cd.slice(-8))) || (ce.includes('@') && core.emailsOf(c).includes(ce)));
     await insert('request', { fromId: match ? match.id : null, fromName: match ? '' : name, fromContact: contact, need: target ? `${need} (quiere llegar a: ${target})` : need, status: 'abierto', date: localDate(), source: 'link' });
-    pushAll({ title: tx('Pedido de {0}', name), body: need.slice(0, 140), url: '/#/conectar' }).catch(() => {});
+    pushAll({ title: tx('Pedido de {0}', name), body: need.slice(0, 140), url: '/#/conectar', mail: true }).catch(() => {});
     res.json({ ok: true });
   } catch (e) { next(e); }
 }));
@@ -569,11 +569,19 @@ const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(String(pw), S
 async function checkPassword(pw, u) { return !!(u && u.salt && u.hash) && safeEq(await scrypt(pw, u.salt), u.hash); }
 async function ensureSchema(uid) { await gq(`CREATE SCHEMA IF NOT EXISTS ${schemaOf(uid)}`); await runAs(uid, migrate); }
 const seenAt = new Map();
-function touchSeen(u) { // última vez que entró (como mucho una escritura por hora)
+function touchSeen(u) { // última vez que entró (como mucho una escritura por hora) y en qué semana de su cuenta cae: de ahí sale quién vuelve
   if (!u || Date.now() - (seenAt.get(u.id) || 0) < 3600e3) return; seenAt.set(u.id, Date.now());
-  gq(`UPDATE items SET data = data || jsonb_build_object('lastSeen', $2::text) WHERE id=$1 AND kind='user'`, [u.id, new Date().toISOString()]).catch(() => {});
+  gq(`UPDATE items SET data = data || jsonb_build_object('lastSeen', $2::text, 'seenSince', COALESCE(data->>'seenSince', $2::text),
+      'seenWeeks', CASE WHEN COALESCE(data->'seenWeeks', '[]'::jsonb) @> to_jsonb($3::int) THEN COALESCE(data->'seenWeeks', '[]'::jsonb) ELSE COALESCE(data->'seenWeeks', '[]'::jsonb) || to_jsonb($3::int) END)
+    WHERE id=$1 AND kind='user'`, [u.id, new Date().toISOString(), lib.weekOf(u.createdAt)]).catch(() => {});
+}
+function touchOwner() { // quien administra no tiene fila de usuario: su última vez queda en sus ajustes
+  if (Date.now() - (seenAt.get(0) || 0) < 3600e3) return; seenAt.set(0, Date.now());
+  runAs(0, () => setSetting('lastSeen', new Date().toISOString())).catch(() => {});
 }
 const adminSetting = (key) => runAs(0, () => getSetting(key));
+// En qué paso de la guía quedó una cuenta (el primero que le falta), con las cuentas de su red. null: no muestra su red.
+const guideStep = (net) => (!net || net.hidden ? null : !net.total ? 'agenda' : net.profiles < 3 ? 'cercanos' : !net.enc ? 'encuentro' : 'listo');
 // Red PRO viene prendida: solo está apagada si quien administra la apagó (el ajuste guardado en false)
 const proEnabled = async () => (await adminSetting('pro')) !== false;
 const HOST_GENERIC = 'Quien te invitó';
@@ -674,7 +682,7 @@ async function joinedFromIntro(uid, via, name) {
     if (holder && of.holder !== 'u0') await insert('contact', { name: holder, closeness: 3, peerNode: of.holder, metAt: localDate(), notes: 'Te presentó por la red de agentes.', source: 'agentes', methods: [], rubros: [] });
     if (asker && q.from !== 'u0' && q.from !== of.holder) await insert('contact', { name: asker, closeness: 2, peerNode: q.from, metAt: localDate(), notes: `Te buscaba: ${q.need}`.slice(0, 300), source: 'agentes', methods: [], rubros: [] });
   });
-  if (of.holder[0] === 'u') runAs(+of.holder.slice(1), () => pushAll({ title: tx('{0} se sumó a Red por tu presentación', name), body: tx('Ahora tiene su propio agente, en la misma comunidad.'), url: '/#/agentes' })).catch(() => {});
+  if (of.holder[0] === 'u') runAs(+of.holder.slice(1), () => pushAll({ title: tx('{0} se sumó a Red por tu presentación', name), body: tx('Ahora tiene su propio agente, en la misma comunidad.'), url: '/#/agentes' , mail: true })).catch(() => {});
 }
 async function inviteByToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{20,60}$/.test(token)) return null;
@@ -899,7 +907,8 @@ async function memberNetwork(uid) {
       if (vig) p.vg = core.vigencia(c, { today, last: last.get(c.id), cadence: core.cadenceOf(c, cads) }).link;
       return p;
     });
-    const out = { key, people, keys: shown.map(contactKeys), priv: shown.map((c) => ({ id: c.id, name: String(c.name), seedK: c.seedK || null, src: c.source || '' })), total: cs.length, privates: cs.filter((c) => c.private).length, vig, names };
+    const enc = (await pool.query(`SELECT count(*)::int AS n FROM items WHERE kind='interaction'`)).rows[0].n; // para saber en qué paso de la guía quedó (solo cuentas)
+    const out = { key, people, keys: shown.map(contactKeys), priv: shown.map((c) => ({ id: c.id, name: String(c.name), seedK: c.seedK || null, src: c.source || '' })), total: cs.length, privates: cs.filter((c) => c.private).length, profiles: cs.filter((c) => c.canHelp || c.seeks || c.interests).length, enc, vig, names };
     netCache.set(uid, out); return out;
   });
 }
@@ -975,7 +984,7 @@ const EXT_PENDING_MS = 14 * 864e5, EXT_ACCEPT_MS = 21 * 864e5;
 const extAsks = async () => (await gq(`SELECT id, data FROM items WHERE kind='extask' ORDER BY id`)).rows.map((r) => ({ id: r.id, ...r.data }));
 const saveExtAsk = ({ id, ...data }) => gq(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='extask'`, [id, data]);
 const userName = async (uid) => (uid === 0 ? await hostName() : (await allUsers()).find((u) => u.id === uid)?.name) || 'Alguien';
-const extNotify = (uid, payload) => runAs(uid, () => pushAll({ url: '/#/hoy', ...payload })).catch(() => {});
+const extNotify = (uid, payload) => runAs(uid, () => pushAll({ url: '/#/hoy', mail: true, ...payload })).catch(() => {});
 // Pone al día un pedido: plazos y qué pasó con la intro en la red del invitado. Devuelve si cambió.
 async function syncExtAsk(a) {
   const now = Date.now(); const was = JSON.stringify(a);
@@ -1171,7 +1180,7 @@ async function applySelfTo(r, profile, at) {
   await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, out]);
   scheduleTagging();
   const ev = (out.events || []).length > (r.data.events || []).length ? out.events.at(-1).text : '';
-  if (ev) pushAll({ title: tx('{0} actualizó su ficha', String(out.name || '').split(/\s+/)[0]), body: ev, url: '/#/contacto/' + r.id, tag: 'self-' + r.id }).catch(() => {});
+  if (ev) pushAll({ title: tx('{0} actualizó su ficha', String(out.name || '').split(/\s+/)[0]), body: ev, url: '/#/contacto/' + r.id, tag: 'self-' + r.id , mail: true }).catch(() => {});
   return true;
 }
 // Lo que la persona contó por el link de otra red no se aplica solo: queda para que quien tiene este contacto diga si lo
@@ -1185,7 +1194,7 @@ async function offerSelfTo(r, profile, at) {
   const differs = lib.selfDiffers(d, profile); if (differs) out.selfPending = { ...lib.cleanSelf(profile), at };
   if (JSON.stringify(out) === JSON.stringify(d)) return false;
   await pool.query(`UPDATE items SET data=$2, updated_at=now() WHERE id=$1 AND kind='contact'`, [r.id, out]);
-  if (differs) { const tr = i18n.to(await langNow()); pushAll({ title: tr('{0} contó qué hace y qué busca', String(out.name || '').split(/\s+/)[0]), body: tr('Llegó por otro lado: fijate si lo usás.'), url: '/#/contacto/' + r.id, tag: 'self-' + r.id }).catch(() => {}); }
+  if (differs) { const tr = i18n.to(await langNow()); pushAll({ title: tr('{0} contó qué hace y qué busca', String(out.name || '').split(/\s+/)[0]), body: tr('Llegó por otro lado: fijate si lo usás.'), url: '/#/contacto/' + r.id, tag: 'self-' + r.id , mail: true }).catch(() => {}); }
   return true;
 }
 // En todas las redes: los contactos con alguno de esos teléfonos o mails (menos el de origen)
@@ -1325,11 +1334,33 @@ app.get('/api/public/receipts/key', async (req, res, next) => { try { res.json({
 app.post('/api/public/receipts/verify', async (req, res, next) => { try { if (limited(req, 'receipt', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); const p = await runAs(0, () => agents.checkReceiptFull(String((req.body || {}).receipt || ''))); res.json(p ? { valid: true, ...p } : { valid: false }); } catch (e) { next(e); } });
 app.get('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); res.json(i18n.resolveAll(await runAs(0, () => agents.decisionView(req.params.token)), req.lang)); } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
 app.post('/api/public/decide/:token', async (req, res, next) => { try { if (limited(req, 'decide', 60, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' }); { const r = await runAs(0, () => agents.decide(req.params.token, req.body || {})); res.json({ ...r, done: r.done ? req.__(r.done) : '' }); }; } catch (e) { e.status ? res.status(e.status).json({ error: e.message }) : next(e); } });
+app.post('/api/public/act/:token', jsonTiny, async (req, res, next) => { try {
+  if (limited(req, 'act', 120, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
+  const a = lib.readAct(await actSecret(), req.params.token); const u = a && a.u ? await userById(a.u) : null;
+  if (!a || a.k === 'mailoff' || (a.u && (!u || u.status !== 'active'))) return res.status(404).json({ error: 'Este aviso ya venció. Abrí Red para hacerlo.' });
+  if (a.u) touchSeen(u); else touchOwner(); // resolver desde el aviso cuenta como haber pasado por Red
+  const lang = (await runAs(a.u, () => getSetting('lang'))) || 'es';
+  res.json({ done: String(i18n.resolve(await runAs(a.u, () => actFromNotice(a, req.body?.choice === 'yes')), lang)) });
+} catch (e) { next(e); } });
+// El link de cada mail para no recibir más: una página con un botón (un GET no cambia nada: hay programas de mail que abren los links solos)
+const mailOffPage = (req, title, body, form) => `<!doctype html><html lang="${req.lang === 'en' ? 'en' : 'es'}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Red</title><body style="font-family:system-ui,sans-serif;max-width:420px;margin:12vh auto;padding:0 20px;line-height:1.5"><h1 style="font-size:20px">${title}</h1><p>${body}</p>${form}</body></html>`;
+const mailOffUser = async (req) => { const a = lib.readAct(await actSecret(), req.params.token); return a && a.k === 'mailoff' && (!a.u || (await userById(a.u))) ? a : null; };
+app.get('/avisos-mail/:token', async (req, res, next) => { try {
+  const __ = req.__; res.set('cache-control', 'no-store');
+  if (!(await mailOffUser(req))) return res.status(404).send(mailOffPage(req, __('Este link ya no sirve'), __('Los avisos por mail se apagan también desde Red, en Ajustes → Avisos.'), ''));
+  res.send(mailOffPage(req, __('¿No recibir más mails de Red?'), __('Dejan de llegarte el resumen de la semana y los avisos de cuando alguien te contesta. Tu cuenta y tu red quedan como están.'), `<form method="post"><button style="font:inherit;padding:10px 16px;border-radius:10px;border:0;background:#111;color:#fff">${__('No recibir más mails')}</button></form>`));
+} catch (e) { next(e); } });
+app.post('/avisos-mail/:token', async (req, res, next) => { try {
+  const __ = req.__; if (limited(req, 'mailoff', 30, 3600e3)) return res.status(429).send(mailOffPage(req, 'Red', __('Probá de nuevo en un rato'), ''));
+  const a = await mailOffUser(req); if (!a) return res.status(404).send(mailOffPage(req, __('Este link ya no sirve'), __('Los avisos por mail se apagan también desde Red, en Ajustes → Avisos.'), ''));
+  await runAs(a.u, () => setSetting('mailNotif', false));
+  res.set('cache-control', 'no-store').send(mailOffPage(req, __('Listo: no te llegan más mails de Red'), __('Si cambiás de idea, se vuelven a prender en Ajustes → Avisos.'), ''));
+} catch (e) { next(e); } });
 app.use('/api', (req, res, next) => { res.set('x-red-build', BUILD).set('cache-control', 'no-store'); next(); }); // los datos de cada uno no se guardan en ningún caché intermedio
 app.get('/api/version', (req, res) => res.json({ build: BUILD }));
 app.use('/api', (req, res, next) => authed(req).then((who) => {
   if (!who) return res.status(401).json({ error: 'No autorizado' });
-  if (who.uid) touchSeen(who.user);
+  if (who.uid) touchSeen(who.user); else touchOwner();
   als.run({ uid: who.uid, user: who.user || null, route: req.path.replace(/^\//, ''), lang: req.cookies?.red_lang ? req.lang : undefined }, () => {
     // se guarda el idioma de la app para los avisos y las tareas de fondo
     if (req.cookies?.red_lang) getSetting('lang').then((cur) => ((cur || 'es') !== req.lang ? setSetting('lang', req.lang) : null)).catch(() => {});
@@ -1478,12 +1509,17 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
     const out = [];
-    for (const u of users) { const net = await memberNetwork(u.id); out.push({ id: u.id, name: u.name, email: u.email, community: !!u.community, hosted: !!u.hosted, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, hidden: !!net.hidden, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
+    const mailOn = await mailReady();
+    for (const u of users) { const net = await memberNetwork(u.id); const reach = await runAs(u.id, async () => ((await pool.query(`SELECT 1 FROM items WHERE kind='pushsub' LIMIT 1`)).rows.length ? 'push' : mailOn && u.email && (await getSetting('mailNotif')) !== false ? 'mail' : ''));
+      out.push({ step: guideStep(net), reach, id: u.id, name: u.name, email: u.email, community: !!u.community, hosted: !!u.hosted, status: u.status, acceptedAt: u.acceptedAt, lastSeen: u.lastSeen || null, noticeVersion: u.notice?.v || null, vig: sharesVig(u), vigAsked: u.vig != null, names: sharesNames(u), contactId: u.contactId || null, contacts: net.total, privates: net.privates, hidden: !!net.hidden, shared: net.people.length, aiCap: u.aiCap ?? null, usage: sumUsage(usage.filter((r) => r.uid === u.id)) }); }
     const { rows: inv0 } = await pool.query(`SELECT id, data FROM items WHERE kind='invite' AND NOT (data ? 'usedAt') ORDER BY id DESC`); const inv = inv0.filter((r) => !r.data.community);
     const com = inv0.find((r) => r.data.community && r.data.owner == null && Date.parse(r.data.expiresAt) > Date.now()); // las que crean los miembros no son de quien administra
     const routes = {}; usage.forEach((r) => { const k = r.route || 'otros'; routes[k] = sumUsage([...(routes[k]?.rows || []), r]); routes[k].rows = [...(routes[k].rows || []), r]; });
+    const live = out.filter((u) => u.status === 'active'); const count = (k, f) => Object.fromEntries(k.map((x) => [x, live.filter((u) => f(u) === x).length]));
     res.json({
       users: out,
+      // ¿vuelven?: solo cuentas. De quien no muestra su red no se sabe en qué paso quedó.
+      retention: { ...lib.retention(users.filter((u) => u.status === 'active')), steps: count(['agenda', 'cercanos', 'encuentro', 'listo'], (u) => u.step), reach: count(['push', 'mail', ''], (u) => u.reach), mailOn },
       community: com ? { id: com.id, name: com.data.name || '', max: +com.data.max || 0, uses: +com.data.uses || 0, expiresAt: com.data.expiresAt, path: com.data.sealed ? '/sumate/' + sealer.open(com.data.sealed) : '', members: users.filter((u) => u.community && u.status === 'active').length } : null,
       invites: inv.filter((r) => Date.parse(r.data.expiresAt) > Date.now()).map((r) => ({ id: r.id, name: r.data.name || '', contactId: r.data.contactId || null, createdAt: r.data.createdAt, expiresAt: r.data.expiresAt })),
       settings: { aiCap: cap, shareOthers: !!(await getSetting('shareOthers')), aiBudget: (await aiBudgetOf()) || null, aiBudgetHard: !!(await getSetting('aiBudgetHard')), aiCapUsd: await guestCapUsd(), agentFast: (await getSetting('agentFast')) !== false, pro: (await getSetting('pro')) !== false, openComms: !!(await getSetting('openComms')), myName: (await getSetting('myName')) || '', hostCard: (await getSetting('hostCard')) || {} },
@@ -1931,8 +1967,8 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples']); // de una sola consulta
-    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples']); // de una sola consulta
+    out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, mailNotif: st.mailNotif !== false, mailOn: (await mailReady()) && !!(await ownEmail(uidNow())), requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -2212,6 +2248,7 @@ app.put('/api/settings', async (req, res, next) => {
     if (Array.isArray(req.body.myEmails)) await setSetting('myEmails', req.body.myEmails.map((x) => String(x).trim().toLowerCase()).filter((x) => /^[^@\s]+@[^@\s]+$/.test(x)).slice(0, 10));
     if (Array.isArray(req.body.notKnown)) await setSetting('notKnown', req.body.notKnown.map(String).slice(-5000));
     if ('dailyPush' in req.body) await setSetting('dailyPush', !!req.body.dailyPush);
+    if ('mailNotif' in req.body) await setSetting('mailNotif', !!req.body.mailNotif);
     if ('aiNotes' in req.body) await setSetting('aiNotes', !!req.body.aiNotes);
     if ('styleLearn' in req.body) { await setSetting('styleLearn', !!req.body.styleLearn); if (!req.body.styleLearn) await setSetting('styleSamples', []); } // apagarlo también borra lo aprendido
     if ('myName' in req.body) { const prev = await getSetting('myName'); const v = String(req.body.myName || '').trim().slice(0, 80); await setSetting('myName', v); if (isAdmin() && v && v !== prev) await syncHostCards(prev || ''); }
@@ -3146,14 +3183,58 @@ Devolvé {"why":"la excusa en 1 línea","message":"mensaje de WhatsApp en voseo 
   } catch (e) { next(e); }
 });
 
+// ---------- lo bueno primero ----------
+// Lo que pasó para vos desde una fecha: quién dijo que sí, a quién le sirvió una intro, quién contó qué hace, quién se
+// sumó. Sale de lo que ya está guardado, sin IA. Va primero en el aviso del día, en el resumen del lunes y en el "volvé":
+// lo que trae de vuelta es lo que la red hizo por vos, no la lista de cosas por cargar.
+function goodNews(d, since, __, { fruit = false } = {}) {
+  const nm = Object.fromEntries(d.contact.map((c) => [c.id, c])); const first = (id) => String(nm[id]?.name || '').split(/\s+/)[0];
+  const after = (x) => !!x && String(x) >= (String(x).length > 10 ? since : since.slice(0, 10)); const priv = (...ids) => ids.some((id) => nm[id]?.private); const out = [];
+  for (const i of d.intro) {
+    if (!nm[i.a] || !nm[i.b]) continue; const o = i.optin || {}; const other = (s) => (s === 'a' ? 'b' : 'a');
+    const yes = ['a', 'b'].filter((s) => o[s]?.answer === 'si' && after(o[s].answeredAt));
+    if (yes.length && (!i.status || ['consultando', 'propuesta'].includes(i.status))) out.push({ kind: 'news', go: 'conectar', priv: priv(i.a, i.b), text: i.aOk === true && i.bOk === true ? __('{0} y {1} dijeron que sí: ya los podés presentar', first(i.a), first(i.b)) : __('{0} dijo que sí a conocer a {1}', first(i[yes[0]]), first(i[other(yes[0])])) });
+    for (const s of ['a', 'b']) if (o[s]?.outcome === 'si' && after(o[s].outcomeAt)) out.push({ kind: 'news', go: 'conectar', priv: priv(i.a, i.b), text: __('A {0} le sirvió que le presentaras a {1}', first(i[s]), first(i[other(s)])) });
+    if (fruit && i.status === 'dio_fruto' && after(i.fruitAt)) out.push({ kind: 'news', go: 'conectar', priv: priv(i.a, i.b), text: __('Tu intro de {0} y {1} dio fruto', first(i.a), first(i.b)) });
+  }
+  for (const c of d.contact) {
+    if (c.joined && after(c.joined.at)) out.push({ kind: 'news', go: 'contacto/' + c.id, priv: !!c.private, text: __('{0} se sumó a Red por tu presentación', first(c.id)) });
+    else if (c.self && after(c.self.at)) out.push({ kind: 'news', go: 'contacto/' + c.id, priv: !!c.private, text: __('{0} contó qué hace y qué busca', first(c.id)) });
+  }
+  return out;
+}
+// Los cercanos que se enfrían (pasó más de 1,2 veces su ritmo desde la última vez), del más atrasado al menos
+async function coolingOf(d) {
+  const last = {}; d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
+  const cads = await getSetting('cadences'); const cad = (c) => core.cadenceOf(c, cads);
+  return { last, list: d.contact.filter((c) => (c.closeness || 0) >= 3 && !c.quiet && last[c.id] && daysSince(last[c.id]) / cad(c) >= 1.2).sort((a, b) => daysSince(last[b.id]) / cad(b) - daysSince(last[a.id]) / cad(a)) };
+}
+// ---------- volvé ----------
+// A quien hace 14 días o más que no entra: un mensaje armado con lo que ya está guardado (sin IA, no cuesta nada) con lo
+// que pasó mientras no estaba y lo que lo espera. Uno a los 14 días y otro a los 45; después, nada hasta que vuelva.
+// Si no hay nada concreto para decirle, no se manda.
+async function winback(lastSeen, now) {
+  const days = Math.floor((Date.now() - Date.parse(lastSeen)) / 864e5); const want = days >= 45 ? 2 : days >= 14 ? 1 : 0; if (!want) return false;
+  const st = await getSetting('winback'); const sent = st && st.seen === lastSeen ? +st.n || 0 : 0; if (sent >= want) return false;
+  const d = await loadAll(); const __ = i18n.to(await langNow()); const names = (cs) => cs.slice(0, 3).map((c) => String(c.name).split(/\s+/)[0]).join(', ');
+  const lines = goodNews(d, new Date(lastSeen).toISOString(), __, { fruit: false }).map((x) => x.text).slice(0, 3);
+  const ready = d.intro.filter((i) => i.status === 'consultando' && i.aOk === true && i.bOk === true).length;
+  if (ready && !lines.length) lines.push(ready === 1 ? __('1 intro lista para presentar: los dos dijeron que sí') : __('{0} intros listas para presentar: los dos dijeron que sí', ready));
+  const cool = (await coolingOf(d)).list; if (cool.length) lines.push(cool.length === 1 ? __('{0} se está enfriando', names(cool)) : __('{0} cercanos se están enfriando: {1}', cool.length, names(cool)));
+  const bd = core.upcomingBirthdays(d.contact, now.date, 7); if (bd.length) lines.push(bd.length === 1 ? __('{0} cumple esta semana', names(bd.map((x) => x.c))) : __('Cumplen esta semana: {0}', names(bd.map((x) => x.c))));
+  const due = d.task.filter((t) => !t.done && t.due && t.due <= now.date).length; if (due) lines.push(due === 1 ? __('1 pendiente te espera') : __('{0} pendientes te esperan', due));
+  const open = d.request.filter((r) => r.status !== 'resuelto').length; if (open) lines.push(open === 1 ? __('1 pedido abierto') : __('{0} pedidos abiertos', open));
+  if (!lines.length) return false;
+  await setSetting('winback', { seen: lastSeen, n: want });
+  await pushAll({ title: tx('En tu red, desde la última vez'), body: lines.slice(0, 3).join(' · '), url: '/#/hoy', tag: 'volve', mail: 'also', mailAlways: true, mailBody: lines.map((l) => '· ' + l).join('\n') });
+  return true;
+}
+
 // ---------- resumen semanal ----------
 // auto: lo arma el servidor los lunes. Pedido a mano por un invitado, cuenta para su tope.
 async function buildDigest(auto = false) {
   const d = await loadAll(); const names = Object.fromEntries(d.contact.map((x) => [x.id, x.name]));
-  const last = {}; d.interaction.forEach((i) => (i.contactIds || []).forEach((id) => { if (!last[id] || i.date > last[id]) last[id] = i.date; }));
-  const cads = await getSetting('cadences'); const cad = (c) => core.cadenceOf(c, cads);
-  const cooling = d.contact.filter((c) => (c.closeness || 0) >= 3 && !c.quiet && last[c.id] && daysSince(last[c.id]) / cad(c) >= 1.2)
-    .sort((a, b) => daysSince(last[b.id]) / cad(b) - daysSince(last[a.id]) / cad(a)).slice(0, 3);
+  const { last, list: cool } = await coolingOf(d); const cooling = cool.slice(0, 3);
   const open = d.request.filter((r) => r.status !== 'resuelto');
   const pendingOutcome = d.intro.filter((i) => i.status === 'hecha' && i.date && daysSince(i.date) >= 21);
   const inbox = d.inbox.length;
@@ -3167,7 +3248,12 @@ async function buildDigest(auto = false) {
   const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const stats = { encuentros: d.interaction.filter((i) => i.date >= weekAgo).length, intros: d.intro.filter((i) => i.date >= weekAgo && i.status !== 'descartada' && i.status !== 'propuesta').length, nuevos: d.contact.filter((c) => String(c.createdAt).slice(0, 10) >= weekAgo).length };
   const __ = i18n.to(await langNow());
+  // primero lo que pasó para vos esta semana (quién dijo que sí, qué intro sirvió, quién se sumó) y lo que hizo tu agente
+  const news = goodNews(d, new Date(Date.now() - 7 * 864e5).toISOString(), __, { fruit: true }).slice(0, 5);
+  // con PRO: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
+  if (await agents.enabled()) { try { const w = await agents.weekFor(uidNow()); if (w.any) news.push({ kind: 'agent', text: __('Tu agente esta semana · consultas que recibió: {0} · caminos que ofreció: {1} · presentaciones hechas: {2}', w.asked, w.said, w.intros) }); } catch (e) { console.error('resumen: agente', e.message); } }
   const items = [
+    ...news,
     ...intros.map((x) => ({ kind: 'intro', a: x.a, b: x.b, type: x.type, text: __('Presentá a {0} con {1}: {2}', names[x.a], names[x.b], x.reason) })),
     ...open.slice(0, 3).map((r) => ({ kind: 'request', id: r.id, text: r.fromId ? __('{0} necesita {1}', names[r.fromId], r.need) : __('Vos necesitás {0}', r.need) })),
     ...cooling.map((c) => ({ kind: 'cooling', id: c.id, text: __('{0}: {1} días sin hablar', c.name, daysSince(last[c.id])) })),
@@ -3175,20 +3261,19 @@ async function buildDigest(auto = false) {
   ];
   core.upcomingBirthdays(d.contact, localDate(), 7).slice(0, 3).forEach((x) => items.push({ kind: 'birthday', id: x.c.id, text: x.inDays === 0 ? __('Hoy cumple {0}', x.c.name) : __('{0} cumple en {1} día{2}', x.c.name, x.inDays, x.inDays > 1 ? 's' : '') }));
   if (inbox) items.push({ kind: 'inbox', text: __('{0} encuentro{1} o chat{2} para registrar', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '') });
-  // con PRO: lo que hizo su agente esta semana. Son cuentas suyas y quedan acá: no se le pasan a Claude.
-  if (await agents.enabled()) { try { const w = await agents.weekFor(uidNow()); if (w.any) items.push({ kind: 'agent', text: __('Tu agente esta semana · consultas que recibió: {0} · caminos que ofreció: {1} · presentaciones hechas: {2}', w.asked, w.said, w.intros) }); } catch (e) { console.error('resumen: agente', e.message); } }
-  let text = __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
+  const good = news.filter((x) => x.kind === 'news');
+  let text = (good.length ? good.slice(0, 2).map((x) => x.text).join('. ') + '. ' : '') + __('Semana: {0} encuentros, {1} intros, {2} contactos nuevos.', stats.encuentros, stats.intros, stats.nuevos);
   const priv = new Set(d.contact.filter((c) => c.private).map((c) => c.id));
-  const shareable = items.filter((i) => i.kind !== 'agent' && !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
+  const shareable = items.filter((i) => i.kind !== 'agent' && !(i.kind === 'news' && i.priv) && !(i.kind === 'intro' ? priv.has(i.a) || priv.has(i.b) : (i.kind === 'cooling' || i.kind === 'birthday') && priv.has(i.id))
     && !(i.kind === 'request' && priv.has(d.request.find((r) => r.id === i.id)?.fromId))
     && !(i.kind === 'outcome' && (() => { const x = d.intro.find((r) => r.id === i.id); return x && (priv.has(x.a) || priv.has(x.b)); })()));
   if (ANTHROPIC_API_KEY && shareable.length) {
     try {
       text = await claude(SYS_BASE + ' Escribís el resumen semanal del usuario: motivador sin exagerar, concreto.',
-        `Datos de la semana: ${JSON.stringify(stats)}\nPara hacer:\n${shareable.map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas: cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400, { effort: 'low', route: 'resumen semanal', bg: auto });
+        `Datos de la semana: ${JSON.stringify(stats)}\n${shareable.some((i) => i.kind === 'news') ? 'Lo que pasó para él esta semana:\n' + shareable.filter((i) => i.kind === 'news').map((i) => '- ' + i.text).join('\n') + '\n' : ''}Para hacer:\n${shareable.filter((i) => i.kind !== 'news').map((i) => '- ' + i.text).join('\n')}\n\nEscribí 3-4 líneas. Si esta semana pasó algo para él, empezá por eso (es lo que más le importa); después cómo viene su rol de conector y las 2-3 cosas que más valen la pena esta semana. Sin listas, sin saludo.`, 400, { effort: 'low', route: 'resumen semanal', bg: auto });
     } catch (e) { console.error('digest', e.message); }
   }
-  const digest = { text: text.trim(), items, stats, at: new Date().toISOString() };
+  const digest = { text: text.trim(), items: items.map(({ priv: _p, ...x }) => x), stats, at: new Date().toISOString() };
   await setSetting('digest', digest);
   return digest;
 }
@@ -3205,13 +3290,66 @@ async function pushAll(payload0) {
   const lang = (await getSetting('lang').catch(() => null)) || 'es'; // el de quien recibe el aviso, no el de quien lo provocó
   const payload = { ...payload0 }; for (const k of ['title', 'body']) if (payload[k] != null) payload[k] = String(i18n.resolve(payload[k], lang)).slice(0, k === 'title' ? 100 : 220);
   if (Array.isArray(payload.actions)) payload.actions = payload.actions.slice(0, 2).map((a) => ({ action: String(a.action), title: String(i18n.resolve(a.title, lang)).slice(0, 40) })); // botones para decidir desde el aviso
+  // mail: lo que también vale la pena por mail (el resumen, cuando alguien contesta). Va si ningún dispositivo recibió
+  // el aviso; con 'also' va además del aviso (a quien hace rato que no entra, el dispositivo puede no estar más).
+  const mail = payload.mail, mailBody = payload.mailBody, mailAlways = payload.mailAlways; delete payload.mail; delete payload.mailBody; delete payload.mailAlways;
   await vapid();
-  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`);
+  const { rows } = await pool.query(`SELECT id, data FROM items WHERE kind='pushsub'`); let got = 0;
   for (const r of rows) {
-    try { await webpush.sendNotification(r.data, JSON.stringify(payload)); }
+    try { await webpush.sendNotification(r.data, JSON.stringify(payload)); got++; }
     catch (e) { if (e.statusCode === 404 || e.statusCode === 410) await pool.query('DELETE FROM items WHERE id=$1', [r.id]); else console.error('push', e.message); }
   }
+  if (mail && (!got || mail === 'also')) await mailNotice({ ...payload, mailBody: mailBody == null ? '' : String(i18n.resolve(mailBody, lang)), mailAlways }, lang).catch((e) => console.error('aviso por mail', e.message));
   return rows.length;
+}
+// ---------- avisos por mail ----------
+// Casi todo lo que te trae de vuelta es un aviso del teléfono, y eso le llega solo a quien instaló la app y los activó.
+// A los demás, el resumen del lunes y lo que pasó para ellos (alguien dijo que sí, una intro sirvió) les llega por mail.
+// Hace falta que el servidor mande mails (SMTP_URL) y sepa su dirección. Cada mail trae el link para no recibir más.
+const mailReady = async () => !!process.env.SMTP_URL && !!(await appOrigin());
+const actSecret = async () => { let k = await adminSetting('actSecret'); if (!k) { k = crypto.randomBytes(24).toString('hex'); await runAs(0, () => setSetting('actSecret', k)); } return k; };
+const MAIL_DAY_MAX = 4; // por cuenta y por día; el resumen y el "volvé" pasan igual
+async function mailNotice(p, lang) {
+  if (!(await mailReady()) || (await getSetting('mailNotif')) === false) return false;
+  const uid = uidNow(); const to = await ownEmail(uid); if (!to) return false;
+  const day = localDate(); const cnt = await getSetting('mailCount'); const n = cnt && cnt.d === day ? +cnt.n || 0 : 0;
+  if (n >= MAIL_DAY_MAX && !p.mailAlways) return false;
+  await setSetting('mailCount', { d: day, n: n + 1 });
+  const origin = await appOrigin(); const t = i18n.to(lang); const url = /^\/(?!\/)/.test(String(p.url || '')) ? p.url : '/';
+  const off = origin + '/avisos-mail/' + lib.signAct(await actSecret(), { u: uid, k: 'mailoff', i: 0 }, Date.now(), 365 * 864e5);
+  await nodemailer.createTransport(process.env.SMTP_URL).sendMail({ from: process.env.BACKUP_FROM || process.env.BACKUP_EMAIL || to, to, subject: 'Red · ' + p.title, headers: { 'List-Unsubscribe': `<${off}>` },
+    text: [p.mailBody || p.body || '', t('Abrir Red: {0}', origin + url), '—\n' + t('Para no recibir más mails de Red: {0}', off)].filter(Boolean).join('\n\n') });
+  return true;
+}
+// ---------- un toque desde el aviso ----------
+// Los botones de un aviso (¿dio fruto?, ¿hecho?, ¿se vieron?) resuelven ahí mismo, sin abrir la app. La llave es el
+// link firmado que viaja en el aviso: dice de quién es, qué hace y sobre qué, y vence a los 14 días.
+const actToken = async (k, i) => lib.signAct(await actSecret(), { u: uidNow(), k, i });
+async function actFromNotice(a, yes) {
+  const get = async (kind) => (await pool.query(`SELECT id, data FROM items WHERE id=$1 AND kind=$2`, [a.i, kind])).rows[0];
+  const names = async (ids) => { const { rows } = await pool.query(`SELECT id, data->>'name' AS name FROM items WHERE kind='contact' AND id = ANY($1)`, [ids.map(Number)]); const nm = Object.fromEntries(rows.map((r) => [r.id, String(r.name || '').split(/\s+/)[0]])); return ids.map((id) => nm[+id] || '¿?'); };
+  const gone = tx('Eso ya estaba resuelto.');
+  if (a.k === 'fruit') { // ¿cómo salió la intro?
+    const r = await get('intro'); if (!r || r.data.status !== 'hecha') return gone;
+    await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at = now() WHERE id=$1`, [r.id, yes ? { status: 'dio_fruto', fruitAt: localDate(), fruitVia: 'aviso' } : { followupSnooze: localDate() }]);
+    if (r.data.quest) agents.touchQuest(r.data.quest.q);
+    const [x, y] = await names([r.data.a, r.data.b]);
+    return yes ? tx('Anotado: la intro de {0} y {1} dio fruto. En Red podés sumar qué generó.', x, y) : tx('Te vuelvo a preguntar en dos semanas.');
+  }
+  if (a.k === 'task') { // un pendiente con hora
+    const r = await get('task'); if (!r || r.data.done) return gone;
+    const tomorrow = localDate(new Date(Date.now() + 864e5));
+    await pool.query(`UPDATE items SET data = (data - 'pushed') || $2::jsonb, updated_at = now() WHERE id=$1`, [r.id, yes ? { done: true, doneAt: localDate() } : { due: tomorrow }]);
+    return yes ? tx('Hecho.') : tx('Pasó para mañana.');
+  }
+  if (a.k === 'met') { // una reunión del calendario que terminó
+    const r = await get('inbox'); if (!r) return gone;
+    const ids = (r.data.contactIds || []).map(Number).filter(Boolean);
+    if (yes && ids.length) await insert('interaction', { date: r.data.date || localDate(), contactIds: ids, summary: String(r.data.title || '').slice(0, 300), pending: '', source: 'calendar' });
+    await pool.query(`DELETE FROM items WHERE id=$1 AND kind='inbox'`, [r.id]);
+    return yes && ids.length ? tx('Anotado el encuentro con {0}.', (await names(ids.slice(0, 2))).join(', ')) : tx('Listo, no lo anoto.');
+  }
+  return gone;
 }
 app.get('/api/push/key', async (req, res, next) => { try { res.json({ key: (await vapid()).publicKey }); } catch (e) { next(e); } });
 app.post('/api/push/subscribe', async (req, res, next) => {
@@ -3237,7 +3375,7 @@ async function calendarPoll() {
   tstate().calCache = { at: Date.now(), events: evs.filter((e) => e.start && Math.abs(e.start.getTime() - Date.now()) < 3 * 864e5) };
   const seen = new Set((await getSetting('calSeen')) || []);
   const d = await loadAll();
-  const now = Date.now(); let added = 0; const newOnes = [];
+  const now = Date.now(); let added = 0; const newOnes = []; let one = null;
   for (const e of evs) {
     const end = e.end || e.start; if (!end || !e.uid) continue;
     const key = e.uid + '|' + end.toISOString();
@@ -3246,11 +3384,12 @@ async function calendarPoll() {
     seen.add(key);
     const ids = new Set(lib.matchEventContacts(e, d.contact));
     if (!e.attendees.length && !ids.size && !/(con |reuni|caf|almuer|cena|meet|call|llamada)/i.test(e.title || '')) continue; // eventos personales sin gente
-    await insert('inbox', { type: 'calendar', title: e.title || 'Evento', date: localDate(end), contactIds: [...ids], attendees: e.attendees.filter((a) => a.name || a.email).map((a) => a.name || a.email).slice(0, 10) });
-    added++; newOnes.push(e.title);
+    const it = await insert('inbox', { type: 'calendar', title: e.title || 'Evento', date: localDate(end), contactIds: [...ids], attendees: e.attendees.filter((a) => a.name || a.email).map((a) => a.name || a.email).slice(0, 10) });
+    one = ids.size ? it : null; added++; newOnes.push(e.title);
   }
   await setSetting('calSeen', [...seen].slice(-2000));
-  if (added) await pushAll({ title: tx('¿Cómo te fue?'), body: newOnes.length === 1 ? tx('Registrá en 10 segundos: {0}', newOnes[0]) : tx('{0} encuentros para registrar', added), url: '/#/bandeja' }).catch(() => {});
+  // una sola reunión con gente de tu red: "Nos vimos" la deja anotada como encuentro desde el aviso (el detalle se suma después en Red)
+  if (added) await pushAll({ title: tx('¿Cómo te fue?'), body: newOnes.length === 1 ? tx('Registrá en 10 segundos: {0}', newOnes[0]) : tx('{0} encuentros para registrar', added), url: '/#/bandeja', ...(added === 1 && one ? { tag: 'met-' + one.id, act: await actToken('met', one.id), actions: [{ action: 'yes', title: tx('Nos vimos') }, { action: 'no', title: tx('No fue') }] } : {}) }).catch(() => {});
   return { added };
 }
 async function assertPublicUrl(url) {
@@ -3336,7 +3475,7 @@ async function timedReminders() {
   const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c]));
   for (const r of due) {
     const t = r.data; const c = t.contactId && nm[t.contactId];
-    await pushAll({ title: t.type === 'escribir' && c ? tx('Escribirle a {0}{1}', c.name.split(' ')[0], t.reason ? ': ' + t.reason : '') : taskTitle(t, nm).slice(0, 80), body: t.reason ? t.reason.slice(0, 160) : c ? tx('Con {0}', c.name) : tx('Pendiente de hoy'), url: c ? `/#/contacto/${c.id}` : '/#/hoy', tag: 'task-' + r.id }).catch(() => {});
+    await pushAll({ title: t.type === 'escribir' && c ? tx('Escribirle a {0}{1}', c.name.split(' ')[0], t.reason ? ': ' + t.reason : '') : taskTitle(t, nm).slice(0, 80), body: t.reason ? t.reason.slice(0, 160) : c ? tx('Con {0}', c.name) : tx('Pendiente de hoy'), url: c ? `/#/contacto/${c.id}` : '/#/hoy', tag: 'task-' + r.id, act: await actToken('task', r.id), actions: [{ action: 'yes', title: tx('Hecho') }, { action: 'no', title: tx('Mañana') }] }).catch(() => {});
     await pool.query(`UPDATE items SET data = data || jsonb_build_object('pushed', $2::text), updated_at = now() WHERE id=$1`, [r.id, now.date]);
   }
   return due.length;
@@ -3347,6 +3486,8 @@ const weekKey = (date) => { const d = new Date(date + 'T12:00:00Z'); d.setUTCDat
 async function todayItems(date) {
   const d = await loadAll(); const nm = Object.fromEntries(d.contact.map((c) => [c.id, c.name])); const byId = Object.fromEntries(d.contact.map((c) => [c.id, c])); const out = [];
   const __ = i18n.to(await langNow()); // el aviso va en el idioma de quien lo recibe
+  // primero lo que pasó para vos desde ayer (alguien dijo que sí, una intro sirvió); después, lo que hay para hacer
+  goodNews(d, new Date(Date.now() - 864e5).toISOString(), __).slice(0, 2).forEach((x) => out.push(x.text)); out.news = out.length;
   d.task.filter((t) => !t.done && t.due && t.due <= date).sort((a, b) => a.due.localeCompare(b.due)).forEach((t) => out.push(`${t.due < date ? __('Vencido:') + ' ' : ''}${t.time && t.due === date ? t.time + ' ' : ''}${taskTitle(t, byId, __)}${t.contactId && nm[t.contactId] && t.type !== 'escribir' ? ' (' + nm[t.contactId] + ')' : ''}`));
   const until = (x) => Math.round((Date.parse(x + 'T12:00:00Z') - Date.parse(date + 'T12:00:00Z')) / 864e5);
   d.trip.filter((t) => t.from && until(t.from) >= 1 && until(t.from) <= 3).forEach((t) => out.push(__('Viaje a {0} en {1} día{2}', t.city || t.country, until(t.from), until(t.from) > 1 ? 's' : '')));
@@ -3392,14 +3533,22 @@ async function tick() {
     if (!idle && now.weekday === 'Mon' && now.hour === 9 && (await getSetting('digestSent')) !== now.date) {
       await setSetting('digestSent', now.date);
       const dg = await buildDigest(true);
-      await pushAll({ title: tx('Tu semana en la red'), body: dg.text.slice(0, 180), url: '/#/resumen' });
+      await pushAll({ title: tx('Tu semana en la red'), body: dg.text.slice(0, 180), url: '/#/resumen', mail: true, mailAlways: true, mailBody: [dg.text, ...dg.items.map((x) => '· ' + x.text)].join('\n') });
+    }
+    // "volvé": a quien hace rato que no entra (la última vez de quien administra queda en sus ajustes)
+    if (now.hour >= 10 && (await getSetting('winbackDay')) !== now.date) {
+      await setSetting('winbackDay', now.date);
+      const seen = me ? me.lastSeen : await getSetting('lastSeen');
+      if (seen) await winback(seen, now).catch((e) => console.error('volvé', e.message));
     }
     // "Hoy": un aviso a la mañana con lo que hay para hacer (pendientes que vencen, cumpleaños, intros esperando respuesta)
     const daily = (await getSetting('dailyPush')) !== false;
     if (daily && now.hour >= 8 && (await getSetting('hoySent')) !== now.date) {
       await setSetting('hoySent', now.date);
       const items = await todayItems(now.date);
-      if (items.length) await pushAll({ title: items.length === 1 ? tx('Hoy en tu red') : tx('Hoy: {0} cosas en tu red', items.length), body: items.slice(0, 3).join(' · ').slice(0, 180), url: '/#/hoy' });
+      // si hay una buena noticia, va de título; lo que hay para hacer, abajo
+      if (items.length) await pushAll(items.news && items.length > 1 ? { title: items[0], body: items.slice(1, 4).join(' · ').slice(0, 180), url: '/#/hoy' }
+        : { title: items.length === 1 ? tx('Hoy en tu red') : tx('Hoy: {0} cosas en tu red', items.length), body: items.slice(0, 3).join(' · ').slice(0, 180), url: '/#/hoy' });
     }
     // backup semanal (y por mail si está configurado)
     if ((await getSetting('backupWeek')) !== weekKey(now.date)) {
@@ -3420,8 +3569,9 @@ async function tick() {
       const due = rows.filter((r) => r.data.date && daysSince(r.data.date) >= 21);
       if (due.length) {
         const { contact } = await loadAll(); const nm = Object.fromEntries(contact.map((c) => [c.id, c.name]));
-        const first = due[0].data;
-        await pushAll({ title: tx('¿Cómo salió la intro?'), body: due.length === 1 ? tx('{0} y {1}: ¿dio fruto?', nm[first.a] || '¿?', nm[first.b] || '¿?') : tx('{0} intros esperan resultado', due.length), url: '/#/conectar' });
+        // hasta 3, cada una con sus botones para contestar desde el aviso; si son más, el resto va junto
+        for (const r of due.slice(0, 3)) await pushAll({ title: tx('¿Cómo salió la intro?'), body: tx('{0} y {1}: ¿dio fruto?', nm[r.data.a] || '¿?', nm[r.data.b] || '¿?'), url: '/#/conectar', tag: 'fruit-' + r.id, act: await actToken('fruit', r.id), actions: [{ action: 'yes', title: tx('Dio fruto') }, { action: 'no', title: tx('Todavía no') }] });
+        if (due.length > 3) await pushAll({ title: tx('¿Cómo salió la intro?'), body: tx('{0} intros esperan resultado', due.length - 3), url: '/#/conectar' });
         await pool.query(`UPDATE items SET data = data || '{"followupPushed": true}'::jsonb, updated_at = now() WHERE id = ANY($1)`, [due.map((r) => r.id)]);
       }
     }
