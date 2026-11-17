@@ -651,7 +651,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
     const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
     // recorrido: la primera vez arranca solo, sobre la red de ejemplo, y al final la borra
-    ok(await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
+    for (let i = 0; i < 20 && !(await mp.locator('.tour .tour-card').count()); i++) await new Promise((r) => setTimeout(r, 100)); // arranca a los 500 ms de quedar en Hoy
+    const tourOk = await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1;
+    if (!tourOk) console.log('  recorrido: no arrancó', JSON.stringify(await mp.evaluate(() => ({ url: location.href, hash: location.hash, sheet: document.getElementById('sheet')?.className, sheetText: (document.getElementById('sheet')?.innerText || '').slice(0, 200), contacts: (typeof S !== 'undefined' && S.data && S.data.contacts || []).map((c) => ({ n: c.name, host: !!c.host, sample: (c.lists || []).includes('ejemplo') })), done: localStorage.getItem('red.tour.done'), authed: typeof S !== 'undefined' && S.authed, body: document.body.innerText.slice(0, 300) }))));
+    ok(tourOk, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
     const seen = []; for (let k = 0; k < 12 && await mp.locator('.tour [data-tour=next]').count(); k++) { await mp.click('.tour [data-tour=next]'); await settle(mp); seen.push(await mp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
     ok(seen.join(' ') === 'hoy hoy red dinamicas conectar conectar ideas copiloto hoy hoy:centro', 'el recorrido pasa por cada pantalla y encuentra qué resaltar (' + seen.join(' ') + ')');
     await mp.click('.tour [data-tour=start]'); await settle(mp);
