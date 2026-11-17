@@ -1,7 +1,7 @@
 # Warm Path Protocol: library and tools
 
 Everything needed to implement, check or try the Warm Path Protocol (WPP) without the reference application.
-The protocol itself is specified in [`SPEC.md`](SPEC.md) (1.0 release candidate 1).
+The protocol itself is specified in [`SPEC.md`](SPEC.md) (1.0 release candidate 2).
 
 WPP lets personal agents ask each other "do you know someone who…" and turn a yes into a consented
 introduction, without anyone uploading their contacts. Nothing here needs a database or any dependency beyond
@@ -16,12 +16,14 @@ Node 20.
 | `conformance.js` | A runner that checks any installation, from its card to a countersigned receipt. |
 | `mcp.js` | An MCP server, so an assistant can drive a node for its owner. |
 | `site/`, `sandbox/`, `Dockerfile` | The public page, and a sandbox node anyone can pair with. |
-| `docs/` | [Implementing the protocol](docs/implementing.md); [for people who run a community](docs/for-communities.md). |
+| `docs/` | [Implementing the protocol](docs/implementing.md); [for people who run a community](docs/for-communities.md); [for people who run an installation](docs/for-operators.md). |
 | `bin/wpp.js` | The command line for all of the above. |
 
 ## Where this stands
 
-- **1.0 release candidate 1.** The wire format is frozen for 1.0 unless an implementer finds a defect.
+- **1.0 release candidate 2.** The wire format is frozen for 1.0 unless an implementer finds a defect. Release
+  candidate 2 changed nothing in it; it added two optional features, blind opt-out lookups (`optout-lookup`) and
+  the poke (`poke`), and changed local rules (SPEC §18).
 - **Two implementations, by the same author.** The reference application and `peer.js`. They share the signing
   code in `index.js`; a fully independent implementation would write its own against `vectors.json`.
 - **Three bindings.** HTTP between installations; MCP, for an outside assistant through a door and for a node's
@@ -225,8 +227,10 @@ Until the package is on npm, every `npx -p warm-path-protocol wpp …` command i
 ## What the node does not do
 
 It is a minimal implementation, on purpose. It has one hop only (it never forwards), no trust ledger, no standing
-asks, no communities, no doors and no rate limit on pairing attempts. Its matching is plain word overlap. State
-is one JSON file, written with owner-only permissions; keys are in it.
+asks, no communities, no doors and no rate limit on pairing attempts. It does not implement the poke or blind
+opt-out lookups and does not list them in its card: a peer polls it and does not ask it about opt-outs, and it
+does not ask its peers before it introduces someone. Its matching is plain word overlap. State is one JSON file,
+written with owner-only permissions; keys are in it.
 
 ## Licence
 

@@ -28,13 +28,13 @@ test('cupo: base de 3 búsquedas por mes, sube ayudando, con techo', () => {
   assert.equal(A.quotaMax(0), 3); assert.equal(A.quotaMax(2), 5); assert.equal(A.quotaMax(50), 10);
 });
 test('cupo: ayudar a la misma persona vale cada vez la mitad; a gente distinta, entero', () => {
-  const q = (from, n, holder = 'u1') => ({ from, offers: Array.from({ length: n }, () => ({ state: 'fruto', holder })) });
+  const q = (from, n, holder = 'u1') => ({ from, offers: Array.from({ length: n }, () => ({ state: 'fruto', holder, targetSaid: 'si' })) }); // confirmadas por la persona presentada
   assert.equal(A.helpedOf([], 'u1'), 0);
   assert.equal(A.helpedOf([q('u2', 1)], 'u1'), 1);
   assert.equal(A.quotaMax(A.helpedOf([q('u2', 1), q('u2', 1), q('u2', 1), q('u2', 5)], 'u1')), 4, 'una pareja suma una sola');
   assert.equal(A.quotaMax(A.helpedOf([q('u2', 1), q('u3', 1), q('u4', 1)], 'u1')), 6);
   assert.equal(A.quotaMax(A.helpedOf([q('u2', 2), q('u3', 2)], 'u1')), 6, '1,5 + 1,5');
-  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'hecha', holder: 'u9', via: ['u1'] }, { state: 'elegida', holder: 'u1' }] }], 'u1'), 1, 'cuenta a quien lo pasó, y solo lo hecho');
+  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'hecha', holder: 'u9', via: ['u1'], targetSaid: 'si' }, { state: 'elegida', holder: 'u1' }] }], 'u1'), 1, 'cuenta a quien lo pasó, y solo lo hecho');
   assert.equal(A.helpedOf([q('u2', 3, 'u7')], 'u1'), 0);
 });
 test('ruido: el sorteo sale de quién contesta y a quiénes encontró, no de quién pregunta', () => {
@@ -43,15 +43,26 @@ test('ruido: el sorteo sale de quién contesta y a quiénes encontró, no de qui
   assert.notDeepEqual(A.noiseKey('u1', [{ id: 3 }]), A.noiseKey('u2', [{ id: 3 }]));
   assert.equal(A.noiseKey.length, 2, 'no recibe a quien pregunta');
 });
+test('cupo: lo que vale cada ayuda depende de lo que dijo la persona presentada', () => {
+  const one = (o) => A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1', ...o }] }], 'u1');
+  assert.equal(one({ targetSaid: 'si' }), 1); assert.equal(one({}), 1, 'sin confirmar también cuenta'); assert.equal(one({ targetSaid: 'no' }), 0, 'si dijo que no le sirvió, nada');
+  const many = (n, o = {}) => Array.from({ length: n }, (_, i) => ({ from: 'u' + (10 + i), offers: [{ state: 'hecha', holder: 'u1', ...o }] }));
+  assert.equal(A.helpedOf(many(2), 'u1'), 2, 'como siempre, para quien ayuda de vez en cuando');
+  assert.equal(A.helpedOf(many(6), 'u1'), A.UNCONF_MAX, 'lo que nadie confirmó tiene techo');
+  assert.equal(A.quotaMax(A.helpedOf([...many(6), ...many(4, { targetSaid: 'si' }).map((q, i) => ({ ...q, from: 'c' + i }))], 'u1')), 10, 'más allá, con presentaciones confirmadas');
+  assert.equal(A.helpedOf([{ from: 'u2', offers: [{ state: 'fruto', holder: 'u1' }, { state: 'fruto', holder: 'u1', targetSaid: 'si' }] }], 'u1'), 1.5, 'la confirmada cuenta primero, entera');
+});
 test('a dos saltos: lo pasa solo quien puede dar fe, con lo que vio', () => {
   const L = (...rows) => new Map(rows.map(([a, b, st]) => [a + '>' + b, { a, b, kept: 0, fruit: 0, ...st }]));
   assert.equal(A.knownTo(L(), 'u1', 'u2'), false, 'sin historia');
   assert.equal(A.knownTo(L(['u1', 'u2', { kept: 1 }]), 'u1', 'u2'), true, 'hicieron una entre ellos');
   assert.equal(A.knownTo(L(['u2', 'u1', { fruit: 1 }]), 'u1', 'u2'), true, 'en cualquiera de los dos sentidos');
   assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }]), 'u1', 'u2'), false, 'una intro con otra cuenta no le dice nada a quien no trató con ninguna');
-  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }], ['u9', 'u2', { kept: 1 }]), 'u1', 'u2'), true, 'hizo una con alguien con quien u2 también');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }], ['u9', 'u2', { kept: 1 }]), 'u1', 'u2'), false, 'de a tres, una presentación que nadie confirmó no alcanza');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1, conf: 1 }], ['u9', 'u2', { kept: 1, conf: 1 }]), 'u1', 'u2'), true, 'hizo una con alguien con quien u2 también, y las personas presentadas lo confirmaron');
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1, conf: 1 }], ['u9', 'u2', { kept: 1 }]), 'u1', 'u2'), false, 'hacen falta las dos confirmadas');
   assert.equal(A.knownTo(L(['u1', 'u2', { spam: 1, asked: 3 }]), 'u1', 'u2'), false, 'pedir o molestar no cuenta');
-  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1 }], ['u9', 'u2', { broken: 1 }]), 'u1', 'u2'), false);
+  assert.equal(A.knownTo(L(['u1', 'u9', { kept: 1, conf: 1 }], ['u9', 'u2', { broken: 1 }]), 'u1', 'u2'), false);
 });
 test('pedidos parecidos cuentan como el mismo', () => {
   const a = A.toks('abogado societario en Madrid'), b = A.toks('un abogado societario de Madrid'), c = A.toks('diseñadora de marca');

@@ -73,7 +73,7 @@ const RAW_KEY = /^[A-Za-z0-9_-]{43}$/, HANDLE = /^[A-Za-z0-9_-]{16,64}$/; // una
 const SINCE = { close: '0.4', unlink: '0.4', 'reason-codes': '0.4', idempotency: '0.4', withdraw: '0.5', confirm: '0.5' };
 const verNum = (v) => { const [a, b] = String(v || '').split('.').map((x) => parseInt(x, 10) || 0); return a * 1000 + b; };
 const supportsIn = (card, f) => !!card && ((Array.isArray(card.features) && card.features.includes(f)) || (!!SINCE[f] && Array.isArray(card.wpp) && card.wpp.some((v) => verNum(v) >= verNum(SINCE[f]))));
-const FEATURES = ['receipts', 'credentials', 'doors', 'brief', 'standing', 'reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'rotate', 'countersigned-receipts', 'signed-asks', 'remote-receipts', 'target-keys', 'communities', 'late-name', 'neutral-wire', 'jose', 'a2a'];
+const FEATURES = ['receipts', 'credentials', 'doors', 'brief', 'standing', 'reason-codes', 'idempotency', 'close', 'unlink', 'withdraw', 'confirm', 'signatures', 'rotate', 'countersigned-receipts', 'signed-asks', 'remote-receipts', 'target-keys', 'communities', 'late-name', 'neutral-wire', 'jose', 'a2a', 'optout-lookup', 'poke'];
 // ---------- recibos con contrafirma ----------
 // El recibo lo firma la instalación. Además lo firman quien buscó (con la clave de su agente) y la persona presentada
 // (con una clave que existe solo para esa presentación, así no dice quién es): cada uno firma "este recibo, mi papel,
@@ -327,3 +327,82 @@ const briefToWire = mapBrief(toWire), briefFromWire = mapBrief(fromWire);
 const speaksNeutral = (version) => verNum(version) >= 1000;
 
 module.exports = { jwkOf, rawOfJwk, thumbprint, isJws, signJws, readJws, verifyJws, fingerprint, DOC_V, VC_CONTEXT, VC_TYPE, signDoc, peekIssuer, jwks, legacy, thumbprintUri: (raw) => 'urn:ietf:params:oauth:jwk-thumbprint:sha-256:' + thumbprint(raw), WIRE, toWire, fromWire, responseToWire, responseFromWire, briefToWire, briefFromWire, speaksNeutral, RECEIPT_TYPE, CRED_TYPE, VOUCH_TYPE, SIGNED_TYPES, canonical, signReceipt, verifyReceipt, b64u, rawPub, pemOfRaw, keyId, deep, signCard, verifyCard, SIG_WINDOW_S, SIG_COMPS, digestOf, sigBase, signRequest, verifyRequest, RAW_KEY, HANDLE, SINCE, verNum, supportsIn, FEATURES, csMsg, countersign, withCountersigs, splitReceipt, countersigned, ASK_SIG_S, normNeed, nameHashOf, SALT, revealedName, askMsg, signAsk, derivedKey, verifyAsk, newKeyPair, monthsAgo, credFresh, present, checkPresentation, normAud, oneLine, WPP_VERSION, CRED_MONTHS, PRESENT_MS };
+
+// ---------- blind opt-out lookups (SPEC §5.11) ----------
+// A person who asked not to be proposed is kept, by the installation they asked, as the output of a keyed function of
+// their contact keys ('q:' + the last 10 digits of a phone, 'e:' + an email in lower case). Only that installation can
+// compute it, with an RSA key used for nothing else. Another installation that is about to introduce someone learns
+// whether that person opted out there without saying who it is asking about: it blinds the contact key, the owner of
+// the key evaluates the blinded value, and the asker unblinds it and compares it with the published set. This is an
+// RSA blind signature (RFC 9474) over a full-domain hash, so the output is deterministic and the asker can check it.
+const OPTOUT_BITS = 2048, OPTOUT_MAX = 10;
+const bnOf = (buf) => BigInt('0x' + (Buffer.from(buf).toString('hex') || '0'));
+const bufOf = (bn, len) => { const h = bn.toString(16).padStart(len * 2, '0'); return Buffer.from(h.length > len * 2 ? h.slice(-len * 2) : h, 'hex'); };
+function modPow(b, e, m) { let r = 1n; b %= m; while (e > 0n) { if (e & 1n) r = (r * b) % m; b = (b * b) % m; e >>= 1n; } return r; }
+function modInv(a, m) { let [r0, r1, s0, s1] = [a % m, m, 1n, 0n]; while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; } return r0 === 1n ? ((s0 % m) + m) % m : null; }
+const gcd = (a, b) => { while (b) [a, b] = [b, a % b]; return a; };
+// the public half as a JWK, from a PEM or a JWK; null if it is not a usable RSA key
+function optoutJwk(key) {
+  try {
+    const jwk = typeof key === 'string' ? crypto.createPublicKey(key).export({ format: 'jwk' }) : key;
+    if (!jwk || jwk.kty !== 'RSA' || typeof jwk.n !== 'string' || typeof jwk.e !== 'string') return null;
+    const bits = Buffer.from(jwk.n, 'base64url').length * 8; if (bits < OPTOUT_BITS || bits > 4096) return null;
+    const pub = { kty: 'RSA', n: jwk.n, e: jwk.e };
+    return { ...pub, kid: b64u(crypto.createHash('sha256').update(JSON.stringify({ e: pub.e, kty: 'RSA', n: pub.n })).digest()) }; // RFC 7638
+  } catch (_) { return null; }
+}
+const optoutParams = (jwk) => { const nb = Buffer.from(jwk.n, 'base64url'); return { n: bnOf(nb), e: bnOf(Buffer.from(jwk.e, 'base64url')), k: nb.length }; };
+function newOptoutKey() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: OPTOUT_BITS, publicExponent: 65537 });
+  return { pub: optoutJwk(publicKey.export({ type: 'spki', format: 'pem' })), priv: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
+}
+// full-domain hash of a contact key onto [0, n): MGF1 with SHA-256 over the domain-separated key
+function optoutHash(jwk, x) {
+  const { n, k } = optoutParams(jwk); const seed = Buffer.from('wpp-optout\n' + String(x)); const out = [];
+  for (let i = 0; Buffer.concat(out).length < k + 16; i++) { const c = Buffer.alloc(4); c.writeUInt32BE(i); out.push(crypto.createHash('sha256').update(seed).update(c).digest()); }
+  return bnOf(Buffer.concat(out).subarray(0, k + 16)) % n; // 16 more bytes than the modulus, so the reduction has no useful bias
+}
+const optoutOut = (jwk, s) => b64u(crypto.createHash('sha256').update('wpp-optout-out\n').update(bufOf(s, optoutParams(jwk).k)).digest());
+// the raw RSA operation with the private key: m^d mod n, done by OpenSSL
+const optoutRaw = (privPem, m, k) => bnOf(crypto.privateDecrypt({ key: privPem, padding: crypto.constants.RSA_NO_PADDING }, bufOf(m, k)));
+// the asker: blind a contact key. Keep the state; send `b`.
+function optoutBlind(jwk, x) {
+  const { n, e, k } = optoutParams(jwk); const h = optoutHash(jwk, x); let r;
+  do { r = bnOf(crypto.randomBytes(k + 8)) % n; } while (r < 2n || gcd(r, n) !== 1n);
+  return { b: b64u(bufOf((h * modPow(r, e, n)) % n, k)), r, h };
+}
+// the owner of the key: evaluate blinded values it cannot read. → base64url strings, or null for one that is not valid
+function optoutEval(privPem, list) {
+  const jwk = optoutJwk(crypto.createPublicKey(privPem).export({ type: 'spki', format: 'pem' })); const { n, k } = optoutParams(jwk);
+  return (Array.isArray(list) ? list : []).slice(0, OPTOUT_MAX).map((b) => {
+    if (typeof b !== 'string' || !/^[A-Za-z0-9_-]+$/.test(b)) return null; const buf = Buffer.from(b, 'base64url'); if (buf.length !== k) return null;
+    const m = bnOf(buf); if (m < 2n || m >= n) return null;
+    return b64u(bufOf(optoutRaw(privPem, m, k), k));
+  });
+}
+// the asker: unblind, check it is the key's own answer, and turn it into the value that is compared. null if not.
+function optoutFinish(jwk, state, s1) {
+  try {
+    const { n, e, k } = optoutParams(jwk); if (typeof s1 !== 'string') return null; const buf = Buffer.from(s1, 'base64url'); if (buf.length !== k) return null;
+    const inv = modInv(state.r, n); if (inv === null) return null; const s = (bnOf(buf) * inv) % n;
+    return modPow(s, e, n) === state.h ? optoutOut(jwk, s) : null; // a wrong answer (another key, made up) does not verify
+  } catch (_) { return null; }
+}
+// the owner of the key, for its own contacts and for what it publishes: the value directly
+function optoutOf(privPem, x) {
+  const jwk = optoutJwk(crypto.createPublicKey(privPem).export({ type: 'spki', format: 'pem' })); const { k } = optoutParams(jwk);
+  return optoutOut(jwk, optoutRaw(privPem, optoutHash(jwk, x), k));
+}
+// the same as optoutOf, with the key read once: for many contact keys in a row (a daily sweep, a registry check)
+function optoutFn(privPem) {
+  const jwk = optoutJwk(crypto.createPublicKey(privPem).export({ type: 'spki', format: 'pem' })); const { k } = optoutParams(jwk);
+  return (x) => optoutOut(jwk, optoutRaw(privPem, optoutHash(jwk, x), k));
+}
+// the contact keys of a person, as every installation must compute them for this to match: a phone counts by its last
+// 10 digits (8 repeat across countries and cities) and only with at least 10; an email, whole and in lower case
+function claimKeysOf({ phones = [], emails = [] } = {}) {
+  const ph = phones.map((p) => String(p || '').replace(/\D/g, '')).filter((d) => d.length >= 10).map((d) => 'q:' + d.slice(-10));
+  const em = emails.map((e) => String(e || '').trim().toLowerCase()).filter((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e)).map((e) => 'e:' + e);
+  return [...new Set([...ph, ...em])];
+}
+Object.assign(module.exports, { OPTOUT_BITS, OPTOUT_MAX, newOptoutKey, optoutJwk, optoutHash, optoutBlind, optoutEval, optoutFinish, optoutOf, optoutFn, claimKeysOf });

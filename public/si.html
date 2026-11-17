@@ -127,6 +127,9 @@ button:disabled{opacity:.6}
     html += `<label for="note">${__('¿Algo que quieras agregar? (opcional)')}</label><textarea id="note" placeholder="${__('Ej: buenísimo, pero mejor la semana que viene')}"></textarea>`;
     if (d.agents) html += `<label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0 4px;font-size:14px"><input type="checkbox" id="never" style="width:20px;height:20px;flex:none;margin-top:1px"><span>${__('No quiero que me propongan más presentaciones por esta vía')}</span></label>`;
     html += `<div class="btns"><button class="yes" data-a="si">${__('Sí, presentame')}</button><button class="no" data-a="no">${__('Ahora no')}</button></div><div id="msg" role="status" aria-live="polite"></div>`;
+    // por qué le llega esto y qué puede hacer: es alguien que nunca se anotó en Red
+    html += `<p class="prev" style="margin-top:16px">${__('Te llega esto porque quien te lo mandó te tiene entre sus contactos y usa Red para presentar gente. Nadie más sabe de vos por esta presentación hasta que digas que sí.')}</p>`;
+    if (d.agents) html += `<p class="prev">${__('Si no querés que te propongan nunca más (en esta instalación ni en las conectadas), marcá la opción de arriba o pedilo en {0}. Para saber qué guardan de vos o pedir que lo borren, escribile a quien te mandó este link: cada red de contactos es de quien la lleva.', location.origin + '/no-ofrecer')}</p>`;
     m.innerHTML = html;
     m.querySelectorAll('button[data-a]').forEach(function (b) {
       b.addEventListener('click', function () {

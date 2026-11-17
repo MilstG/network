@@ -206,7 +206,7 @@ const SEAL_KEYS = ['methods', 'phone', 'email', 'notes', 'summary', 'text', 'dat
 // busca por SQL: quién pidió, a quién, cuándo y en qué estado.
 const SEAL_BY_KIND = { quest: ['need', 'behalf', 'offers', 'remotes', 'seeker', 'shown', 'salt'], questlog: ['tokens'], receipt: ['payload', 'scred'], cred: ['payload'], fedlink: ['out', 'code'] };
 // Opciones que son un secreto: las claves de la instalación y de cada agente, y el secreto del silencio al azar
-const SECRET_SETTINGS = ['proSecret', 'receiptKey', 'fedKeys', 'agentKey', 'vapid'];
+const SECRET_SETTINGS = ['proSecret', 'receiptKey', 'fedKeys', 'agentKey', 'vapid', 'optoutKey'];
 const SEAL_KINDS = new Set([...Object.keys(SEAL_BY_KIND), 'setting']);
 const tokenHash = (t) => crypto.createHash('sha256').update('optin|' + String(t)).digest('hex');
 const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
@@ -324,4 +324,24 @@ function styleScrub(text, names) {
   for (const p of parts) s = s.replace(new RegExp(`(^|[^\\p{L}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'giu'), '$1[nombre]');
   return s.replace(/(\[nombre\])(\s+\[nombre\])+/g, '$1').trim().slice(0, 600);
 }
-module.exports = { cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// De a uno por clave también entre procesos: un candado de Postgres (pg_advisory_lock) tomado en una conexión propia y
+// soltado al terminar. lockPool es un Pool aparte, así el trabajo que corre con el candado puesto usa las conexiones de
+// siempre y no se queda esperando una que tiene tomada un candado. Si la conexión se corta, Postgres suelta el candado.
+function makeLock(lockPool) {
+  const keyOf = (k) => { const h = require('crypto').createHash('sha256').update('red-lock|' + k).digest(); return [h.readInt32BE(0), h.readInt32BE(4)]; };
+  const hold = async (key, fn, tryOnly) => {
+    const c = await lockPool.connect(); const [a, b] = keyOf(key); let held = false, broke = null;
+    try {
+      if (tryOnly) { held = (await c.query('SELECT pg_try_advisory_lock($1, $2) AS ok', [a, b])).rows[0].ok === true; if (!held) return { skipped: true }; }
+      else { await c.query('SELECT pg_advisory_lock($1, $2)', [a, b]); held = true; }
+      return tryOnly ? { value: await fn() } : await fn();
+    } finally {
+      if (held) await c.query('SELECT pg_advisory_unlock($1, $2)', [a, b]).catch((e) => { broke = e; }); // sin soltar: la conexión se descarta y el candado se va con ella
+      c.release(broke || undefined);
+    }
+  };
+  const lock = (key, fn) => hold(key, fn, false);
+  lock.try = (key, fn) => hold(key, fn, true); // si otro proceso lo tiene, no espera: → { skipped: true }
+  return lock;
+}
+module.exports = { makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

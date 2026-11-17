@@ -651,7 +651,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     const mget = (url) => mp.evaluate((u) => fetch(u).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), url);
     const msend = (method, url, body) => mp.evaluate(([m2, u, b]) => fetch(u, { method: m2, headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) })), [method, url, body]);
     // recorrido: la primera vez arranca solo, sobre la red de ejemplo, y al final la borra
-    ok(await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
+    for (let i = 0; i < 20 && !(await mp.locator('.tour .tour-card').count()); i++) await new Promise((r) => setTimeout(r, 100)); // arranca a los 500 ms de quedar en Hoy
+    const tourOk = await mp.locator('.tour .tour-card:has-text("Red, en dos minutos")').count() === 1 && await mp.locator('.ob-sample').count() === 1;
+    if (!tourOk) console.log('  recorrido: no arrancó', JSON.stringify(await mp.evaluate(() => ({ url: location.href, hash: location.hash, sheet: document.getElementById('sheet')?.className, sheetText: (document.getElementById('sheet')?.innerText || '').slice(0, 200), contacts: (typeof S !== 'undefined' && S.data && S.data.contacts || []).map((c) => ({ n: c.name, host: !!c.host, sample: (c.lists || []).includes('ejemplo') })), done: localStorage.getItem('red.tour.done'), authed: typeof S !== 'undefined' && S.authed, body: document.body.innerText.slice(0, 300) }))));
+    ok(tourOk, 'la primera vez el recorrido arranca solo, con la red de ejemplo');
     const seen = []; for (let k = 0; k < 12 && await mp.locator('.tour [data-tour=next]').count(); k++) { await mp.click('.tour [data-tour=next]'); await settle(mp); seen.push(await mp.evaluate(() => (location.hash.slice(2) || 'hoy') + (document.querySelector('.tour').classList.contains('center') ? ':centro' : ''))); }
     ok(seen.join(' ') === 'hoy hoy red dinamicas conectar conectar ideas copiloto hoy hoy:centro', 'el recorrido pasa por cada pantalla y encuentra qué resaltar (' + seen.join(' ') + ')');
     await mp.click('.tour [data-tour=start]'); await settle(mp);
@@ -1016,7 +1019,20 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         ok(!inb.some((x) => /cetrería/.test(x.need)), 'como mucho dos veces por semana');
         await dropQuests('una persona que sepa de cetrería'); await sql(`DELETE FROM items WHERE kind='quest' AND data->>'from' = 'u999'`);
         await sql(`DELETE FROM items WHERE kind='contact' AND data->>'name' = ANY($1)`, [[...bare.map((x) => x.name), 'Juan Plomero']]); }
-      ok((await fetch(U + 'api/public/no-ofrecer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value: '11 5555-0300' }) })).status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer === true, 'cualquiera puede pedir que no lo propongan, tenga o no cuenta');
+      { const nf = (path, b) => fetch(U + 'api/public/no-ofrecer' + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+        const ph = await nf('', { value: '11 5555-0300' }); const phj = await ph.json();
+        ok(ph.status === 400 && phj.code === 'phone_needs_link' && !(await mget('/api/all')).body.contacts.find((c) => c.name === 'Carlos C.').noOffer, 'un teléfono escrito en /no-ofrecer no saca a nadie: no se puede comprobar que es de quien lo escribe');
+        const nm = await nf('', { value: 'olga.opt@example.com' }); ok(nm.status === 503 && (await nm.json()).code === 'no_mail', 'un mail tampoco, si el servidor no puede mandar el link para confirmarlo');
+        const olga = (await msend('POST', '/api/contact', { name: 'Olga Optout', closeness: 3, methods: [{ type: 'email', value: 'Olga.Opt@example.com' }] })).body;
+        // el link que le llegaría por mail (acá, la fila que deja el pedido): sirve una vez y vale en todas las redes que la tienen con ese mail
+        const req = async (undo) => { const tok = crypto.randomBytes(18).toString('base64url'); await dbq(`INSERT INTO items(kind, data) VALUES ('optoutreq', $1)`, [{ hash: crypto.createHash('sha256').update(tok).digest('hex'), email: 'olga.opt@example.com', undo, exp: new Date(Date.now() + 3600e3).toISOString() }]); return tok; };
+        const reg = async () => +(await dbq(`SELECT count(*)::int AS n FROM items WHERE kind='optout'`)).rows[0].n; const before = await reg();
+        const t1 = await req(false); const c1 = await nf('/confirm', { c: t1 });
+        ok(c1.status === 200 && (await mget('/api/all')).body.contacts.find((c) => c.id === olga.id).noOffer === true && (await reg()) === before + 1, 'con el link del mail, no la proponen más (y queda en el registro, sin su mail)');
+        ok((await nf('/confirm', { c: t1 })).status === 404, 'el link de confirmación sirve una sola vez');
+        ok(!JSON.stringify((await dbq(`SELECT data FROM items WHERE kind='optout'`)).rows).includes('olga'), 'el registro no guarda el mail');
+        ok((await nf('/confirm', { c: await req(true) })).status === 200 && !(await mget('/api/all')).body.contacts.find((c) => c.id === olga.id).noOffer && (await reg()) === before, 'con el mismo mail confirmado, puede volver atrás');
+        await msend('DELETE', '/api/contact/' + olga.id); }
       // pantallas
       await p.goto(U + '#/agentes'); await p.reload(); await idle();
       const mainOk = await p.locator('#fquest').count() === 1 && await p.locator('.card:has-text("Por Laura")').count() === 1 && await p.locator('[data-act=pro-pick]').count() === 1 && await p.locator('[data-act=pro-mode]').count() === 0;
@@ -1045,6 +1061,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         let ck = ''; const apiB = async (method, url, body) => { const r = await fetch(UB + url.replace(/^\//, ''), { method, headers: { 'content-type': 'application/json', cookie: ck }, body: body ? JSON.stringify(body) : undefined }); const sc = r.headers.get('set-cookie'); if (sc) ck = sc.split(';')[0]; return { status: r.status, body: await r.json().catch(() => null) }; };
         await apiB('POST', '/api/login', { password: PW }); await apiB('PUT', '/api/settings', { myName: 'Berta Remota' });
         const mex = (await apiB('POST', '/api/contact', { name: 'Mario México', closeness: 4, canHelp: 'abrir operación fintech en México', rubros: [{ name: 'Fintech', role: 'country manager' }] })).body;
+        const opta = (await apiB('POST', '/api/contact', { name: 'Olivia Opta', closeness: 3, canHelp: 'operación fintech en México', methods: [{ type: 'email', value: 'olivia.opta@example.com' }] })).body;
         const code = (await post('/api/pro/links', {})).body.code;
         await apiB('PUT', '/api/admin/settings', { pro: false }); // viene prendida: se apaga para probar que así no conecta
         ok((await apiB('POST', '/api/pro/links/join', { code })).status === 403, 'una red sin PRO no se puede conectar');
@@ -1066,7 +1083,19 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await post(`/api/pro/quest/${mine.quests[0].id}/pick`, { o: ro.id });
         const inB = (await apiB('GET', '/api/pro')).body.inbox.find((x) => x.kind === 'hold');
         ok(!!inB && inB.candidates[0].name === 'Mario México' && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'elegida', 'el pedido llega a la otra red, donde su dueño ve a quién presentar');
+        { // pidió acá (en la otra instalación) que no la propongan: allá no se la puede presentar, y acá nadie se entera de a quién consultaron
+          const tok = crypto.randomBytes(18).toString('base64url'); await dbq(`INSERT INTO items(kind, data) VALUES ('optoutreq', $1)`, [{ hash: crypto.createHash('sha256').update(tok).digest('hex'), email: 'olivia.opta@example.com', undo: false, exp: new Date(Date.now() + 3600e3).toISOString() }]);
+          await fetch(U + 'api/public/no-ofrecer/confirm', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ c: tok }) });
+          const set = await fetch(U + 'api/fed/optout', { method: 'GET' }); ok(set.status === 401, 'lo que se publica de "no me propongan" es solo para instalaciones vinculadas');
+          ok(inB.candidates.some((c) => c.name === 'Olivia Opta'), 'allá encaja con el pedido');
+          const blocked = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: opta.id });
+          const rawA = JSON.stringify((await dbq(`SELECT data FROM items WHERE kind IN ('optout','questlog','fedlink','quest')`)).rows);
+          ok(blocked.status === 409 && (await apiB('GET', '/api/all')).body.contacts.find((c) => c.id === opta.id).noOffer === true && !/olivia/i.test(rawA), 'quien pidió en una instalación vinculada que no la propongan no se puede presentar allá, y esta instalación no se entera de a quién le preguntaron');
+          ok((await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'elegida', 'el camino sigue en pie: su dueña elige a otra persona'); }
         const accB = await apiB('POST', '/api/pro/answer', { q: inB.q, o: inB.o, ok: true, candidate: mex.id });
+        { // la otra instalación avisa (vacío y firmado) cuando cambia lo que quien buscó vería: acá se pone al día sin preguntar
+          let st = ''; for (let i = 0; i < 40 && st !== 'aceptada'; i++) { await new Promise((r) => setTimeout(r, 150)); st = ((await questRows()).find((r) => r.data.need === 'alguien que haya abierto operación fintech en México')?.data.offers || []).find((o) => o.id === ro.id)?.state; }
+          ok(st === 'aceptada', 'cuando allá eligen a quién presentar, acá se entera solo (sin que nadie mire la búsqueda)'); }
         const allB = (await apiB('GET', '/api/all')).body; const itB = allB.intros.find((i) => i.id === accB.body.intro);
         ok(!!itB && itB.b === mex.id && /llegó por la red de agentes/i.test(allB.contacts.find((c) => c.id === itB.a).notes) && (await proOf()).quests[0].offers.find((o) => o.id === ro.id).state === 'aceptada', 'la intro se arma allá y acá se ve el avance');
         // la persona presentada dice que sí desde su link, en un navegador: ahí se crea su propia clave, que la instalación no tiene
@@ -1096,7 +1125,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           ok(!!rB && rB.text.split('~')[0] === rA.text.split('~')[0] && rA.signed.seeker === true && rB.signed.seeker === true && rB.signed.target === false, 'quien buscó lo contrafirma con la clave de su agente, y la contrafirma vuelve a la instalación que lo emitió');
           const qB = (await questRows(dbB)).pop().data;
           ok(/^[\w-]{43}$/.test((qB.seeker || {}).key || '') && qB.behalf === '' && !!rA.seekerKey, 'el pedido viajó firmado por quien busca: la otra red anotó su clave, y es la que nombra el recibo');
-          ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'cada uno se queda con su credencial: quien buscó, la que firmó la otra red');
+          ok(!mine.creds.some((c) => c.role === 'seeker' && c.foreign) && !prB.creds.some((c) => c.role === 'connector'), 'las credenciales (en lo que se apoya un tercero) esperan a que la persona presentada confirme que le sirvió');
           const vA = await verify(U, rA.text), vB = await verify(UB, rA.text);
           ok(vA.valid === true && vA.issuedBy === UB.slice(0, -1) && vA.countersigned.seeker === true && vB.valid === true && !vB.issuedBy && (await verify(U, rA.text.replace(/^(.{30})./, (m0, a) => a + (m0[30] === 'A' ? 'B' : 'A')))).valid === false, 'el recibo se comprueba en cualquiera de las dos instalaciones');
           // la persona presentada cuenta que le sirvió, desde el mismo navegador: firma con su clave
@@ -1105,6 +1134,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
           const full = await verify(UB, rB.text);
           ok(rB.signed.targetOwn === true && rB.signed.target === true && !!rB.targetOwnKey && full.countersigned.targetOwn === true && full.countersigned.seeker === true, 'la persona presentada firma el recibo con su propia clave, la que quedó en su navegador');
           ok(!!rA2 && rA2.signed.targetOwn === true && rA2.text === rB.text, 'y esa firma le llega también a quien buscó, en la otra instalación');
+          ok(mine.creds.some((c) => c.role === 'seeker' && c.foreign === UB.slice(0, -1)) && prB.creds.some((c) => c.role === 'connector' && !c.foreign), 'con su confirmación, cada uno se queda con su credencial: quien buscó, la que firmó la otra red (le llega con el estado del camino)');
           const rawB = await one(dbB, `SELECT data FROM items WHERE kind IN ('quest','receipt','intro','questlog','cred','setting')`); const stored = JSON.stringify(rawB.map((x) => sealer.openDeep(JSON.parse(JSON.stringify(x)))));
           ok(/"tkey":\{/.test(stored) && !/"tkey":\{[^}]*"priv"/.test(stored), 'la instalación no se queda con ninguna clave privada de esa presentación');
           if (process.env.DATA_KEY) { const raw = JSON.stringify(rawB.filter((x) => !x.optin)) + JSON.stringify(rawB.filter((x) => x.optin).map((x) => x.optin)); // de la intro (que vive en la red de quien presenta, con sus nombres en claro como el resto) se mira solo el link
@@ -1862,6 +1892,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ answer: 'si' }) });
         await N('PUT', '/api/intro/' + itN.id, { ...(await N('GET', '/api/all')).body.intros.find((i) => i.id === itN.id), status: 'hecha' });
         await proO(); await O('POST', `/api/pro/quest/${q3.id}/outcome`, { o: pre.o, ok: true }); po = await proO(); let pn = await proN();
+        ok(po.creds.length === 0 && pn.creds.length === 0, 'cuando quien buscó dice que dio fruto, todavía no hay credenciales: falta la palabra de la persona presentada');
+        await fetch(U + 'api/public/optin/' + itN.optin.b.token, { method: 'POST', headers: JSONH, body: JSON.stringify({ outcome: 'si' }) }); await idle(); po = await proO(); pn = await proN();
         const vc = await (await fetch(U + 'api/public/receipts/verify', { method: 'POST', headers: JSONH, body: JSON.stringify({ receipt: po.creds[0].text }) })).json();
         ok(po.creds.length === 1 && po.creds[0].role === 'seeker' && pn.creds[0].role === 'connector' && po.creds_on === false && vc.valid && vc.receipt.type === 'red.intro-credential' && !/Omar|Nilda|Pía/.test(JSON.stringify(vc.receipt)), 'cuando da fruto, cada uno recibe una credencial sin nombres; mostrarla viene apagado');
         // tu agente esta semana

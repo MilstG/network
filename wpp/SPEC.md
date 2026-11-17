@@ -1,6 +1,6 @@
 # Warm Path Protocol (WPP)
 
-**1.0 release candidate 1 · November 2026 · Status: the wire format is frozen for 1.0 unless an implementer finds a defect**
+**1.0 release candidate 2 · November 2026 · Status: the wire format is frozen for 1.0 unless an implementer finds a defect**
 
 This specification is licensed under [CC BY 4.0](LICENSE-SPEC.md); the code next to it, under the
 [Apache License 2.0](LICENSE).
@@ -244,7 +244,31 @@ GET /api/fed/quest/:qid
 → { "offers": [ <offer>, … ] }
 ```
 
-Callers SHOULD poll at most once per minute per quest.
+Callers SHOULD poll at most once per minute per quest. Toward a peer whose card lists `poke` (below), the reference
+polls 15 times less often (every 15 minutes) and at once when a poke arrives.
+
+**Poke**
+
+```http
+POST /api/fed/poke
+{ "qid": 96318220417745 }
+→ { "ok": true }
+```
+
+The holder's installation tells the seeker's that something it would see on `GET /api/fed/quest/:qid` changed.
+`qid` is the public id the holder gave for that quest. The poke carries no state: the receiver reads the quest as
+it would on a poll, at once. The answer is `{ "ok": true }` whatever the `qid`, also for a quest the receiver does
+not know, so a poke cannot be used to learn which quests exist; a `qid` that is not a positive integer is `400`.
+
+- A holder sends it only to a peer whose card lists `poke`, and only when the visible offers change: the reference
+  hashes the offers as they would go on the wire and pokes when the hash differs from the last one sent. Changes
+  within 1.5 s of each other go out as one poke.
+- A holder MUST NOT poke for a change that is not visible, such as an offer that becomes `asking` or `hidden`: that
+  is exactly what [§4.1](#41-offer-states) says the seeker must not learn, and a poke with nothing new to read would
+  say it.
+- When an introduction tied to a quest changes on the holder (the target answers or reports from their link, the
+  owner marks it done), the holder brings that quest up to date at once, so that the poke goes out promptly.
+- Polling stays the fallback. A lost poke costs at most one poll interval.
 
 **Pick**
 
@@ -267,9 +291,12 @@ POST /api/fed/quest/:qid/outcome
 ```
 
 Valid when the offer is `done`. A repeat with the same `ok` on an offer that already has that outcome returns the
-same answer, so a caller whose call was lost can send it again; the reference repeats it up to 5 times over 7 days,
-when it next polls. `receipt` and `cred` are present when the outcome is useful and the receiver issues receipts
-across installations ([§10.2](#102-receipts-across-installations)).
+same answer, so a caller whose call was lost can send it again. A caller SHOULD repeat it until it is answered,
+backing off; the reference retries after 1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours and then once a day,
+for 90 days from the first try, whether or not anyone looks at the quest, and also after the quest ended or was
+closed. `receipt` is present when the outcome is useful and the receiver issues receipts across installations
+([§10.2](#102-receipts-across-installations)); `cred` too, when the seeker's credential is already issued, which
+waits for the target's confirmation ([§17.4](#174-credentials)).
 
 **Countersign**
 
@@ -280,7 +307,8 @@ POST /api/fed/quest/:qid/countersign
 ```
 
 The seeker's installation returns the seeker's countersignature of the receipt it was given. `404` if the offer
-has no receipt, `409` if the signature is not by the key the receipt names. Repeating it changes nothing.
+has no receipt, `409` if the signature is not by the key the receipt names. Repeating it changes nothing. It is
+retried as the outcome is, with the same backoff and for the same 90 days.
 
 **Withdraw**
 
@@ -312,6 +340,7 @@ POST /api/fed/quest/:qid/close
 
 The seeker stopped looking. The receiver closes the quest and hides offers still in `asking`. A caller SHOULD send
 it when its seeker closes a quest; a receiver that does not implement it answers `404`, which the caller ignores.
+Close is best-effort: it is not retried.
 
 **Unlink**
 
@@ -322,6 +351,18 @@ POST /api/fed/unlink
 
 The caller is removing the link. The receiver deletes its side, so it stops calling with a secret that no longer
 works. Sent best-effort before the caller deletes its own side. Not available to a door.
+
+**Opt-out set and evaluation**
+
+```http
+GET /api/fed/optout
+→ { "key": <RSA public key as a JWK>, "set": ["<value>", …], "at": "2026-11-16T10:00:00.000Z" }
+POST /api/fed/optout/eval
+{ "b": ["<blinded value>", …] }
+→ { "s": ["<evaluated value>" | null, …] }
+```
+
+Blind opt-out lookups; see [§5.11](#511-blind-opt-out-lookups). Not available to a door (`404`).
 
 ### 5.3 Offer object (on the wire)
 
@@ -336,6 +377,7 @@ works. Sent best-effort before the caller deletes its own side. Not available to
 | `why` | string | Human-readable reason for `declined` / `expired`, in the answering installation's language. For display only. |
 | `whyCode` | string | Machine-readable reason for `declined` / `expired`; empty otherwise. A receiver MUST decide on this, never on the text of `why`. |
 | `receipt` | string | Only on `fruit`, when a receipt exists: the receipt with the countersignatures it has so far ([§10.2](#102-receipts-across-installations)). |
+| `cred` | string | Only on `fruit`, next to `receipt`, once the holder's installation has issued the seeker's credential ([§17.4](#174-credentials)). Only to the seeker's own installation. |
 
 Nothing else is sent. In particular: no trust value, no candidate count, no topic, no dates of contact.
 
@@ -386,7 +428,10 @@ The covered components are `@method`, `@target-uri` and `wpp-link`, plus `conten
 request has a body, in that order. A receiver MUST reject a signature that covers anything else, that omits one
 of these, whose `created` is more than 300 seconds from its clock, whose digest does not match the bytes
 received, or that it has already seen (compared as bytes, not as text). The parameters are `created`, a random
-`nonce` (so two identical requests in the same second differ), `keyid` and `alg`, in that order. `@target-uri` is the full address the caller used; a receiver behind a
+`nonce` (so two identical requests in the same second differ), `keyid` and `alg`, in that order. "Seen" means seen by
+any process of the installation within twice the validity window: an installation that runs several processes, or
+restarts, keeps seen signatures where every process reads them (the reference keeps a digest of each in a shared
+table, `fed_seen`, for 600 seconds), so a replay is refused wherever it lands. `@target-uri` is the full address the caller used; a receiver behind a
 proxy checks it against each address it is known by. The link is found by `WPP-Link`, and the signature is
 checked with the key stored for that link, so one installation key can serve many links.
 
@@ -439,6 +484,8 @@ call the peer does not support when the card says so:
 | `remote-receipts`, `target-keys` | [§10.2](#102-receipts-across-installations), [§10.3](#103-the-targets-own-key) | never: only when listed |
 | `communities` | [§5.8](#58-community-links) | never: only when listed |
 | `late-name` | [§5.7](#57-signed-asks) | never: only when listed |
+| `optout-lookup` | [§5.11](#511-blind-opt-out-lookups) | never: only when listed |
+| `poke` | [§5.2](#52-endpoints) | never: only when listed |
 
 A peer whose card cannot be read is not assumed to lack anything: best-effort notices (`close`, `unlink`) are
 still sent, and the link stays on whatever it uses now. A card that could not be read is asked for again after
@@ -515,7 +562,11 @@ community, or one created by a member. Only whoever organizes the community can 
   installation. It is never forwarded: a community link is one hop on both sides, and a node that is not a member
   does not reach the other community through a member (I7).
 - **Trust** is each member's own opinion of the remote community as one node (I5). A `spam` mark by one member
-  lowers only that member's trust in it.
+  lowers only that member's trust in it. Each remote seeker, named by the key that signs their ask
+  ([§5.7](#57-signed-asks)), also gets their own row at each holder, whose prior is the trust in the community. A
+  `spam` mark counts against the community and against that seeker's row, so the seeker who sent the ask falls
+  further than the rest. The seeker's row only lowers: trust in an ask is min(trust in the community, trust in
+  that seeker). It is local, like every other row, and never sent.
 - **Quotas.** The link has the quota of any link (30 quests per month, 20 asks per 30 days to each holder); the
   seeker's own monthly quota applies on its installation.
 - The pairing `kind` tells each side what the other end is. It is display only: a receiver decides whom to ask
@@ -595,6 +646,96 @@ with its short fingerprints. Countersigning and showing use the format of the do
 receipt issued under 0.x keeps working exactly as it did. The agent card of a door
 ([§17.5](#175-doors-outside-agents)) is still a signed JSON object: changing it would break the assistants that
 read it today.
+
+### 5.11 Blind opt-out lookups
+
+A person who asked not to be proposed ([§7](#7-consent-and-reveal)) should not be proposed through an installation
+linked to the one they asked, and no installation should learn who opted out where. Each installation keeps those
+people only as values of a function that only it can compute, publishes the values to its links, and evaluates the
+function blind for a linked installation that is about to introduce someone. Feature `optout-lookup`.
+
+**Contact keys.** A person's contact keys are `q:` followed by the last 10 digits of each phone number, and `e:`
+followed by each email address, trimmed and in lower case. A phone with fewer than 10 digits gives no key: 8 digits
+repeat across countries. Every installation MUST compute them the same way, or nothing matches (`claimKeysOf` in
+`wpp/index.js`).
+
+**The key.** Each installation has an RSA key of 2048 bits with e = 65537, used for nothing else. Its public half
+is published as a JWK `{ "kty": "RSA", "n", "e", "kid" }`, where `kid` is the RFC 7638 thumbprint. `k` is the length
+of `n` in bytes.
+
+**The function.** For a contact key `x`:
+
+```
+T    = SHA-256("wpp-optout\n" || x || I2OSP(0, 4)) || SHA-256("wpp-optout\n" || x || I2OSP(1, 4)) || …
+H(x) = OS2IP(first k + 16 bytes of T) mod n
+F(x) = base64url(SHA-256("wpp-optout-out\n" || I2OSP(H(x)^d mod n, k)))
+```
+
+`H` is a full-domain hash in the manner of MGF1: SHA-256 over the domain-separated key (UTF-8) and a 4-byte
+big-endian counter from 0, the outputs concatenated, cut to `k + 16` bytes (so the reduction has no useful bias),
+read as a big-endian integer and reduced mod `n`. `d` is the private exponent.
+
+**The registry.** An installation keeps the people who asked not to be proposed only as `F(x)`, one entry per
+contact key, for every network on it. It MUST NOT store the phone or email with the entry. Without the private key,
+an entry says nothing about whom it belongs to.
+
+**Endpoints.** Both are signed calls over a link ([§5.5](#55-signed-requests-and-keys)); a door gets `404`.
+
+```http
+GET /api/fed/optout
+→ { "key": { "kty": "RSA", "n": "…", "e": "AQAB", "kid": "…" }, "set": ["<F value>", …], "at": "2026-11-16T10:00:00.000Z" }
+```
+
+`set` is newest first, at most 20000 values.
+
+```http
+POST /api/fed/optout/eval
+{ "b": ["<blinded value>", …] }
+→ { "s": ["<evaluated value>", null, …] }
+```
+
+- At most 10 values per call; none, or more, is `400`. Each `b` is base64url of exactly `k` bytes, an integer in
+  [2, n). The receiver answers `b^d mod n` for each, as `k` bytes in base64url, in the same order, and `null` for
+  an entry that is not valid.
+- A link has at most 200 values evaluated per day; past that, `429`.
+
+**Asking.** For each contact key `x` of the person (at most 10), the asker:
+
+1. picks a random `r` coprime to `n` and sends `b = H(x) · r^e mod n`;
+2. unblinds the answer `s'` to `s = s' · r^-1 mod n`;
+3. MUST check that `s^e mod n = H(x)`. An answer that does not verify (another key, or made up) counts as no answer;
+4. computes `F(x)` from `s` and looks for it in the published set.
+
+This is an RSA blind signature (RFC 9474) over a full-domain hash. The result is deterministic, so it can be
+compared with the set, and verifiable, so a wrong answer is noticed. `b` is uniformly distributed and says nothing
+about `x`.
+
+**When.** A holder's installation checks the target at the moment its owner chooses whom to introduce
+([§7](#7-consent-and-reveal)), before the introduction is created and before the target gets anything: first its
+own registry, then every active linked installation whose card lists `optout-lookup` and whose published set is
+not empty. It SHOULD cache each published set; the reference keeps it 6 hours, and 30 minutes after a failure. A
+linked installation that does not answer does not block the introduction. If the target opted out anywhere, the
+choice is refused (`409`, "choose someone else") and the contact is marked "do not offer" in the holder's network.
+
+**Adding entries.** An entry is added only through something that reaches the person: a confirmed email, or one
+of their own links. Typing a phone or an email is not enough.
+
+- With an email at the public page `/no-ofrecer`. The installation mails a one-time confirmation link, valid
+  48 hours; only opening it adds the entry. The answer to the request is the same whether or not the person is in
+  any network. A phone typed there is refused (code `phone_needs_link`), because it cannot be checked. An
+  installation that cannot send mail answers `503` (code `no_mail`).
+- With "Don't propose me" from one of their own links: an introduction link (`/si/…`) or the link to fill in their
+  profile (`/ficha/…`). This adds every contact key of that contact.
+
+**Removing entries.** Only through a confirmed email, from the same page. Never from a link: whoever created a link
+also holds it, and removing, unlike adding, is not a restriction. Contacts saved after an entry was added are swept
+once a day and marked "do not offer".
+
+**What each side learns.** The evaluating installation learns that a linked installation is about to introduce
+someone, and how many contact keys that person has; not who. The asker learns only whether its own contact opted
+out there. A linked installation could use the evaluation endpoint to test numbers it guesses. That is bounded by
+200 values per link per day, and what it learns is that a number opted out on that installation, which is of low
+sensitivity. The size of the published set says how many entries an installation has. See [§12](#12-threat-model).
 
 ---
 
@@ -729,9 +870,12 @@ The forwarding node becomes the **voucher**. If the seeker later picks that path
 5. Only when the holder marks the intro done does the offer become `done` and carry `revealed: {holder, target}`.
    If the target said yes and the holder does not complete it within the window of [§4.2](#42-deadlines), the offer
    expires as `timeout`, not as the target's silence, and it counts against the holder.
-6. From the same link the target MAY tick *don't propose me again*, which marks them "do not offer" in that network.
-   Anyone, with or without an account, can ask the same at a public page with their email or phone; the page never
-   says whether they are listed.
+6. From the same link the target MAY tick *don't propose me again*, which marks them "do not offer" in that network
+   and adds them to the installation's opt-out registry, which linked installations consult before they introduce
+   anyone ([§5.11](#511-blind-opt-out-lookups)). Anyone, with or without an account, can ask the same at a public
+   page with their email, confirmed by a link mailed to it; the page never says whether they are listed. Until
+   1.0 rc2 that page took a phone too, and marked anyone whose last 8 digits matched what was typed, whoever typed
+   it.
 7. After the intro, the target can say whether it was useful, from the same link. That outcome teaches the holder.
 
 ---
@@ -746,7 +890,8 @@ explainable and shown to users as reasons, not numbers.
 | Counter | Recorded when |
 |---|---|
 | `kept` | A path through B led to a done intro; or B's asks turned out worth passing. |
-| `fruit` / `nofruit` | The seeker or the target said the intro was / was not useful. |
+| `fruit` / `nofruit` | The seeker or the target said the intro was / was not useful. The seeker's word is weighted by what the target said (*evidence per introduction*, below). |
+| `conf` | The target confirmed, from their link, that an introduction between the pair was useful. Opens the transitive route to a second hop ([§9](#9-quotas-and-newcomers)). |
 | `broken` | B said there was a path and then declined as "doesn't fit". |
 | `late` | B let a deadline pass: 48 h after a pick, or an accepted introduction it never completed. Half the weight of `broken`: being away is not the same as a false "there is a path". |
 | `spam` | The holder marked the seeker's ask as not worth passing. |
@@ -759,10 +904,51 @@ explainable and shown to users as reasons, not numbers.
 good  = kept + 2·fruit
 bad   = broken + 0.5·late + 3·spam + 2·vouchBad + 0.5·nofruit
 trust = (prior·4 + good) / (4 + good + bad)
-prior = 0.6 + min(0.2, 0.05 · meetings A recorded with B)      (0.6 for remote nodes)
+prior = 0.6 + min(0.2, 0.05 · meetings A recorded with B)      (0.6 for remote nodes, lowered as below)
 ```
 
 With two or more events on the need's topic, trust is the mean of general and topic trust.
+
+**Evidence per introduction.** The seeker's opinion of whoever opened the path (the first hop, and also the holder
+when it is another node on the seeker's installation) is credited once per introduction, with a weight that
+depends on what the seeker and the target said:
+
+| Seeker said | Target said | `fruit` | `nofruit` |
+|---|---|---|---|
+| useful | nothing yet | 1 | 0 |
+| useful | useful | 1.5 | 0 |
+| useful | useful, signed with a key from their own device ([§10.3](#103-the-targets-own-key)) | 2 | 0 |
+| useful | not useful | 0 | 0.5 |
+| not useful | anything | 0 | 1 |
+
+- The weights apply to the aged counts that enter the score. The whole counts still count introductions, for the
+  reasons shown to the owner.
+- When the target's word arrives after the seeker's, the earlier credit is adjusted to the new weight, not added
+  again. Each introduction counts once, in whatever order the two reports arrive.
+- The own-key weight (2) is counted only when the holder is on the seeker's installation, which is the one that
+  saw the signature.
+- For a holder on another installation, the target's countersignature arriving with the receipt
+  ([§10.2](#102-receipts-across-installations)) counts as the target's yes: 1.5, never 2, since it is that
+  installation's word.
+
+The seeker's and the target's reports feed different opinions: the seeker's, its opinion of the first hop; the
+target's, the holder's opinion of whoever brought the ask (the seeker, or the voucher at two hops). They were never
+counted twice within one opinion. What changed in 1.0 rc2 is that the seeker's credit depends on whether the
+target agreed, so a seeker and a holder who agree with each other gain little from an introduction the real person
+did not find useful.
+
+**Installation default trust.** For B on another installation, A's prior is lowered by what A already saw of other
+nodes of the same installation: the same origin, including nodes whose links have since been cut (a trust row
+remembers the origin of its node, as `bAt`). Over A's rows on those other nodes i:
+
+```
+prior = min(base, (base·4 + Σ score_i · events_i) / (4 + Σ events_i))
+```
+
+where `base` is the prior above, `score_i` A's trust in node i computed with that base, and `events_i` the aged
+count of events in that row. It never rises above the base: one good account does not vouch for another. So
+cutting a link and pairing again, or opening another account on the same installation, does not restore the
+starting point. It is computed locally and never sent (I5).
 
 **Ranking offers at the seeker:** `rank = trust(seeker → first hop) · 0.8·0.6` per further hop. Only the seeker's
 own opinion of the first hop is used. What one link thinks of the next is that node's private opinion (I5), so
@@ -787,11 +973,16 @@ owner.
 ## 9. Quotas and newcomers
 
 - A seeker gets **3 quests per month**, plus what they earned helping as holder or voucher, up to 10.
-  Helping is how you earn reach. Help given to the same seeker counts 1, then ½, then ¼ and so on, and the sum is
-  rounded down: intros for one seeker never add more than one quest, intros for different seekers add one each.
+  Helping is how you earn reach. Each introduction helped counts 1, unless the target said it was not useful (then
+  0). Help given to the same seeker is weighted 1, then ½, then ¼ and so on, the ones the target confirmed first.
+  What no target confirmed adds at most **3** quests in total (`UNCONF_MAX`): enough for anyone who helps now and
+  then, since most targets never say how it went. Beyond that, only introductions the target confirmed were useful
+  earn more, which is what a fake account cannot produce on its own. The sum is rounded down: intros for one seeker
+  never add more than one quest, intros for different seekers add one each.
 - A seeker reaches a second hop only through a first hop that **can answer for them**. Each first hop decides this
-  from what it has seen itself: it completed an intro with the seeker (in either role), or the seeker completed an
-  intro with someone this node also completed one with, or its owner has the seeker in its contacts at closeness *colleague* or closer, or recorded ≥ 3
+  from what it has seen itself: it completed an intro with the seeker (in either role), or the seeker and this
+  node each completed an intro with the same third node that the target confirmed was useful (`conf`, on both
+  edges; [§8](#8-trust-local-recommended-algorithm)), or its owner has the seeker in its contacts at closeness *colleague* or closer, or recorded ≥ 3
   meetings with them (both for local seekers only). Imported contacts start one level below *colleague*, so that
   level is the owner's own choice, and no node can change how another has it recorded. An intro between two nodes says nothing to a node that has dealt with neither. A seeker who shows
   a credential issued by the receiving installation ([§17.4](#174-credentials)) is forwarded by any first hop.
@@ -799,8 +990,14 @@ owner.
   as a colleague reaches two through that peer from the first day.
 - A linked installation gets 30 asks per month per link; a door gets the local 3.
 - Quota checks and writes for one seeker, and answers on one quest, MUST be serialized so that concurrent requests
-  cannot exceed a cap or overwrite each other. The reference implementation serializes inside one server process;
-  an installation that runs several processes needs a shared lock (not built).
+  cannot exceed a cap or overwrite each other, across every process of the installation. The reference queues
+  them in process and, inside the queue, takes a Postgres advisory lock per key, on a small connection pool of its
+  own, so that work holding a lock never waits for a connection another lock holds.
+- With several processes the reference also shares: seen request signatures ([§5.5](#55-signed-requests-and-keys)),
+  and the per-link limit (600 per hour, [§5.1](#51-pairing)), each in a table of its own. Background work runs in
+  one process at a time (a try-lock: a process that does not get it skips that pass). Keys made once (the receipt
+  key, request keys, agent keys, the opt-out key) are made under the lock, so two processes never make two.
+  Per-address limits before authentication are still counted per process.
 - Per pair: 20 asks per 30 days ([§6.1](#61-refusals-silent-the-holder-returns-nothing) rule 3).
 
 ---
@@ -859,15 +1056,26 @@ one that knows whom it introduced.
 1. The seeker's installation sends the outcome ([§5.2](#52-endpoints)). If it is useful, the holder's installation
    issues the receipt: `seekerKey` is the fingerprint of the key that signed the ask ([§5.7](#57-signed-asks)),
    `seekerAt` the origin of the link, `from` the signed name (the one revealed at the pick, if it came late). If the ask came on someone's behalf over a person's
-   link, that person is listed first in `via`. It returns the receipt and a `seeker` credential bound to the same
-   key ([§17.4](#174-credentials)).
+   link, that person is listed first in `via`. It returns the receipt and, if the target already confirmed, a
+   `seeker` credential bound to the same key ([§17.4](#174-credentials)).
 2. The seeker's installation MUST keep the receipt only if all of these hold: it verifies with the receipt key
    published by the link's origin; `issuer`, when present, is that origin; `seekerKey` is its seeker's key; `from`
    is its seeker's name; `connector` is the holder name it was shown at `done`; and no receipt with that `id` is
-   already stored. It then countersigns as the seeker and sends the countersignature back (`/countersign`),
-   repeating it on later polls until it is acknowledged.
+   already stored. It then countersigns as the seeker and sends the countersignature back (`/countersign`).
 3. The target's countersignature, made on the holder's installation, reaches the seeker's in the offer's
-   `receipt` field on the next poll. A countersignature under `targetOwnKey` replaces one under `targetKey`.
+   `receipt` field on the next poll (at once, after a poke). A countersignature under `targetOwnKey` replaces one
+   under `targetKey`. The seeker's installation counts it as the target's yes
+   ([§8](#8-trust-local-recommended-algorithm)).
+4. The seeker's credential is issued once the target confirmed ([§17.4](#174-credentials)). If that is after the
+   outcome, it reaches the seeker's installation in the offer's `cred` field on a later poll.
+
+**Retries.** The outcome and the countersignature are notices the holder's installation needs and might miss: an
+unreachable peer, a lost reply. The seeker's installation retries each until it is acknowledged, with backoff
+(1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours, then once a day), for 90 days from the first try, whether or
+not anyone looks at the quest, and also after the quest ended or was closed. Both calls are idempotent, so a
+retry changes nothing on the other side. **Repair:** if the receipt the holder returns on a poll lacks the
+seeker's countersignature, the seeker's installation sends it again once, even if the holder had acknowledged it.
+Close stays best-effort.
 
 No receipt is issued for an ask that came through a door. When the ask was forwarded by a third installation, the
 receipt is issued and the holder gets a credential, but it is not relayed to the seeker.
@@ -901,7 +1109,28 @@ What it does not change: a verifier still relies on the installation having reco
 | **Voucher** | The seeker's name and need; that the seeker picked a path through them. | The holder's candidates or target until done (and then only via the holder's own intro). |
 | **Holder** | The seeker's name and need (directly, or "a contact of the voucher"); trust reasons for the asker. With a blind ask (§6.5), also needs its data couldn't match. | The seeker's network; other offers in the quest. |
 | **Target** | Who is asking, through whom, and why. | Anything about other candidates; that they were matched by an agent network beyond what the link says. |
-| **Other installation** | The need text, the seeker's display name, a public key of the seeker's that is specific to that installation, and coarse answers. With a late name ([§5.7](#57-signed-asks)), the display name only for a path the seeker picked. After a useful outcome, the holder's installation's receipt. | Any contact list, trust value, or relationship date. |
+| **Other installation** | The need text, the seeker's display name, a public key of the seeker's that is specific to that installation, and coarse answers. With a late name ([§5.7](#57-signed-asks)), the display name only for a path the seeker picked. After a useful outcome, the holder's installation's receipt. From an opt-out lookup ([§5.11](#511-blind-opt-out-lookups)), that a linked installation is about to introduce someone, and how many contact keys that person has. | Any contact list, trust value, or relationship date. Whom an opt-out lookup is about. |
+
+### 11.1 Third parties
+
+Targets and candidates are people who never joined: someone else keeps them as contacts. The protocol is built so
+that this costs them as little as possible, but an installation does hold data about them.
+
+- **What an installation holds.** The contact data an owner entered or imported (a name, a phone, an email, what
+  they do), in that owner's network, and the introductions made with them. The protocol never moves it: no message
+  carries a contact (I1), only coarse answers leave a node (I2), and a name crosses a node boundary only after that
+  person said yes to that introduction and it was done (I3).
+- **What is not kept.** Candidate lists of ended offers are dropped after 30 days, and the need and names of a
+  finished quest after a year ([§12](#12-threat-model), *A copy of the database*). The opt-out registry holds no
+  phone or email ([§5.11](#511-blind-opt-out-lookups)).
+- **What they are told.** The target's link page ([§7](#7-consent-and-reveal)) says why they got it (whoever sent
+  it has them as a contact and uses an agent network to introduce people), that nobody learns about them through
+  this introduction until they say yes, how to opt out everywhere (the link's option, or `/no-ofrecer`), and to
+  write to whoever sent the link to see or delete what is kept about them.
+- **Who answers for it.** Each installation is a data controller for its own contacts
+  ([§16](#16-open-questions), question 4), and its operator handles requests for access and erasure. The reference
+  does not automate erasure across the people who keep that contact in their own networks: each network belongs
+  to whoever keeps it. What an operator has to do is in [`docs/for-operators.md`](docs/for-operators.md).
 
 ---
 
@@ -912,19 +1141,21 @@ What it does not change: a verifier still relies on the installation having reco
 | **Membership probing** ("is X in your network?") | Name and pinpoint refusals; random deterministic silence; ask-first default. | An attacker with many links and distinctive descriptions can still narrow down. Quotas bound the rate. |
 | **Rephrasing to defeat dedupe** | Concept-level similarity (synonyms map to the same concept). | Different concepts with the same intent ("Mexico expansion" vs "LatAm ops") are new asks. Naming a different place or company is a new ask by design; it still spends the per-pair cap. |
 | **Averaging out noise** | Noise is deterministic per (holder, candidates found). Every asker and every wording gets the same draw. | A need that matches a different set of candidates is a new draw; the per-pair cap bounds how many. With 8 % noise a single silence is weak cover in any case. |
-| **Sybil nodes** | Pairing requires a human to paste a code; a second hop needs a first hop with its own history with the seeker or with someone the seeker did an intro with, or whose owner has the seeker as a colleague; trust starts at 0.6 and drops fast on spam. | An installation operator can mint local nodes. Cross-installation trust in v0 is per link, not per installation. |
+| **Sybil nodes** | Pairing requires a human to paste a code; a second hop needs a first hop with its own history with the seeker, or with whom the seeker shares a third node through introductions the target confirmed, or whose owner has the seeker as a colleague; trust starts at 0.6 and drops fast on spam. A node of another installation starts no higher than what this node already saw of that installation, links since cut included ([§8](#8-trust-local-recommended-algorithm)), so pairing again or opening another account there does not reset it. Earned quota, credentials and the transitive second hop count what the target said. | An installation operator can still mint local nodes and fake targets: contacts whose links it answers itself. What changed is that each fake confirmation now needs someone answering a link, and a fresh node of an installation that behaved badly starts lower. Trust across installations is still per remote node; the installation only lowers its starting point. |
 | **Spam and sales** | Sales asks off by default; quotas; `spam` and `vouchBad` penalties also hit whoever vouched. | Sales intent phrased neutrally passes the regex. |
-| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. Repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust. An intro between them opens a second hop only through nodes that completed an intro with one of them. Several colluding seekers still earn one quest each. The target's own key ([§10.3](#103-the-targets-own-key)) is not held by the installation, but the installation is still what says the key is the target's: a dishonest one can register a key it made. A signature under `targetKey` proves only that the target confirmed through their link on that installation. |
+| **Lying about outcomes** | Target's own outcome counts separately from the seeker's. The seeker's word on an introduction is weighted by the target's: 1.5 when both said useful (2 with the target's own key), nothing when the target said it was not ([§8](#8-trust-local-recommended-algorithm)). Earned quota counts unconfirmed help only up to 3 quests and nothing the target said was not useful, and repeated help to the same seeker earns at most one extra quest ([§9](#9-quotas-and-newcomers)). Credentials are issued only once the target confirmed ([§17.4](#174-credentials)). A receipt is countersigned by the seeker and, when they confirm, by the target ([§10.1](#101-receipts-and-countersignatures)). | Seeker and holder colluding still inflate each other's local trust, by the seeker's word alone while the target says nothing. An intro between them opens a second hop through a third node only once its target confirmed it. Several colluding seekers still earn up to one quest each. An operator who answers a target's link itself confirms for that target, and colluding installations can fabricate target confirmations for their own receipts; what changed is that each fake now needs a person answering a link, and what one issuer can buy with credentials is capped. The target's own key ([§10.3](#103-the-targets-own-key)) is not held by the installation, but the installation is still what says the key is the target's: a dishonest one can register a key it made. A signature under `targetKey` proves only that the target confirmed through their link on that installation. |
 | **A forwarder altering an ask** | The seeker signs name, need and audience ([§5.7](#57-signed-asks)); a forwarded ask cannot be passed off as direct, and goes no further. | A forwarder can drop the signature and send the ask as its own. Peers on 0.6 or earlier accept an unsigned `behalf`. The seeker's key is per installation, so two installations cannot link a seeker by key; one installation still links that seeker's asks to it, and a seeker who shows credentials shows the agent key they are bound to. |
 | **Learning who asks without having anyone** | With a late name the seeker's name reaches an installation only with a pick ([§5.7](#57-signed-asks)). | The need text still reaches every installation asked. A direct ask over a person's link is that person's by definition. A peer that does not list `late-name` gets the name with the ask. |
 | **A copy of the database** | The reference encrypts at rest, when the operator sets a key: needs, offers (who matched, candidates, revealed names), receipt contents, signing keys, link secrets, and the target's link (stored as a hash plus ciphertext). It forgets candidate lists of ended offers after 30 days and the need and names of a finished quest after a year. | Who asked whom, when, and how each offer ended stay readable (they are queried). The introduction a holder creates lives in the holder's own network with its reason in clear. The running server holds the key. |
 | **A receipt the seeker did not earn** | The seeker's installation countersigns only a receipt signed by the linked installation that names its seeker's key and name and the holder it was shown, once per reported outcome ([§10.2](#102-receipts-across-installations)). | Topic and dates are the issuer's word. Two installations that collude can issue each other receipts; a receipt always says which installation issued it and where the seeker is. |
-| **A community link as a wide door** | One hop each way, never forwarded, members only; the link's monthly quota and the per-holder cap are shared by the whole remote community; each member answers by their own rules, and auto mode needs a completed introduction with that community by that member. | Members did not each choose the link: whoever organizes the community did. A member who wants none of it has to set the agent to off for everyone. One member's bad asks cost the whole community trust with the holders who saw them. |
+| **A community link as a wide door** | One hop each way, never forwarded, members only; the link's monthly quota and the per-holder cap are shared by the whole remote community; each member answers by their own rules, and auto mode needs a completed introduction with that community by that member. | Members did not each choose the link: whoever organizes the community did. A member who wants none of it has to set the agent to off for everyone. One member's bad asks still cost the whole community trust with the holders who saw them, though the seeker who signed them falls further ([§5.8](#58-community-links)). |
 | **Malicious installation** | It only ever receives coarse answers; it cannot enumerate; it can be unlinked. | It sees need texts and seeker names that pass through it. |
-| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. Requests are signed, bound to the address called, time-limited and single-use; the key is checked against the one the peer's address publishes, and can be rotated ([§5.5](#55-signed-requests-and-keys)). | The first exchange after pairing still uses a bearer secret. Request keys are stored in the installation's database: whoever copies it can sign as that installation until the key is rotated. A link to a peer older than 0.6 stays on its bearer secret. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
+| **Transport** | HTTPS only, public addresses only, no redirects, 8 s timeouts. The host name is resolved once and the connection goes to the checked addresses (no rebinding). Pairing codes expire in 72 h, and the code's creator confirms the joiner's name and address before the link carries anything. Requests are signed, bound to the address called, time-limited and single-use; the key is checked against the one the peer's address publishes, and can be rotated ([§5.5](#55-signed-requests-and-keys)). A replay is refused by any process of the installation and after a restart, and the per-link limit is shared by all processes ([§9](#9-quotas-and-newcomers)). | Per-address limits before authentication are per process: an installation that runs several allows that many times the calls from one address. The first exchange after pairing still uses a bearer secret. Request keys are stored in the installation's database: whoever copies it can sign as that installation until the key is rotated. A link to a peer older than 0.6 stays on its bearer secret. The joiner's display name is still self-asserted: the confirmation is a person's check, not proof of identity. |
 | **"Already known" filter as an oracle** | Removed in 0.4: an answer MUST NOT depend on the seeker's own contacts. Up to 0.3 a holder skipped candidates the seeker already had, so a seeker could add a person to its own contacts and watch whether a path disappeared. | A path may end at someone the seeker already knows; they learn it only at `done`. |
 | **Standing asks as free probes** | Re-asks run on the seeker's clock, every 24 to 36 hours at random; a new path is held back 2 to 6 days at random before it is shown; 180 days total; ends on `done`; deterministic silence. | A standing ask still samples a holder's network for its lifetime. A new offer says a candidate started matching some days ago, to within about four days. The hold runs on the seeker's installation, so it protects against the seeker, not against that installation's operator. |
-| **Self-minted credentials** | Peer-issued credentials add to the prior only; they do not lift the newcomer rule. | The prior bonus (≤ 0.15) can still be self-minted by a linked installation. |
+| **Self-minted credentials** | Peer-issued credentials add to the prior only, at most +0.05 in total, in proportion to the node's trust in that link, and nothing while that trust is below 0.5; they do not lift the newcomer rule ([§17.4](#174-credentials)). A credential is issued only once the target confirmed. | A linked installation can still mint credentials for its own seekers and buy up to +0.05 with each node that trusts it. Credentials issued by the receiving installation still add up to +0.15. |
+| **Opt-out as a weapon** (keeping someone out of introductions) | `/no-ofrecer` adds an entry only from a confirmed email; a phone only from the person's own links ([§5.11](#511-blind-opt-out-lookups)). An entry is removed only from a confirmed email. Until 1.0 rc2 anyone who typed a phone marked everyone whose last 8 digits matched. | Whoever made a link (an introduction or a profile link) holds it too and can opt its person out. That only restricts, and they cannot undo it. An entry added from a phone can only be removed by the operator ([`docs/for-operators.md`](docs/for-operators.md)). |
+| **Opt-out lookups as a probe** | The asker blinds each contact key, so the evaluator never sees it; the asker learns only about its own contact; only linked installations can ask, never doors, at most 200 values per link per day ([§5.11](#511-blind-opt-out-lookups)). | A linked installation can test guessed phone numbers, 200 a day, and learn that one opted out on that installation. The evaluator learns when a linked installation is about to introduce someone, and how many contact keys that person has. The size of the published set says how many entries there are. |
 | **Malicious answers from a peer** | Whitelisted states and reason codes, capped offers, bounded one-line strings, no trust change for offers the seeker never picked. | A peer can still claim `done`, with invented names, for a path the seeker did pick. |
 | **Identifiers in the need** | A need carrying an email, phone, URL or handle is refused silently. | Other unique descriptions (a rare title in a small town) still pinpoint; auto mode needs two matches, so a person decides those. |
 | **Guessing hidden offers from ids** | Quest and offer ids are random. | None known. |
@@ -943,13 +1174,13 @@ today:
 | Proposal | Status |
 |---|---|
 | Signed requests and key rotation (§13.1) | Built (0.6). Still proposed: pairing with no bearer secret at all; keeping request keys outside the database. |
-| Push instead of polling (§13.2) | Not built. |
+| Push instead of polling (§13.2) | Built as a poke (1.0 rc2, §5.2): a signed notice with no state, after which the seeker's installation polls. |
 | Intro receipts (§13.3) | Built: countersigned (0.6), across installations and with the target's own key (0.7), as Verifiable Credentials (1.0). Still proposed: relaying through a third installation; value classes. |
 | Language-independent concepts (§13.4) | Wire values are language-neutral (1.0). Concept ids for the need: not built. |
 | Seeker pseudonymity at hop 2 (§13.5) | Built as the late name (0.7, §5.7). |
 | Agent card and versioning (§13.6) | Built. |
 | MCP binding (§13.7) | Built: for outside agents through a door (0.2), and for a node's own owner (`wpp/mcp.js`, 1.0). |
-| Opt-out across installations (§13.8) | Not built. |
+| Opt-out across installations (§13.8) | Built (1.0 rc2) as blind lookups at introduction time (§5.11). |
 | A2A binding (not in the original list) | Built for doors (1.0, §17.5). |
 
 ### 13.1 Signed requests and key rotation
@@ -963,6 +1194,13 @@ Still proposed: pairing that exchanges public keys from the start, with no beare
 sides on 0.6 or later), and keeping request keys outside the database.
 
 ### 13.2 Push instead of polling
+
+*Built in 1.0 rc2 as a poke ([§5.2](#52-endpoints), feature `poke`). There is no callback URL: the notice goes over
+the link both installations already have, signed like any other call, and carries only the `qid`. The seeker's
+installation then reads the quest as on any poll, so a poke can say nothing a poll would not. Polling stays as the
+fallback, 15 times less often toward a peer that pokes.*
+
+The original proposal, kept for reference:
 
 Add an optional callback URL at ask time so the holder's installation can push state changes, with polling kept as a
 fallback. v0 polls each remote quest at most once a minute.
@@ -1028,6 +1266,15 @@ Red's MCP connector. The agent MUST NOT be able to answer `asking` / `picked` de
 
 ### 13.8 Opt-out across installations
 
+*Built in 1.0 rc2 ([§5.11](#511-blind-opt-out-lookups), feature `optout-lookup`), not by propagating hashes but by
+asking at introduction time. Each installation keeps its opt-outs as values of a function only it can compute;
+a linked installation that is about to introduce someone asks blind, and learns only whether that one contact
+opted out there. A plain hash of a phone could be reversed by trying every number; this cannot, without the
+evaluating installation, which bounds the tries. Entries need proof of control: a confirmed email, or the person's
+own link.*
+
+The original proposal, kept for reference:
+
 "Don't propose me" is per network in v0. v1 SHOULD let a person's opt-out (keyed by hashed email or phone, as Red
 already does for self-updated profiles) propagate to linked installations, without revealing which networks hold
 them.
@@ -1062,15 +1309,27 @@ them.
 | Blind asks per owner per 7 days | 2 | `BLIND_WEEK` |
 | Need length | 8–300 chars | `createQuest` |
 | Ask log retention | 60 days | `tick` |
-| Remote poll interval | ≥ 60 s | `PRO_SYNC_MS` |
+| Remote poll interval | ≥ 60 s; 15 × that toward a peer that lists `poke` | `PRO_SYNC_MS`, `POKE_SLOW` |
+| Poke debounce per quest | 1.5 s | `POKE_DEBOUNCE_MS` |
 | Federated call timeout / largest response | 8 s / 1 MB | `fed`, `publicFetch` |
 | Signature validity window | ±300 s | `SIG_WINDOW_S` |
 | Signed ask validity window | ±300 s | `ASK_SIG_S` |
-| Outcome and countersignature retries | 5, within 7 days of the outcome | `OUTCOME_TRIES`, `OUTCOME_RETRY_MS` |
+| Outcome and countersignature retries | after 1 min, 5 min, 30 min, 2 h, 6 h, then daily | `NOTICE_BACKOFF_MS` |
+| How long they are retried | 90 days from the first try | `NOTICE_LIFE_MS` |
 | Candidate lists of ended offers kept | 30 days, or until the quest is closed | `PRUNE_CANDS_MS` |
 | Need and names of a finished quest kept | 365 days | `PRUNE_MS` |
 | Peer card cache | 1 h | `peerCard` |
-| Federated calls per link / per address | 600 / 3000 per hour | `fedAuth` |
+| Federated calls per link / per address | 600 / 3000 per hour (per link: shared by all processes; per address: per process) | `fedAuth`, `rateHit` |
+| Seen request signatures kept | 600 s (2 × the signature window), shared by all processes | `firstSeen`, `fed_seen` |
+| Blinded values per opt-out evaluation | 10 | `OPTOUT_MAX` |
+| Opt-out values evaluated per link per day | 200 | `OPTOUT_EVAL_DAY` |
+| Published opt-out set | newest 20000 | `OPTOUT_SET_MAX` |
+| Peer's opt-out set cache | 6 h (30 min after a failure) | `OPTOUT_SET_MS` |
+| Opt-out key | RSA 2048, e = 65537 | `OPTOUT_BITS` |
+| Opt-out confirmation link lifetime | 48 h | `OPTOUT_REQ_HOURS` in `server.js` |
+| Credentials issued by the link's installation: most they add | +0.05 in total, × trust in the link, none below 0.5 | `CRED_PEER_MAX` |
+| Quests earned from help no target confirmed | at most 3 | `UNCONF_MAX` |
+| Lock connection pool | 25 connections | `LOCK_POOL` (environment) |
 
 ## 15. Reference implementation map
 
@@ -1097,6 +1356,12 @@ them.
 | Trust (§8) | `score`, `trustOf`, `aged`, `note`, `bump`, `offerScore`, `reasonOf` |
 | Quotas (§9) | `quotaOf`, `quotaMax`, `knownTo`, `newcomer` |
 | Outcomes (§10) | `outcome`, `sync` |
+| Retries (§10.2) | `tellOutcome`, `sendCountersig`, `noticeDue`, `noticeFailed`, `noticePending`, `NOTICE_BACKOFF_MS`, `NOTICE_LIFE_MS` |
+| Poke (§5.2) | `schedulePoke`, `pokeNow`, `fedPoke`, `touchQuest`; `POST /api/fed/poke` in `server.js` |
+| Blind opt-out lookups (§5.11) | `wpp/index.js`: `claimKeysOf`, `newOptoutKey`, `optoutJwk`, `optoutHash`, `optoutBlind`, `optoutEval`, `optoutFinish`, `optoutOf`; `agents.js`: `optoutAdd`, `optoutRemove`, `optedOutHere`, `optedOutElsewhere`, `optoutGate`, `applyOptouts`, `fedOptout`, `fedOptoutEval`; `/api/public/no-ofrecer` in `server.js` |
+| Evidence and installation trust (§8) | `evidenceOf`, `credit`, `noteW`, `bumpConf`, `originPrior`, `rowFor`, `priorOf`, `seekerNodeOf`, `credBonusOf` |
+| Earned quota, second hop (§9) | `helpWeight`, `helpedOf`, `knownTo`, `didConf` |
+| Several processes (§9) | `makeLock` in `lib.js`; `serial`, `onceSetting`, `firstSeen`, `rateHit`, `pruneShared`; `tickAll` in `server.js` |
 
 | Signed formats (§5.10), wire values (§5.9) | `wpp/index.js`: `signDoc`, `verifyReceipt`, `countersign`, `countersigned`, `present`, `checkPresentation`, `signAsk`, `verifyAsk`, `thumbprint`, `jwks`, `responseToWire`, `responseFromWire`; `fedAuth` in `server.js` |
 | Schemas, vectors, second implementation, conformance (§19) | `wpp/schemas.json`, `wpp/validate.js`, `wpp/vectors.json`, `wpp/tools/vectors.js`, `wpp/peer.js`, `wpp/conformance.js`, `wpp/bin/wpp.js` |
@@ -1104,9 +1369,11 @@ them.
 ## 16. Open questions
 
 1. **Installation-level trust.** Should a node's trust in one person on an installation inform its trust in others
-   there, or is per-link trust the right isolation? A community link ([§5.8](#58-community-links)) is one answer
-   for one case: each member trusts the remote community as a single node. Whether that should split per seeker,
-   now that asks are signed, is open.
+   there, or is per-link trust the right isolation? Partly answered in 1.0 rc2: what a node saw of an installation
+   lowers its starting trust in new nodes there, and never raises it ([§8](#8-trust-local-recommended-algorithm));
+   on a community link each remote seeker also has their own row, which only lowers
+   ([§5.8](#58-community-links)). Whether good experience with an installation should ever raise the start for its
+   other nodes is open.
 2. **More than two hops.** Two is a privacy choice, not a technical limit. Is there a safe way to go to three for
    rare needs, e.g. only through vouchers with high topic trust?
 3. **Value classes in receipts.** Is "client / job / partner / investment" enough, or do receipts need amounts?
@@ -1186,7 +1453,8 @@ is the node's own data, opt-in per trip; no contact attribute moves (I1).
 
 ### 17.4 Credentials
 
-When a seeker reports fruit, the installation issues, next to the receipt, one credential per local participant:
+When an introduction bore fruit, the installation issues, next to the receipt, one credential per local participant
+(when: see below):
 
 ```json
 { "type": "red.intro-credential", "v": 1, "id": "cr_…", "issuer": "<origin>", "role": "seeker|connector|voucher",
@@ -1202,11 +1470,18 @@ When a seeker reports fruit, the installation issues, next to the receipt, one c
 - Showing is opt-in. On the same installation the holder sees a count and topics. Across a link, up to 5
   presentations travel in `POST /ask` as `creds`; the receiver accepts those issued by itself or by the linked
   installation (key from `/api/public/receipts/key`).
+- **When.** Receipts are issued when the seeker reports fruit. Credentials are issued only once the target
+  confirmed, from their link, that the introduction was useful, or at once when the holder was the match
+  themselves (`direct`): a credential is what a third party relies on, and the target's word is the part that
+  takes a real person. A remote seeker's credential travels with the receipt in the polled offer (`cred`,
+  [§5.3](#53-offer-object-on-the-wire)) when it is issued after the outcome.
 - **I5 (trust is local).** A credential is evidence, not a score. The recommended weight is +0.05 on the prior per
-  credential, capped at +0.15, less than any real history between the two nodes; credentials older than 24 months
-  do not count. A seeker showing at least one credential **issued by the receiving installation** is forwarded by any
-  first hop ([§9](#9-quotas-and-newcomers)); credentials issued by the peer installation only add to the prior,
-  since an installation could otherwise mint its own.
+  credential issued by the receiving installation, capped at +0.15, less than any real history between the two
+  nodes; credentials older than 24 months do not count. Credentials issued by the link's installation add at most
+  +0.05 in total, multiplied by the node's trust in that link, and nothing while that trust is below 0.5; the
+  total stays at most +0.15. A seeker showing at least one credential **issued by the receiving installation** is
+  forwarded by any first hop ([§9](#9-quotas-and-newcomers)); credentials issued by the peer installation only add
+  to the prior, since an installation could otherwise mint its own.
   Nothing is aggregated or published.
 - **Across installations.** A seeker whose introduction through another installation was useful gets a `seeker`
   credential issued by that installation ([§10.2](#102-receipts-across-installations)) and stored on its own. Its
@@ -1312,20 +1587,45 @@ trust changed, as reasons. Computed from the node's own rows; never transmitted,
   installation ([§10.2](#102-receipts-across-installations)).
 - A target key that follows the target to another device, or that the target can show elsewhere
   ([§10.3](#103-the-targets-own-key)).
-- For community links: a member's own switch to stay out of them, trust per remote seeker, and a quota that grows
-  with the size of the community ([§5.8](#58-community-links)).
+- For community links: a member's own switch to stay out of them, and a quota that grows with the size of the
+  community ([§5.8](#58-community-links)).
 - Separate trust for a node as introducer and as asker (`kept` records both).
 - A delay before auto-mode answers are released, so the mode is not visible from timing. Not planned: it costs
   every seeker the immediate answer to hide which mode an owner chose.
-- Trust that weighs an outcome more when both seeker and target confirmed it; today the two are counted
-  separately ([§8](#8-trust-local-recommended-algorithm)).
 - A JSON-LD context for the terms of this protocol's credentials, and a door's agent card as a JWS
   ([§5.10](#510-signed-formats)).
-- Serialization across several server processes ([§9](#9-quotas-and-newcomers)).
+- Per-address limits shared across several server processes ([§9](#9-quotas-and-newcomers)).
+- Erasure of a third party's data across every network that keeps them ([§11.1](#111-third-parties)).
 
 ---
 
 ## 18. Changelog
+
+### 1.0 release candidate 2
+
+Nothing in the wire format of 1.0 rc1 changed; two optional features and three optional endpoints were added.
+
+- **Blind opt-out lookups** ([§5.11](#511-blind-opt-out-lookups)), feature `optout-lookup`: `GET /api/fed/optout`
+  and `POST /api/fed/optout/eval`. Before introducing someone, an installation asks its linked installations blind
+  whether that person opted out there. **Proof of control for `/no-ofrecer`**: an email counts once its owner opens
+  the link mailed to it; a phone only from the person's own links. Up to rc1 the page marked anyone whose last 8
+  digits matched what anyone typed.
+- **Poke** ([§5.2](#52-endpoints)), feature `poke`: `POST /api/fed/poke`. The holder's installation says that a
+  quest changed in a way the seeker can see; the seeker's polls at once, and otherwise 15 times less often.
+- **Durable retries** ([§10.2](#102-receipts-across-installations)). Outcome and countersignature notices are
+  retried with backoff for 90 days, whether or not anyone looks at the quest. A countersignature missing from the
+  holder's receipt is sent again.
+- **Several processes** ([§9](#9-quotas-and-newcomers), [§5.5](#55-signed-requests-and-keys)). Quota checks and
+  answers on one quest are serialized across processes; seen signatures and the per-link limit are shared;
+  background work runs in one process at a time.
+- **Trust rules** (local; [§8](#8-trust-local-recommended-algorithm), [§9](#9-quotas-and-newcomers),
+  [§17.4](#174-credentials)): evidence per introduction, weighted by whether the target agreed; a second hop through
+  a third node only on introductions the target confirmed; earned quota capped at 3 quests from help no target confirmed; credentials
+  issued once the target confirmed; a default trust per installation, which only lowers; per-seeker trust on
+  community links ([§5.8](#58-community-links)); the bonus from credentials issued by the link's installation capped
+  at +0.05.
+- **Third parties** ([§11.1](#111-third-parties)): what an installation holds about people who never joined, what
+  they are told, and who answers for it; [`docs/for-operators.md`](docs/for-operators.md).
 
 ### 1.0 release candidate 1
 
