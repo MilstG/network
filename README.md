@@ -23,7 +23,7 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 **Hoy** (la pantalla de inicio)
 - Lo que conviene hacer hoy: pendientes que vencen, cumpleaños, intros esperando respuesta, novedades de tu gente, quién se enfría y una intro para hacer. Cada cosa se resuelve con un toque o se oculta por hoy.
 - Botones para contar un encuentro, sacarle una foto a una tarjeta o nota, y anotar un pendiente.
-- Aviso a la mañana con lo del día (se puede apagar en Ajustes → Avisos).
+- Aviso a la mañana con lo del día (se puede apagar en Ajustes → Avisos). Si desde ayer pasó algo para vos (alguien dijo que sí a una intro, a alguien le sirvió una, alguien contó qué hace o se sumó por tu presentación), eso va de título y lo que hay para hacer va abajo.
 
 **Copiloto** (Claude con herramientas)
 - En vez de una pregunta suelta, una conversación: "almorcé con Paula, quedé en pasarle un contador el viernes", "¿a quién estoy descuidando?", "armame una cena de 6 que no se conozcan". Claude busca en tu red las veces que haga falta (contactos, fichas, pendientes, pedidos, intros, caminos) y contesta con nombres concretos.
@@ -137,7 +137,13 @@ App web personal (PWA) para mapear tu red, entender sus dinámicas y conectar ge
 - **Calendario:** cada 30 minutos revisa las reuniones que terminaron y te pregunta cómo fueron.
 - **Compartir desde WhatsApp (Android):** Exportar chat → Red. El chat cae en la bandeja.
 
-**Resumen semanal:** los lunes a las 9 (hora local), con notificación push. También avisa los cumpleaños del día.
+**Resumen semanal:** los lunes a las 9 (hora local), con notificación push. También avisa los cumpleaños del día. Arranca por lo que pasó para vos en la semana (quién dijo que sí, qué intro sirvió o dio fruto, quién contó qué hace, quién se sumó, lo que hizo tu agente) y después sigue con lo que conviene hacer.
+
+**Que vuelvan**
+- **Avisos por mail:** casi todo lo que te trae de vuelta es un aviso del teléfono, y eso le llega solo a quien instaló la app y lo activó. Si ningún dispositivo tuyo recibe avisos, el resumen del lunes y lo que pasó para vos (alguien contestó una intro, contó cómo le fue, completó su ficha, te pidió algo por tu link o por la red extendida) te llega por mail, con el link para abrir Red. Como mucho 4 por día. Lo que es para hacer (pendientes, reuniones, cumpleaños) no va por mail. Se apaga en Ajustes → Avisos o desde el link que trae cada mail (abre una página con un botón: abrir el link solo no apaga nada). Hace falta que el servidor mande mails (`SMTP_URL`) y sepa su dirección (`APP_ORIGIN` o la última con la que entraste). A quien administra le llega a `BACKUP_EMAIL` o, si no está, al primero de sus mails en Ajustes; a cada invitado, al mail de su cuenta. Viene prendido.
+- **Volvé:** a quien hace 14 días que no entra le llega un mensaje (aviso y mail) con lo que pasó mientras no estaba y lo que lo espera: quién dijo que sí, intros listas para presentar, cercanos que se enfrían, cumpleaños de la semana, pendientes y pedidos abiertos. Sale de lo que ya está guardado, sin IA. Uno a los 14 días y otro a los 45; después, nada hasta que vuelva. Si no hay nada concreto para decirle, no se manda.
+- **Resolver desde el aviso:** en Android y en la compu, tres avisos traen botones que resuelven sin abrir la app. *¿Cómo salió la intro?*: **Dio fruto** / **Todavía no** (vuelve a preguntar en dos semanas); llega uno por intro, hasta 3. Un pendiente con hora: **Hecho** / **Mañana**. *¿Cómo te fue?* después de una reunión con alguien de tu red: **Nos vimos** (queda el encuentro con el título de la reunión; el detalle se suma después) / **No fue**. Cada botón usa un link firmado que vence a los 14 días y sirve solo para esa cosa. En iPhone los avisos no muestran botones: tocarlos abre Red como siempre.
+- **¿Vuelven?** (solo quien administra, en Administración → Usuarios): cuántos entraron esta semana y en los últimos 30 días, cuántos volvieron en su semana 1 (días 1 a 7 desde que crearon la cuenta) y en su semana 4 (días 22 a 28), en qué paso de la guía quedó cada uno (traer la agenda, completar a 3 cercanos, contar un encuentro) y si le llegan avisos (en un dispositivo, por mail o de ninguna forma). Son solo cuentas. De cada cuenta se guarda en qué semanas entró, desde esta versión: de las cuentas anteriores se cuenta solo lo que se sabe por su última visita. De quien no te muestra su red no se sabe el paso de la guía. Resolver algo desde un aviso cuenta como haber entrado.
 
 **Elegir personas:** en todos los lugares donde elegís a alguien (a quién conoce, quién te lo presentó, de quién es un pedido o una idea, con quién es un pendiente, quiénes van sí o sí a la mesa) se busca escribiendo nombre, rubro, ciudad o lista, con flechas y Enter en la compu. Arranca con sugeridos: para "a quién conoce", la gente con la que estuvo en encuentros, quien se lo presentó, los de su rubro y su ciudad. No ofrece a quien ya conoce ni a la persona misma, deja elegir varios de una vez y sumar a alguien nuevo sin salir.
 
@@ -441,7 +447,7 @@ Un bot para una comunidad. Lo usa quien administra Red: los miembros quedan como
    - Opcional: `CLAUDE_MODEL_FAST` (por defecto `claude-haiku-5-5`): el modelo para tareas simples (etiquetar contactos, armar una ficha dictada, ordenar un perfil). Para usar el principal en todo, poné el mismo que `CLAUDE_MODEL`.
    - Opcional: `CLAUDE_EFFORT` (`low`, `medium`, `high`…; por defecto `medium`). Dejalo vacío si usás un modelo viejo que no acepta `effort`.
    - Opcional: `CALENDAR_ICS_URL` (también se puede cargar desde la app)
-   - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos).
+   - Opcional, backups por mail: `SMTP_URL` (ej. `smtps://usuario:clave@smtp.gmail.com`) y `BACKUP_EMAIL` (a dónde mandarlos). Con `SMTP_URL` también salen los avisos por mail a quien no tiene notificaciones (ver *Que vuelvan*).
    - Opcional, Face ID detrás de otro dominio o proxy: `RP_ID` (el dominio, ej. `red.midominio.com`) y `APP_ORIGIN` (`https://red.midominio.com`). Por defecto se toman del pedido.
    - Opcional: `APP_TZ`, tu zona horaria (por defecto `America/Argentina/Buenos_Aires`). Define cuándo llega el resumen y cómo se leen las horas del calendario.
 5. **Settings → Networking → Generate Domain**.

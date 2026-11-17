@@ -152,7 +152,7 @@ async function reload(full) {
   } else S.data = normData(rest);
   S.sync = { at: syncAt, trash: trashKey, full: partial ? sy.full : Date.now() };
   invalidate(); IDB.set('cache', { data: S.data, ai: S.ai, at: Date.now(), sync: S.sync });
-  backfillSignals();
+  backfillSignals(); backfillFruit();
 }
 async function save(kind, obj) {
   // cuándo se revisó por última vez lo que busca (para preguntar si sigue)
@@ -358,6 +358,15 @@ function backfillSignals() {
     ready = todo.map((i) => { const sig = pairSignals(i.a, i.b, i.type); return sig ? { i, sig: { ...sig, bf: 1 }, tokens: Array.isArray(i.tokens) && i.tokens.length ? i.tokens : pairTokens(i.a, i.b) } : null; }).filter(Boolean);
   } catch (_) { /* sin señales: quedan como estaban */ } finally { S.data.intros = all; invalidate(); }
   ready.forEach(({ i, sig, tokens }) => api('PUT', `/api/intro/${i.id}`, { ...i, sig, tokens }).then(() => { Object.assign(i, { sig, tokens }); invalidate(); }).catch(() => {}));
+}
+// Una intro marcada "Dio fruto" desde el aviso (sin abrir la app) llega sin las palabras del cruce, que es de lo que
+// aprende el predictor: se completan la primera vez que la app la ve, como al marcarla desde acá.
+function backfillFruit() {
+  if (S.offline) return;
+  S.data.intros.filter((i) => i.id && i.status === 'dio_fruto' && i.fruitVia === 'aviso' && C(i.a) && C(i.b)).slice(0, 20).forEach((i) => {
+    const { fruitVia, ...rest } = i; const next = { ...rest, tokens: Array.isArray(i.tokens) && i.tokens.length ? i.tokens : pairTokens(i.a, i.b) };
+    api('PUT', `/api/intro/${i.id}`, next).then(() => { delete i.fruitVia; i.tokens = next.tokens; invalidate(); }).catch(() => {});
+  });
 }
 // Una vez por día anota cuáles sugerencias te mostró (las primeras), con sus señales. Sin esto solo se sabría de las
 // que tocaste; las que ignorás también dicen algo.
@@ -2185,7 +2194,7 @@ function vResumen() {
   let b = header(__('Tu semana'));
   if (dg) {
     b += `<div class="card col"><div class="small" style="line-height:1.5;color:var(--tx2);white-space:pre-wrap">${esc(dg.text)}</div><div class="tiny muted">${__('Actualizado {0}', fmtDate(String(dg.at).slice(0, 10)))}</div></div>`;
-    b += (dg.items || []).map((x) => { const act = x.kind === 'intro' ? `data-act="intro" data-a="${x.a}" data-b="${x.b}" data-t="${x.type || 'negocio'}" data-why="${esc(x.text)}"` : x.kind === 'cooling' || x.kind === 'birthday' ? `data-go="contacto/${x.id}"` : x.kind === 'inbox' ? 'data-go="bandeja"' : x.kind === 'agent' ? 'data-go="agentes"' : 'data-go="conectar"'; const col = { agent: 'var(--teal)', intro: 'var(--amber)', request: 'var(--teal)', cooling: 'var(--red)', outcome: 'var(--green)', inbox: 'var(--violet)', birthday: 'var(--pink)' }[x.kind]; return `<div class="card row clickable" ${act}><span class="dot" style="background:${col}"></span><span class="grow small">${esc(x.text)}</span><span class="muted">→</span></div>`; }).join('');
+    b += (dg.items || []).map((x) => { const act = x.kind === 'intro' ? `data-act="intro" data-a="${x.a}" data-b="${x.b}" data-t="${x.type || 'negocio'}" data-why="${esc(x.text)}"` : x.kind === 'cooling' || x.kind === 'birthday' ? `data-go="contacto/${x.id}"` : x.kind === 'inbox' ? 'data-go="bandeja"' : x.kind === 'agent' ? 'data-go="agentes"' : x.kind === 'news' && /^(conectar|contacto\/\d+)$/.test(x.go || '') ? `data-go="${x.go}"` : 'data-go="conectar"'; const col = { news: 'var(--green)', agent: 'var(--teal)', intro: 'var(--amber)', request: 'var(--teal)', cooling: 'var(--red)', outcome: 'var(--green)', inbox: 'var(--violet)', birthday: 'var(--pink)' }[x.kind]; return `<div class="card row clickable" ${act}><span class="dot" style="background:${col}"></span><span class="grow small">${esc(x.text)}</span><span class="muted">→</span></div>`; }).join('');
   } else b += `<div class="empty">${__('Todavía no hay resumen. Se genera solo los lunes a las 9, o tocá el botón.')}</div>`;
   b += `<button class="btn full" data-act="digest">${__('{0}Generar resumen ahora', S.ai ? I.spark + ' ' : '')}</button>`;
   b += `<div class="tiny muted" style="margin-top:10px;line-height:1.45">${__('Se genera solo los lunes a las 9. Los avisos y el resto de la configuración están en')} <span class="clickable" style="color:var(--teal)" data-go="ajustes">${__('Ajustes')}</span>.</div>`;
@@ -3435,7 +3444,7 @@ function adminCards(which) {
   const A = S.admin; const st = S.data.settings || {}; const origin = location.origin;
   let b = '';
   // Hoy
-  if (which === 'daily') return `<div class="section">${__('Aviso del día')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="dailypush" ${st.dailyPush !== false ? 'checked' : ''}><span>${__('Aviso a la mañana con lo que hay para hacer')}<br><span class="tiny muted">${__('Pendientes que vencen, cumpleaños e intros esperando respuesta. Necesita las notificaciones activadas.')}</span></span></label></div>`;
+  if (which === 'daily') return `<div class="section">${__('Aviso del día')}</div><div class="card col"><label class="check" style="padding:0"><input type="checkbox" data-act="dailypush" ${st.dailyPush !== false ? 'checked' : ''}><span>${__('Aviso a la mañana con lo que hay para hacer')}<br><span class="tiny muted">${__('Pendientes que vencen, cumpleaños e intros esperando respuesta. Necesita las notificaciones activadas.')}</span></span></label>${st.mailOn ? `<label class="check" style="padding:10px 0 0;border-top:1px solid var(--line)"><input type="checkbox" data-act="mailnotif" ${st.mailNotif !== false ? 'checked' : ''}><span>${__('Por mail, si no tenés los avisos activados')}<br><span class="tiny muted">${__('El resumen del lunes y cuando alguien te contesta (dijo que sí, le sirvió una intro, completó su ficha). Como mucho {0} por día.', 4)}</span></span></label>` : ''}</div>`;
   if (!A) return `<div class="empty" style="margin-top:12px"><span class="spin"></span></div>`;
   // Gmail / Outlook (solo metadatos) y Discord
   if (which === 'integraciones') {
@@ -3788,6 +3797,7 @@ document.addEventListener('click', async (e) => {
     case 'newevent': return sheetEvent(+d.id);
     case 'hoyhide': { const h = [...hoyHidden(), d.k]; LS.set(hoyKey(), h); return render(); }
     case 'sharestats': { const on = el.checked; api('PUT', '/api/settings', { shareStats: on }).then(async () => { S.data.settings.shareStats = on; await reload().catch(() => {}); toast(on ? __('Sumás y recibís lo que les funciona a otros') : __('Ya no compartís cuentas')); render(); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
+    case 'mailnotif': { const on = el.checked; api('PUT', '/api/settings', { mailNotif: on }).then(() => { S.data.settings.mailNotif = on; toast(on ? __('Avisos por mail activados') : __('Avisos por mail apagados')); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'dailypush': { const on = el.checked; api('PUT', '/api/settings', { dailyPush: on }).then(() => { S.data.settings.dailyPush = on; toast(on ? __('Aviso diario activado') : __('Aviso diario apagado')); }).catch((e2) => { el.checked = !on; toast(e2.message); }); return; }
     case 'valkind': document.querySelectorAll('[data-act=valkind]').forEach((x) => x.classList.toggle('on', x === el && !x.classList.contains('on'))); return;
     case 'sharelink': if (navigator.share) { navigator.share({ title: __('Pedime una intro'), url: d.v }).catch(() => {}); } else { navigator.clipboard?.writeText(d.v).then(() => toast(__('Link copiado'))); } return;

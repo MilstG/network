@@ -239,3 +239,43 @@ test('ficha propia: por dónde prefiere que le escriban', () => {
   assert.equal(kept.contactPref, 'Mail', 'vacío no pisa');
   assert.ok(lib.selfDiffers({ contactPref: 'Mail' }, lib.cleanSelf({ contactPref: 'LinkedIn' })));
 });
+
+test('¿vuelven?: en qué semana de la cuenta cae una visita', () => {
+  const c = '2026-01-01T12:00:00Z'; const at = (d, h = 0) => Date.parse(c) + d * 864e5 + h * 3600e3;
+  assert.strictEqual(lib.weekOf(c, at(0, 5)), 0); // el día en que creó la cuenta
+  assert.strictEqual(lib.weekOf(c, at(1)), 1);
+  assert.strictEqual(lib.weekOf(c, at(7, 23)), 1);
+  assert.strictEqual(lib.weekOf(c, at(8)), 2);
+  assert.strictEqual(lib.weekOf(c, at(22)), 4);
+  assert.strictEqual(lib.weekOf(c, at(28, 23)), 4);
+  assert.strictEqual(lib.weekOf(c, at(29)), 5);
+  assert.strictEqual(lib.weekOf('no es una fecha', at(3)), 0);
+});
+
+test('¿vuelven?: volvió, no volvió o no se sabe', () => {
+  const c = '2026-01-01T12:00:00Z'; const iso = (d) => new Date(Date.parse(c) + d * 864e5).toISOString(); const now = Date.parse(iso(40));
+  const u = (x) => ({ createdAt: c, ...x });
+  assert.strictEqual(lib.cameBack(u({ seenWeeks: [0, 1], lastSeen: iso(5), seenSince: c }), 1, now), true);
+  assert.strictEqual(lib.cameBack(u({ seenWeeks: [0, 1], lastSeen: iso(5), seenSince: c }), 4, now), false); // su última vez fue antes
+  assert.strictEqual(lib.cameBack(u({ seenWeeks: [0], lastSeen: iso(0.5), seenSince: c }), 1, now), false);
+  assert.strictEqual(lib.cameBack(u({}), 1, now), false); // nunca entró
+  assert.strictEqual(lib.cameBack(u({ lastSeen: iso(24) }), 4, now), true); // sin historial, pero la última vez cae en esa semana
+  assert.strictEqual(lib.cameBack(u({ lastSeen: iso(35) }), 1, now), null); // cuenta anterior a la medición: no se sabe
+  assert.strictEqual(lib.cameBack(u({ lastSeen: iso(35), seenSince: iso(30), seenWeeks: [5] }), 4, now), null); // se empezó a medir después de esa semana
+  assert.strictEqual(lib.cameBack(u({ lastSeen: iso(35), seenSince: c, seenWeeks: [0, 5] }), 4, now), false);
+  assert.strictEqual(lib.cameBack(u({ seenWeeks: [0, 1], lastSeen: iso(3), seenSince: c }), 1, Date.parse(iso(6))), null); // la semana todavía no terminó
+  const R = lib.retention([u({ seenWeeks: [0, 1, 4], lastSeen: iso(39), seenSince: c }), u({ seenWeeks: [0], lastSeen: iso(0.2), seenSince: c }), u({}), { createdAt: iso(38), lastSeen: iso(39), seenSince: iso(38), seenWeeks: [0, 1] }], now);
+  assert.deepStrictEqual(R, { users: 4, active7: 2, active30: 2, never: 1, w1: { yes: 1, of: 3 }, w4: { yes: 1, of: 3 } });
+});
+
+test('un toque desde el aviso: el link firmado dice de quién es y qué hace, y no se puede cambiar', () => {
+  const now = Date.parse('2026-03-01T00:00:00Z'); const tok = lib.signAct('secreto', { u: 7, k: 'fruit', i: 123 }, now);
+  assert.deepStrictEqual(lib.readAct('secreto', tok, now + 864e5), { u: 7, k: 'fruit', i: 123 });
+  assert.deepStrictEqual(lib.readAct('secreto', lib.signAct('secreto', { u: 0, k: 'mailoff', i: 0 }, now), now), { u: 0, k: 'mailoff', i: 0 });
+  assert.strictEqual(lib.readAct('otro', tok, now), null); // otra clave
+  assert.strictEqual(lib.readAct('secreto', tok, now + 15 * 864e5), null); // vencido (14 días)
+  assert.ok(lib.readAct('secreto', lib.signAct('secreto', { u: 7, k: 'mailoff', i: 0 }, now, 365 * 864e5), now + 300 * 864e5)); // el de los mails dura un año
+  const [body, mac] = tok.split('.'); const forged = Buffer.from(Buffer.from(body, 'base64url').toString().replace(/^7\./, '8.')).toString('base64url') + '.' + mac;
+  assert.strictEqual(lib.readAct('secreto', forged, now), null); // cambiar de quién es rompe la firma
+  for (const bad of ['', 'x', tok + 'a', tok.slice(0, -1), null, undefined, 'a.b.c']) assert.strictEqual(lib.readAct('secreto', bad, now), null);
+});

@@ -206,7 +206,7 @@ const SEAL_KEYS = ['methods', 'phone', 'email', 'notes', 'summary', 'text', 'dat
 // busca por SQL: quién pidió, a quién, cuándo y en qué estado.
 const SEAL_BY_KIND = { quest: ['need', 'behalf', 'offers', 'remotes', 'seeker', 'shown', 'salt'], questlog: ['tokens'], receipt: ['payload', 'scred'], cred: ['payload'], fedlink: ['out', 'code'] };
 // Opciones que son un secreto: las claves de la instalación y de cada agente, y el secreto del silencio al azar
-const SECRET_SETTINGS = ['proSecret', 'receiptKey', 'fedKeys', 'agentKey', 'vapid', 'optoutKey'];
+const SECRET_SETTINGS = ['actSecret', 'proSecret', 'receiptKey', 'fedKeys', 'agentKey', 'vapid', 'optoutKey'];
 const SEAL_KINDS = new Set([...Object.keys(SEAL_BY_KIND), 'setting']);
 const tokenHash = (t) => crypto.createHash('sha256').update('optin|' + String(t)).digest('hex');
 const isSealed = (v) => typeof v === 'string' && v.startsWith(SEAL_PREFIX);
@@ -324,6 +324,50 @@ function styleScrub(text, names) {
   for (const p of parts) s = s.replace(new RegExp(`(^|[^\\p{L}])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}])`, 'giu'), '$1[nombre]');
   return s.replace(/(\[nombre\])(\s+\[nombre\])+/g, '$1').trim().slice(0, 600);
 }
+// ---------- ¿vuelven? ----------
+// En qué semana de vida de la cuenta cae un momento: 0 es el día en que se creó; 1, los días 1 a 7; 4, los días 22 a 28.
+// De cada cuenta se guarda en qué semanas entró (seenWeeks) y desde cuándo se lleva esa cuenta (seenSince).
+const DAY_MS = 864e5;
+function weekOf(createdAt, at = Date.now()) {
+  const days = Math.floor((new Date(at).getTime() - new Date(createdAt).getTime()) / DAY_MS);
+  return !(days >= 1) ? 0 : Math.floor((days - 1) / 7) + 1;
+}
+// ¿Entró en su semana k? true, false, o null si no se sabe (todavía no terminó, o es de antes de llevar la cuenta).
+// lastSeen es la última vez que entró: después de esa fecha seguro no entró; antes, solo se sabe lo que quedó anotado.
+function cameBack(u, k, now = Date.now()) {
+  const c = new Date(u.createdAt).getTime(); if (!Number.isFinite(c)) return null;
+  const a = c + (7 * (k - 1) + 1) * DAY_MS, b = c + (7 * k + 1) * DAY_MS;
+  if (now < b) return null;
+  if ((u.seenWeeks || []).includes(k)) return true;
+  const last = u.lastSeen ? Date.parse(u.lastSeen) : NaN;
+  if (!Number.isFinite(last) || last < a) return false;
+  if (last < b) return true;
+  const since = u.seenSince ? Date.parse(u.seenSince) : NaN;
+  return Number.isFinite(since) && since <= a ? false : null;
+}
+// Las cuentas de quien administra: cuántos entraron en los últimos 7 y 30 días y cuántos volvieron en su semana 1 y 4.
+function retention(users, now = Date.now()) {
+  const ago = (u) => (u.lastSeen ? (now - Date.parse(u.lastSeen)) / DAY_MS : Infinity);
+  const week = (k) => { const r = users.map((u) => cameBack(u, k, now)); return { yes: r.filter((x) => x === true).length, of: r.filter((x) => x !== null).length }; };
+  return { users: users.length, active7: users.filter((u) => ago(u) <= 7).length, active30: users.filter((u) => ago(u) <= 30).length, never: users.filter((u) => !u.lastSeen).length, w1: week(1), w4: week(4) };
+}
+
+// ---------- un toque desde el aviso o el mail ----------
+// Un link firmado por el servidor: dice de quién es (u), qué hace (k), sobre qué (i) y hasta cuándo sirve. No guarda
+// nada: si alguien lo cambia, la firma no da. Lo usan los botones de los avisos y el link para dejar de recibir mails.
+const actMac = (secret, body) => require('crypto').createHmac('sha256', 'act|' + secret).update(body).digest('base64url').slice(0, 22);
+function signAct(secret, { u, k, i }, now = Date.now(), ttl = 14 * DAY_MS) {
+  const body = [+u || 0, String(k), +i || 0, Math.floor((now + ttl) / 1000).toString(36)].join('.');
+  return Buffer.from(body).toString('base64url') + '.' + actMac(secret, body);
+}
+function readAct(secret, token, now = Date.now()) {
+  const m = /^([A-Za-z0-9_-]{8,80})\.([A-Za-z0-9_-]{22})$/.exec(String(token || '')); if (!m) return null;
+  const body = Buffer.from(m[1], 'base64url').toString('utf8'); const mac = actMac(secret, body);
+  if (!require('crypto').timingSafeEqual(Buffer.from(mac), Buffer.from(m[2]))) return null;
+  const [u, k, i, exp] = body.split('.');
+  if (!/^\d+$/.test(u) || !/^[a-z]{2,12}$/.test(k || '') || !/^\d+$/.test(i || '') || !(parseInt(exp, 36) * 1000 > now)) return null;
+  return { u: +u, k, i: +i };
+}
 // De a uno por clave también entre procesos: un candado de Postgres (pg_advisory_lock) tomado en una conexión propia y
 // soltado al terminar. lockPool es un Pool aparte, así el trabajo que corre con el candado puesto usa las conexiones de
 // siempre y no se queda esperando una que tiene tomada un candado. Si la conexión se corta, Postgres suelta el candado.
@@ -344,4 +388,4 @@ function makeLock(lockPool) {
   lock.try = (key, fn) => hold(key, fn, true); // si otro proceso lo tiene, no espera: → { skipped: true }
   return lock;
 }
-module.exports = { makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { weekOf, cameBack, retention, signAct, readAct, makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };

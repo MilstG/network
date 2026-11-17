@@ -391,6 +391,19 @@ function communityBlock(A) {
     <div class="row"><span class="grow"><label for="xc-max">${__('Lugares')}</label><input id="xc-max" type="number" min="2" max="500" value="100"></span><span class="grow"><label for="xc-days">${__('Días que sirve')}</label><input id="xc-days" type="number" min="1" max="90" value="30"></span></div>
     <button class="btn primary" data-act="xcomnew">${__('Crear el link de la comunidad')}</button></div>`;
 }
+// ¿Vuelven?: cuántos entran, cuántos volvieron en su semana 1 y 4, en qué paso de la guía quedaron y cómo les llegan los avisos
+const GUIDE_STEP = () => ({ agenda: __('traer su agenda'), cercanos: __('completar a 3 cercanos'), encuentro: __('contar un encuentro') });
+function retentionCard(A) {
+  const R = A.retention; if (!R || !R.users) return '';
+  const of = (w) => (w.of ? __('{0} de {1}', w.yes, w.of) : '—'); const stat = (v, l) => `<div class="card" style="margin:0"><div class="b">${v}</div><div class="tiny muted">${l}</div></div>`;
+  const left = ['agenda', 'cercanos', 'encuentro'].filter((k) => R.steps[k]).map((k) => `${GUIDE_STEP()[k]}: ${R.steps[k]}`);
+  const noReach = R.reach[''] || 0;
+  return `<div class="section">${__('¿Vuelven?')}</div><div class="card col">
+    <div class="statrow" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:0">${stat(__('{0} de {1}', R.active7, R.users), __('entraron esta semana'))}${stat(of(R.w1), __('volvieron en su semana 1'))}${stat(of(R.w4), __('volvieron en su semana 4'))}</div>
+    <div class="tiny muted" style="line-height:1.45">${__('En los últimos 30 días entraron {0} de {1}.', R.active30, R.users)}${R.never ? ' ' + __('Nunca entraron: {0}.', R.never) : ''} ${__('La semana 1 son los días 1 a 7 desde que creó la cuenta; la 4, los días 22 a 28. Cuenta a quienes ya pasaron esa semana; de las cuentas anteriores a esta medición solo lo que se sabe.')}</div>
+    <div class="small" style="border-top:1px solid var(--line);padding-top:10px"><b>${__('Dónde se quedan en la guía')}</b><div class="tiny muted" style="line-height:1.45">${left.length ? __('Les falta {0}.', left.join(' · ')) : ''} ${__('La terminaron: {0}.', R.steps.listo || 0)}</div></div>
+    <div class="small" style="border-top:1px solid var(--line);padding-top:10px"><b>${__('Cómo les llegan los avisos')}</b><div class="tiny muted" style="line-height:1.45">${__('En el teléfono o la compu: {0} · por mail: {1} · de ninguna forma: {2}.', R.reach.push || 0, R.reach.mail || 0, noReach)}${noReach && !R.mailOn ? ' ' + __('Para que les lleguen por mail, el servidor tiene que poder mandar mails (SMTP_URL y APP_ORIGIN).') : ''}</div></div></div>`;
+}
 function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
   if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
@@ -398,11 +411,12 @@ function vAdmin() {
   let b = header(__('Administración')) + `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">${__('Usuarios')}</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">${__('Privacidad y uso')}</button></div>`;
   if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">${__('Reintentar')}</button>` : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (tab === 'usuarios') {
+    b += retentionCard(A);
     b += `<div class="section">${__('Usan Red · {0}', A.users.length)}</div>`;
     b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ` <span class="tag" style="background:var(--tr-bg);color:var(--tr)">${__('En pausa')}</span>` : ''}
         <div class="tiny muted">${esc(u.email)} · ${C(u.contactId) ? __('su ficha: {0}', esc(C(u.contactId).name)) : __('sin ficha en tu red')}</div>
-        <div class="tiny muted">${plural(u.contacts, __('contacto'), __('contactos'))}${u.privates ? `, ${plural(u.privates, __('privado'), __('privados'))}` : ''} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}</div>
+        <div class="tiny muted">${plural(u.contacts, __('contacto'), __('contactos'))}${u.privates ? `, ${plural(u.privates, __('privado'), __('privados'))}` : ''} · ${u.lastSeen ? (__('entró') + ' ') + (daysSince(String(u.lastSeen).slice(0, 10)) < 1 ? __('hoy') : __('hace {0}', plural(daysSince(String(u.lastSeen).slice(0, 10)), __('día'), __('días')))) : __('todavía no entró')}${u.step && u.step !== 'listo' ? ' · ' + __('en la guía le falta: {0}', GUIDE_STEP()[u.step]) : ''} · ${u.reach === 'push' ? __('recibe avisos') : u.reach === 'mail' ? __('le llegan por mail') : __('no le llegan avisos')}</div>
         ${u.hosted ? `<div class="tiny muted">${__('De una comunidad creada por un miembro: no ves su red')}</div>` : u.hidden ? `<div class="tiny muted">${__('De la comunidad: dejó de mostrarte su red')}</div>` : `${u.community ? `<div class="tiny muted">${__('De la comunidad: te muestra su red, sin nombres. La puede dejar de mostrar.')}</div>` : ''}<div class="tiny muted">${u.names ? __('Te muestra los nombres de sus contactos') : __('No te muestra los nombres de sus contactos')}</div>
         <div class="tiny muted">${u.vig ? __('Te muestra si está en contacto con su gente') : u.vigAsked ? __('No te muestra si está en contacto con su gente') : __('Todavía no eligió si te muestra si está en contacto')}</div>`}
         <div class="tiny muted">${__('Aceptó el aviso el {0} · IA este mes: {1} de {2} · {3}', fmtDate(String(u.acceptedAt || '').slice(0, 10)), u.usage.counted, cap, money(u.usage))}</div></div>
