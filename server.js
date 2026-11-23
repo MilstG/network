@@ -1505,6 +1505,9 @@ async function bumpAgent(add) {
   await setSetting('agentStats', st);
 }
 const sumUsage = (rows) => rows.reduce((a, r) => ({ calls: a.calls + r.calls, counted: a.counted + (r.bg ? 0 : r.calls), tokens: a.tokens + r.tin + r.tout + r.cr + r.cw, cost: a.cost + (r.cost || 0), unpriced: a.unpriced || r.cost == null }), { calls: 0, counted: 0, tokens: 0, cost: 0, unpriced: false });
+// Las conexiones MCP de una red: sus tokens con alcance "mcp", cuándo se usaron, cuánto y desde qué app
+const mcpConnections = (uid) => runAs(uid, async () => (await pool.query(`SELECT id, data, created_at FROM items WHERE kind='apitoken' AND data->>'scope'='mcp' ORDER BY id`)).rows
+  .map((r) => ({ id: r.id, createdAt: r.created_at, lastUsed: r.data.lastUsed || null, calls: +r.data.calls || 0, client: r.data.client || '' })));
 app.get('/api/admin', adminOnly, async (req, res, next) => {
   try {
     const users = await allUsers(); const usage = await usageMonth(); const cap = await globalAiCap();
@@ -1527,6 +1530,9 @@ app.get('/api/admin', adminOnly, async (req, res, next) => {
       agent: await (async () => { const t = { asks: 0, proposed: 0, done: 0 }; for (const uid of await tenantIds()) { const st = await runAs(uid, () => getSetting('agentStats')); if (st && st.m === monthKey()) for (const k of Object.keys(t)) t[k] += +st[k] || 0; } return t; })(),
       usage: { mine: sumUsage(usage.filter((r) => r.uid === 0)), members: sumUsage(usage.filter((r) => r.uid !== 0)), total: sumUsage(usage), routes: Object.entries(routes).map(([route, v]) => ({ route, calls: v.calls, tokens: v.tokens, cost: v.cost })).sort((a, b) => b.cost - a.cost || b.tokens - a.tokens) },
       noticeVersion: NOTICE_VERSION, sealed: sealer.on,
+      // quiénes usan Red desde Claude u otra app por MCP: vos y cada cuenta activa
+      mcp: lib.mcpSummary(await Promise.all([{ id: 0, name: (await getSetting('myName')) || '', owner: true }, ...users.filter((u) => u.status === 'active').map((u) => ({ id: u.id, name: u.name, email: u.email }))]
+        .map(async (p) => ({ ...p, connections: await mcpConnections(p.id) })))),
     });
   } catch (e) { next(e); }
 });
@@ -3618,8 +3624,12 @@ app.post(['/mcp', '/mcp/:token'], asTenant(byMcpToken, async (req, res, next) =>
   try {
     if (limited(req, 'mcp', 900, 3600e3)) return res.status(429).json(rpcErr(null, -32000, 'Demasiados pedidos'));
     if (!(await byMcpToken(req))) return res.status(401).set('WWW-Authenticate', 'Bearer').json(rpcErr(null, -32001, 'Token inválido. Creá uno en Red → Resumen → Claude (MCP).'));
-    pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text) WHERE kind='apitoken' AND data->>'hash'=$1`, [sha256(mcpToken(req)), new Date().toISOString()]).catch(() => {});
     const batch = Array.isArray(req.body); const msgs = (batch ? req.body : [req.body]).slice(0, 50);
+    // para Administración: cuándo se usó, cuántas herramientas llamó y desde qué app (la que se presenta al conectarse)
+    const calls = msgs.filter((m) => m && m.method === 'tools/call').length;
+    const hello = msgs.find((m) => m && m.method === 'initialize' && m.params && m.params.clientInfo);
+    const client = hello ? lib.mcpClientLabel(hello.params.clientInfo) : '';
+    pool.query(`UPDATE items SET data = data || jsonb_build_object('lastUsed', $2::text, 'calls', COALESCE((data->>'calls')::int, 0) + $3::int) || CASE WHEN $4::text = '' THEN '{}'::jsonb ELSE jsonb_build_object('client', $4::text) END WHERE kind='apitoken' AND data->>'hash'=$1`, [sha256(mcpToken(req)), new Date().toISOString(), calls, client]).catch(() => {});
     const env = await toolEnv(); const out = [];
     for (const m of msgs) { const r = await mcpMessage(m, env); if (r) out.push(r); }
     if (!out.length) return res.status(202).end();

@@ -279,3 +279,20 @@ test('un toque desde el aviso: el link firmado dice de quién es y qué hace, y 
   assert.strictEqual(lib.readAct('secreto', forged, now), null); // cambiar de quién es rompe la firma
   for (const bad of ['', 'x', tok + 'a', tok.slice(0, -1), null, undefined, 'a.b.c']) assert.strictEqual(lib.readAct('secreto', bad, now), null);
 });
+
+test('conexiones MCP: cuántos y quiénes, desde qué app y cuándo', () => {
+  const now = Date.parse('2026-11-23T12:00:00Z'); const ago = (d) => new Date(now - d * 864e5).toISOString();
+  assert.equal(lib.mcpClientLabel({ name: 'claude-code', version: '2.1' }), 'Claude Code');
+  assert.equal(lib.mcpClientLabel({ name: 'mi-agente', title: 'Mi agente\n' }), 'Mi agente');
+  assert.equal(lib.mcpClientLabel({}), ''); assert.equal(lib.mcpClientLabel(null), '');
+  const s = lib.mcpSummary([
+    { id: 0, name: 'Gus', owner: true, connections: [{ lastUsed: ago(1), calls: 5, client: 'Claude', createdAt: '2026-10-01T00:00:00Z' }, { lastUsed: ago(40), calls: 2, client: 'Claude Code', createdAt: '2026-09-01T00:00:00Z' }] },
+    { id: 3, name: 'Ana', connections: [{ lastUsed: ago(10), calls: 1, client: '', createdAt: '2026-11-01T00:00:00Z' }] },
+    { id: 4, name: 'Beto', connections: [{ lastUsed: null, calls: 0, client: 'Claude', createdAt: '2026-11-20T00:00:00Z' }] },
+    { id: 5, name: 'Caro', connections: [] },
+  ], now);
+  assert.deepEqual([s.people, s.connected, s.active7, s.active30, s.calls], [4, 3, 1, 2, 8]);
+  assert.deepEqual(s.rows.map((r) => r.name), ['Gus', 'Ana', 'Beto'], 'lo más reciente primero; quien nunca la usó, al final');
+  assert.deepEqual(s.rows[0], { id: 0, name: 'Gus', email: '', owner: true, tokens: 2, lastUsed: ago(1), calls: 7, clients: ['Claude', 'Claude Code'], since: '2026-09-01T00:00:00.000Z' });
+  assert.deepEqual(s.rows[1].clients, []);
+});
