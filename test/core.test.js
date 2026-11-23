@@ -779,3 +779,21 @@ test('rubroSpell: la forma mejor escrita, y entre esas la más usada', () => {
   assert.equal(K.rubroSpell(new Map([['Biotech', 2], ['BioTech', 3]])), 'BioTech');
   assert.equal(K.rubroSpell(new Map()), '');
 });
+
+test('rubroFamiliesClean: familias de rubros que usás, sin repetir y con nombre canónico', () => {
+  const known = ['Pintura', 'Música', 'musico', 'Arte', 'Abogacía', 'Contabilidad', 'Marketing'];
+  const alias = { musico: 'Música', musica: 'Música' };
+  const out = { families: [
+    { name: 'arte', members: ['Pintura', 'Músico', 'Arte', 'Escultura'], why: 'expresiones artísticas' }, // "Arte" ya existe: se usa tal cual y no entra como miembro
+    { name: 'Servicios profesionales', members: ['Abogacía', 'Contabilidad'], why: '' },
+    { name: 'Comercial', members: ['Marketing'] }, // uno solo y la familia no existe: no hay nada que juntar
+    { name: 'Otra', members: ['Pintura', 'Marketing'] }, // Pintura ya está en otra familia
+    null, { name: '', members: ['Pintura', 'Música'] },
+  ] };
+  assert.deepEqual(K.rubroFamiliesClean(out, known, alias), [
+    { name: 'Arte', members: ['Pintura', 'Música'], why: 'expresiones artísticas' },
+    { name: 'Servicios profesionales', members: ['Abogacía', 'Contabilidad'], why: '' },
+  ]);
+  assert.deepEqual(K.rubroFamiliesClean({ families: [{ name: 'Arte', members: ['Pintura'] }] }, known), [{ name: 'Arte', members: ['Pintura'], why: '' }], 'si la familia ya es un rubro tuyo, alcanza con uno');
+  assert.deepEqual(K.rubroFamiliesClean(null, known), []);
+});

@@ -197,10 +197,69 @@ const rubrosNew = (names) => { const R = rubroNames(); return names.some((n) => 
 async function unifyRubros() {
   if (!S.ai || S.offline) return;
   try {
-    const r = await api('POST', '/api/ai/rubros', {}); const m = (r && r.map) || {};
-    if (JSON.stringify(m) === JSON.stringify(S.data.settings.rubroAlias || {})) return;
-    S.data.settings.rubroAlias = m; invalidate(); if (!S.dirty && $sheet.classList.contains('hidden')) render();
+    const r = await api('POST', '/api/ai/rubros', {}); const m = (r && r.map) || {}, f = (r && r.fams) || [];
+    if (JSON.stringify([m, f]) === JSON.stringify([S.data.settings.rubroAlias || {}, S.data.settings.rubroFams || []])) return;
+    S.data.settings.rubroAlias = m; S.data.settings.rubroFams = f; invalidate(); if (!S.dirty && $sheet.classList.contains('hidden')) render();
   } catch { /* sin IA o sin red: se agrupa igual por tildes y mayúsculas */ }
+}
+// Rubros parecidos que Claude propone juntar en uno más amplio ("Pintura" y "Música" → "Arte"). De cada uno cuenta la
+// gente que lo tiene de rubro principal y todavía no tiene el amplio. Lo que ya juntaste o dijiste que no, no vuelve.
+let _sup = null;
+function superSugs() {
+  if (_sup) return _sup; const st = S.data.settings || {}; const no = new Set(st.superNo || []);
+  const prim = S.data.contacts.map((c) => { const r = rubrosOf(c); return { id: c.id, p: r[0] ? K.rubKey(r[0].name) : '', all: new Set(r.map((x) => K.rubKey(x.name))) }; });
+  return (_sup = (st.rubroFams || []).filter((f) => f && f.name && !no.has(K.rubKey(f.name))).map((f) => {
+    const name = rubroName(f.name); const nk = K.rubKey(name);
+    const members = (f.members || []).map((m) => { const n = rubroName(m); const mk = K.rubKey(n); return { name: n, ids: prim.filter((x) => x.p === mk && !x.all.has(nk)).map((x) => x.id) }; }).filter((m) => m.ids.length && K.rubKey(m.name) !== nk);
+    const exists = prim.some((x) => x.all.has(nk));
+    return { name, why: f.why || '', members, exists, n: members.reduce((a, m) => a + m.ids.length, 0) };
+  }).filter((f) => f.members.length >= (f.exists ? 1 : 2) && f.n >= 2));
+}
+const andList = (xs) => (xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' ' + __('y') + ' ' + xs[xs.length - 1]); // "A, B y C"
+const superLine = (f) => `<span class="sup-from">${f.members.map((m) => `<span class="tag sup-chip"><span class="dot" style="background:${rubroColor(m.name)}"></span>${esc(m.name)} <span class="muted">${m.ids.length}</span></span>`).join('')}</span><span class="sup-arrow" aria-hidden="true">→</span><span class="tag sup-to">${esc(f.name)}</span>`;
+function superCard(f, i) {
+  return `<div class="card col sup-card" style="gap:10px"><div class="sup-line">${superLine(f)}</div>${f.why ? `<div class="tiny muted" style="line-height:1.4">${esc(f.why)}</div>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm primary" data-act="supopen" data-i="${i}">${__('Juntar en {0}', esc(f.name))}</button><button class="btn sm" data-act="superno" data-v="${esc(f.name)}">${__('Ahora no')}</button></div></div>`;
+}
+function sheetSuper(i) {
+  const f = superSugs()[+i]; if (!f) return;
+  openSheet(`<h2>${__('Juntar en un grupo más amplio')}</h2><p class="sub">${f.why ? esc(f.why) + '. ' : ''}${__('Así tu mapa y tus grupos quedan más ordenados.')}</p>
+  <form id="fsuper" data-i="${i}"><label for="sp-name">${__('Nombre del grupo')}</label><input id="sp-name" data-rubsug autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" required maxlength="80" value="${esc(f.name)}">
+  <label>${__('Qué rubros entran')}</label><div class="col" style="gap:0">${f.members.map((m, j) => `<label class="check sp-row"><input type="checkbox" class="sp-m" value="${j}" checked><span class="grow"><span class="dot" style="background:${rubroColor(m.name)};margin-right:6px"></span>${esc(m.name)}</span><span class="tiny muted">${__('{0} persona{1}', m.ids.length, m.ids.length === 1 ? '' : 's')}</span></label>`).join('')}</div>
+  <div class="answer small" id="sp-sum" style="margin-top:12px;line-height:1.45"></div>
+  <button type="submit" class="btn primary full" style="margin-top:14px">${__('Juntar')}</button><button type="button" class="btn full" style="margin-top:8px" data-act="superno" data-v="${esc(f.name)}">${__('No, gracias')}</button></form>`);
+  superSum();
+}
+function superSum() {
+  const fm = document.getElementById('fsuper'); const out = document.getElementById('sp-sum'); if (!fm || !out) return; const f = superSugs()[+fm.dataset.i]; if (!f) return;
+  const on = [...fm.querySelectorAll('.sp-m:checked')].map((x) => f.members[+x.value]); const n = on.reduce((a, m) => a + m.ids.length, 0); const name = document.getElementById('sp-name').value.trim() || f.name;
+  out.innerHTML = on.length ? __('<b>{0}</b> pasa a ser el rubro principal de {1} persona{2}. {3} queda{4} como su segundo rubro: no se pierde nada.', esc(name), n, n === 1 ? '' : 's', andList(on.map((m) => '<b>' + esc(m.name) + '</b>')), on.length > 1 ? 'n' : '') : __('Elegí al menos un rubro.');
+  fm.querySelector('button[type=submit]').disabled = !on.length;
+}
+async function superApply(fm) {
+  const f = superSugs()[+fm.dataset.i]; if (!f) return closeSheet();
+  const name = snapRubro(document.getElementById('sp-name').value) || f.name;
+  const ids = [...new Set([...fm.querySelectorAll('.sp-m:checked')].flatMap((x) => f.members[+x.value].ids))]; if (!ids.length) return;
+  const put = (r) => { (r.updated || []).forEach((u) => { const c = C(u.id); if (c) Object.assign(c, u); }); invalidate(); };
+  put(await api('POST', '/api/contacts/bulk-update', { ids, rubroFirst: name }));
+  closeSheet(); render();
+  toast(__('{0} ahora agrupa a {1} persona{2}', name, ids.length, ids.length === 1 ? '' : 's'), { label: __('Deshacer'), fn: async () => { put(await api('POST', '/api/contacts/bulk-update', { ids, rubroUnfirst: name })); render(); } });
+}
+function superNo(name) {
+  const st = S.data.settings; st.superNo = [...new Set([...(st.superNo || []), K.rubKey(name)])]; invalidate();
+  api('PUT', '/api/settings', { superNo: st.superNo }).catch(() => {}); closeSheet(); render();
+  toast(__('Listo, no te lo vuelvo a sugerir'), { label: __('Deshacer'), fn: () => { st.superNo = st.superNo.filter((x) => x !== K.rubKey(name)); invalidate(); api('PUT', '/api/settings', { superNo: st.superNo }).catch(() => {}); render(); } });
+}
+// Mientras cargás o editás a alguien: un rubro nuevo que parece uno que ya tenés escrito de otra forma se avisa abajo del
+// campo, con un toque para usar el tuyo. Lo decide Claude (los sinónimos sueltos juntarían rubros vecinos).
+async function rubroSameHint(inp) {
+  const wrap = inp.closest('.rub-row') || inp; const old = wrap.nextElementSibling?.classList.contains('rb-hint') ? wrap.nextElementSibling : null; if (old) old.remove();
+  const v = inp.value.trim(); if (!v || !rubrosNew([v])) return;
+  if (!S.ai || S.offline || !rubroStats().length) return; // sin IA, lo escrito distinto (tildes, mayúsculas) ya se junta al guardar
+  const same = await api('POST', '/api/ai/rubro-same', { name: v }).then((r) => (r && r.same) || '').catch(() => '');
+  if (!same || !inp.isConnected || inp.value.trim() !== v || K.rubKey(same) === K.rubKey(v)) return;
+  wrap.insertAdjacentHTML('afterend', `<div class="rb-hint tiny" role="status"><span>${__('¿Es lo mismo que <b>{0}</b>? Así ya está en tu red.', esc(same))}</span><button type="button" class="btn sm" data-act="rbsame" data-v="${esc(same)}">${__('Usar {0}', esc(same))}</button></div>`);
+  const h = wrap.nextElementSibling; h._inp = inp;
 }
 // rubrosOf arma sectores (mapa, colores, grupos): solo los que tienen rubro. jobsOf suma los que tienen solo un rol
 // (un cargo importado sin empresa): para buscar, mostrar y editar, no para dibujar sectores.
@@ -254,7 +313,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; _cs = null; _rn = null; }
+function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; _cs = null; _rn = null; _sup = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -959,6 +1018,7 @@ function vRed() {
   const fu = followups().length;
   if (fu) b += `<button class="banner" data-go="conectar">${__('<b>{0}</b> intro{1} resultado: ¿{2} fruto? →', fu, fu > 1 ? __('s esperan') : (' ' + __('espera')), fu > 1 ? __('dieron') : __('dio'))}</button>`;
   if (inbox) b += `<button class="banner" data-go="bandeja">${__('<b>{0}</b> encuentro{1} o chat{2} para registrar →', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '')}</button>`;
+  { const sp = superSugs(); if (sp.length) b += `<button class="banner" data-act="supopen" data-i="0">${__('Ordená tu mapa: juntá <b>{0}</b> en <b>{1}</b>{2} →', andList(sp[0].members.map((m) => esc(m.name))), esc(sp[0].name), sp.length > 1 ? ' ' + __('(y {0} idea{1} más en Dinámicas)', sp.length - 1, sp.length > 2 ? 's' : '') : '')}</button>`; }
   const bd = K.upcomingBirthdays(S.data.contacts, today(), 14);
   if (bd.length) b += `<div class="card"><div class="tiny muted" style="margin-bottom:6px">${__('Cumpleaños')}</div><div class="tags">${bd.slice(0, 6).map((x) => `<span class="person clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}${esc(firstName(x.c.name))} <span class="muted">· ${x.inDays === 0 ? `<b style="color:var(--amber)">${__('hoy</b>')}` : x.inDays === 1 ? __('mañana') : __('en {0}d', x.inDays)}</span></span>`).join('')}</div></div>`;
   if (S.data.digest?.text) b += `<button class="card clickable" style="width:100%;text-align:left;color:inherit" data-go="resumen"><div class="tiny muted">${__('Tu semana')}</div><div class="small" style="color:var(--tx2);line-height:1.45;margin-top:4px">${esc(S.data.digest.text.slice(0, 200))}${S.data.digest.text.length > 200 ? '…' : ''}</div></button>`;
@@ -1560,6 +1620,7 @@ function vDin() {
     rs.forEach(([name]) => { const p = P.get(name); svg += haloText(p.x, p.y + p.r + 13, name.length > 20 ? name.slice(0, 19) + '…' : name, labelCol(rubroColor(name)), 10.5); });
     b += svg + `</svg><p class="tiny muted" style="margin:0 0 8px">${__('Grosor de cada línea = vínculos que cruzan esos dos grupos. Un contacto multi-rubro cuenta en cada grupo.')}</p>`;
   }
+  { const sp = superSugs(); if (sp.length) b += `<div class="section">${__('Grupos que podrías juntar')}</div>` + sp.map(superCard).join(''); }
   const insights = [];
   const gaps = [];
   rs.forEach(([x, cx], i) => rs.slice(i + 1).forEach(([y, cy]) => { if (cx >= 2 && cy >= 2 && !cross.get([x, y].sort().join('|'))) gaps.push([x, y]); }));
@@ -2336,6 +2397,8 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'att-q') { const q = norm(e.target.value); document.querySelectorAll('.att-row').forEach((r) => { r.style.display = !q || r.dataset.n.includes(q) ? '' : 'none'; }); }
 });
 document.addEventListener('change', (e) => {
+  if (e.target.classList.contains('sp-m')) return superSum();
+  if (e.target.matches('.rb-n, #pf-rub')) { rubroSameHint(e.target); return; }
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; impRefresh(false); return; }
   if (e.target.id === 'peer-file' && e.target.files[0]) { e.target.files[0].text().then(importPeer).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.id === 'wa-file' && e.target.files.length) { Promise.all([...e.target.files].map((f) => f.text().then((t) => ({ t, name: f.name })))).then((fs) => fs.forEach((f) => waRead(f.t, f.name))).catch(() => toast(__('No pude leer el archivo'))); return; }
@@ -2375,9 +2438,10 @@ function rsPlace() {
 }
 function rsPick(i) {
   const x = RS.list[i]; const inp = RS.inp; if (!x || !inp) return;
-  inp.value = x.name; if (inp.closest('#fc')) S.dirty = true; rsClose();
+  inp.value = x.name; if (inp.closest('#fc')) S.dirty = true; rsClose(); if (inp.id === 'sp-name') superSum();
+  const h = (inp.closest('.rub-row') || inp).nextElementSibling; if (h?.classList.contains('rb-hint')) h.remove(); // eligió uno que ya existe
 }
-document.addEventListener('input', (e) => { if (e.target.matches?.('[data-rubsug]')) { RS.hi = -1; rsDraw(e.target); } });
+document.addEventListener('input', (e) => { if (e.target.matches?.('[data-rubsug]')) { RS.hi = -1; rsDraw(e.target); if (e.target.id === 'sp-name') superSum(); } });
 document.addEventListener('keydown', (e) => {
   if (!RS.el || e.target !== RS.inp) return; const n = RS.list.length;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); RS.hi = e.key === 'ArrowDown' ? (RS.hi + 1) % n : RS.hi <= 0 ? n - 1 : RS.hi - 1; rsDraw(e.target); }
@@ -3927,6 +3991,9 @@ document.addEventListener('click', async (e) => {
     case 'cpdel': return cpSet(d.cp, cpVal(d.cp).filter((x) => x !== +d.id), false);
     case 'vcontact': return sheetVoiceContact(!!d.mic);
     case 'vcmic': return toggleMic(document.getElementById('vc-mic'), document.getElementById('vc-text'));
+    case 'supopen': return sheetSuper(d.i);
+    case 'superno': return superNo(d.v);
+    case 'rbsame': { const h = el.closest('.rb-hint'); const inp = h?._inp; if (inp) { inp.value = d.v; if (inp.closest('#fc')) S.dirty = true; } h?.remove(); return; }
     case 'addrub': S.dirty = true; document.getElementById('rubs').insertAdjacentHTML('beforeend', rubroRow()); return;
     case 'addmethod': S.dirty = true; document.getElementById('methods').insertAdjacentHTML('beforeend', methodRow()); document.querySelector('#methods .m-row:last-child .m-t').focus(); return;
     case 'rmmethod': S.dirty = true; el.closest('.m-row').remove(); return;
@@ -4222,6 +4289,7 @@ document.addEventListener('submit', async (e) => {
   if (e.target.id === 'fquest' || e.target.id === 'fprolink') return; // PRO: los atiende pro.js
   e.preventDefault(); const f = e.target; const btn = e.submitter || f.querySelector('button[type=submit]') || f.querySelector('button:not([type=button])');
   await busy(btn, async () => {
+    if (f.id === 'fsuper') return superApply(f);
     if (f.id === 'fwho') { const q = document.getElementById('w-q').value.trim(); if (!q) { document.getElementById('w-q').focus(); return; } whoStart(q); return; }
     if (f.id === 'fforgot') { const em = document.getElementById('fem').value.trim(); if (!em) { document.getElementById('fem').focus(); return; } const r = await api('POST', '/api/public/forgot', { email: em }); renderForgot(em, r); return; }
     if (f.id === 'flogin') { await api('POST', '/api/login', { email: (document.getElementById('em')?.value || '').trim(), password: document.getElementById('pw').value }); await boot(); return; }

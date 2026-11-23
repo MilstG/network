@@ -1973,9 +1973,11 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples', 'rubroAlias']); // de una sola consulta
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples', 'rubroAlias', 'superNo']); // de una sola consulta
     out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, mailNotif: st.mailNotif !== false, mailOn: (await mailReady()) && !!(await ownEmail(uidNow())), requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
     out.settings.rubroAlias = (st.rubroAlias && st.rubroAlias.map) || {}; // el mismo rubro escrito distinto → un solo nombre
+    out.settings.rubroFams = (st.rubroAlias && st.rubroAlias.fams) || []; // rubros parecidos que se podrían juntar en uno más amplio
+    out.settings.superNo = st.superNo || [];
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -2266,6 +2268,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('cadences' in req.body) { const c = req.body.cadences && typeof req.body.cadences === 'object' ? req.body.cadences : {}; await setSetting('cadences', Object.fromEntries([1, 2, 3, 4, 5].map((k) => [k, core.cadenceDays(c[k])]).filter((x) => x[1]))); }
     if ('shareStats' in req.body) { await setSetting('shareStats', req.body.shareStats === true); collCache.at = 0; }
     if (Array.isArray(req.body.sugLog)) await setSetting('sugLog', req.body.sugLog.filter((x) => x && /^\d+-\d+$/.test(String(x.k)) && DAY_RE.test(x.d) && DAY_RE.test(x.l)).slice(-200).map((x) => ({ k: String(x.k), d: x.d, l: x.l, n: Math.min(999, Math.max(1, Math.round(+x.n) || 1)), sig: cleanSig(x.sig) })));
+    if (Array.isArray(req.body.superNo)) await setSetting('superNo', [...new Set(req.body.superNo.map((x) => core.rubKey(x)).filter(Boolean))].slice(-200)); // familias de rubros que no quisiste juntar
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -2350,11 +2353,14 @@ app.post('/api/contacts/bulk-update', async (req, res, next) => {
       if (b.quiet != null) d.quiet = !!b.quiet;
       if (b.city != null) d.city = String(b.city).trim().slice(0, 80);
       if (b.country != null) d.country = String(b.country).trim().slice(0, 80);
+      // juntar en un rubro más amplio: pasa a ser el principal y el que tenía queda segundo; deshacer lo saca si sigue primero
+      if (b.rubroFirst) { const n = String(b.rubroFirst).replace(/\s+/g, ' ').trim().slice(0, 80); const rs = Array.isArray(d.rubros) ? d.rubros : []; if (n && !rs.some((x) => x && core.rubKey(x.name) === core.rubKey(n))) d.rubros = [{ name: n, role: '' }, ...rs].slice(0, 8); }
+      if (b.rubroUnfirst) { const rs = Array.isArray(d.rubros) ? d.rubros : []; if (rs[0] && core.rubKey(rs[0].name) === core.rubKey(b.rubroUnfirst) && !rs[0].role) d.rubros = rs.slice(1); }
       return [r.id, d];
     });
     const { rows: u } = ch.length ? await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1])))]) : { rows: [] };
     const out = u.map(row);
-    if (b.addTag || b.removeTag || b.private != null) scheduleTagging();
+    if (b.addTag || b.removeTag || b.private != null || b.rubroFirst || b.rubroUnfirst) scheduleTagging();
     res.json({ updated: out });
   } catch (e) { next(e); }
 });
@@ -2707,6 +2713,7 @@ async function tagContacts(force = false, bg = true) {
 // Sin tildes ni mayúsculas ya se agrupan solos (core.rubKey). Lo demás (plurales, errores de tipeo, otro idioma, el oficio
 // y su rubro, sinónimos claros) lo decide Claude, solo cuando aparece un nombre que todavía no vio. No se tocan los
 // contactos: se guarda un { clave: canónico } en 'rubroAlias' y la app muestra y agrupa con eso.
+const RUBRO_V = 2; // sube cuando cambia lo que se le pide a Claude: todos los rubros se vuelven a mirar
 const RUBRO_SYS = SYS_BASE + ' Tu tarea: ordenar los rubros (sectores o categorías de trabajo) de una agenda de contactos.';
 // De a una por usuario: si ya hay una en curso, se espera a que termine y se mira si quedó algo nuevo.
 async function unifyRubros(bg = true) {
@@ -2720,10 +2727,10 @@ async function unifyRubrosNow(bg) {
   const { contact } = await aiData();
   const by = new Map(); // clave → { n, names: Map forma → cantidad }
   contact.forEach((c) => (c.rubros || []).forEach((r) => { const v = String((r && r.name) || '').trim(); const k = core.rubKey(v); if (!k) return; const x = by.get(k) || { n: 0, names: new Map() }; x.n++; x.names.set(v, (x.names.get(v) || 0) + 1); by.set(k, x); }));
-  const prev = (await getSetting('rubroAlias')) || {}; const map = prev.map || {}; const seen = new Set(prev.seen || []);
+  const prev = (await getSetting('rubroAlias')) || {}; const map = prev.map || {}; const fams = prev.fams || []; const seen = new Set(prev.v === RUBRO_V ? prev.seen || [] : []); // otra versión: se vuelve a mirar todo
   const keys = [...by.keys()]; const fresh = keys.filter((k) => !seen.has(k));
-  if (!fresh.length) return map;
-  if (keys.length < 2) { await setSetting('rubroAlias', { map, seen: keys }); return map; }
+  if (!fresh.length) return { map, fams };
+  if (keys.length < 2) { await setSetting('rubroAlias', { v: RUBRO_V, map, fams: [], seen: keys }); return { map, fams: [] }; }
   const top = [...by.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 300).map(([, x]) => [[...x.names.entries()].sort((a, b) => b[1] - a[1])[0][0], x.n]);
   const before = {}; Object.entries(map).forEach(([k, v]) => { if (by.has(k)) (before[v] = before[v] || []).push(top.find(([n]) => core.rubKey(n) === k)?.[0] || k); });
   const prevTxt = Object.entries(before).filter(([, vs]) => vs.length > 1).map(([v, vs]) => `- ${v}: ${vs.join(', ')}`).join('\n');
@@ -2733,12 +2740,32 @@ ${prevTxt ? `\nGrupos que ya armaste antes (mantenelos y mantené su nombre, sal
 Agrupá los que son EL MISMO rubro escrito distinto: errores de tipeo, singular y plural, masculino y femenino, abreviaturas, en otro idioma ("Music" = "Música"), el oficio y su rubro ("Abogado" = "Abogacía", "Músico" = "Música") y sinónimos claros ("Abogacía" = "Legal", "Inmobiliaria" = "Real estate").
 NO juntes rubros distintos aunque sean vecinos o uno incluya al otro: "Marketing" y "Ventas", "Salud" y "Psicología", "Tecnología" y "Software", "Finanzas" y "Contabilidad" son rubros distintos. Ante la duda, no los juntes.
 Para cada grupo elegí un nombre: el más claro y bien escrito (con tildes y mayúscula inicial), en lo posible uno de la lista.
-Formato: {"groups": [{"name": "Música", "variants": ["musica", "Músico", "Music"]}]}. Solo grupos de 2 o más; lo que no se junta con nada no va. Las variantes, tal cual aparecen en la lista.`, 2000, { fast: true, effort: 'low', route: 'rubros', bg });
+
+Aparte, "families": rubros DISTINTOS pero del mismo mundo que conviene ver juntos bajo un rubro más amplio, para ordenar la red en menos grupos: "Pintura" y "Música" → "Arte"; "Abogacía" y "Contabilidad" → "Servicios profesionales". Solo cuando la familia es evidente y suma claridad: de 2 a 6 rubros cada una, como mucho 5 familias, cada rubro en una sola. Si el nombre amplio ya está en la lista, usalo tal cual (y puede tener un solo rubro adentro). En "why", en pocas palabras, qué tienen en común.
+
+Formato: {"groups": [{"name": "Música", "variants": ["musica", "Músico", "Music"]}], "families": [{"name": "Arte", "members": ["Pintura", "Música"], "why": "expresiones artísticas"}]}. En groups, solo grupos de 2 o más; lo que no se junta con nada no va. Las variantes y los miembros, tal cual aparecen en la lista.`, 2500, { fast: true, effort: 'low', route: 'rubros', bg });
   const next = core.rubroAliasClean(out, top.map(([n]) => n));
-  await setSetting('rubroAlias', { map: next, seen: [...new Set([...keys, ...seen])].slice(-3000) });
-  return next;
+  const nextFams = core.rubroFamiliesClean(out, top.map(([n]) => n), next);
+  await setSetting('rubroAlias', { v: RUBRO_V, map: next, fams: nextFams, seen: [...new Set([...keys, ...seen])].slice(-3000) });
+  return { map: next, fams: nextFams };
 }
-app.post('/api/ai/rubros', async (req, res, next) => { try { const map = await unifyRubros(); res.json({ map: map || ((await getSetting('rubroAlias')) || {}).map || {} }); } catch (e) { next(e); } });
+app.post('/api/ai/rubros', async (req, res, next) => { try { const r = (await unifyRubros()) || (await getSetting('rubroAlias')) || {}; res.json({ map: r.map || {}, fams: r.fams || [] }); } catch (e) { next(e); } });
+// Mientras cargás o editás a alguien: ¿el rubro que escribiste es uno que ya tenés escrito de otra forma? → { same: nombre | '' }
+app.post('/api/ai/rubro-same', async (req, res, next) => {
+  try {
+    const name = String(req.body.name || '').replace(/\s+/g, ' ').trim().slice(0, 80); const k = core.rubKey(name); if (!k) return res.json({ same: '' });
+    const { contact } = await aiData(); const alias = ((await getSetting('rubroAlias')) || {}).map || {};
+    const cnt = new Map(); contact.forEach((c) => (c.rubros || []).forEach((r) => { const v = String((r && r.name) || '').trim(); const rk = core.rubKey(v); if (!rk) return; const cn = alias[rk] || v; cnt.set(core.rubKey(cn), [cn, ((cnt.get(core.rubKey(cn)) || [])[1] || 0) + 1]); }));
+    if (cnt.has(k) || alias[k]) return res.json({ same: alias[k] || cnt.get(k)[0] });
+    const list = [...cnt.values()].sort((a, b) => b[1] - a[1]).slice(0, 200).map((x) => x[0]); if (!list.length) return res.json({ same: '' });
+    const out = await claudeJson(RUBRO_SYS, `Rubros que ya usa: ${list.join(' · ')}
+Escribió un rubro nuevo: «${name}»
+¿Es EL MISMO que alguno de la lista, escrito distinto (error de tipeo, singular o plural, masculino o femenino, abreviatura, otro idioma, el oficio y su rubro, un sinónimo claro)? Rubros vecinos o más amplios NO cuentan ("Ventas" no es "Marketing"; "Pintura" no es "Arte"). Ante la duda, no.
+Formato: {"same": "el de la lista, tal cual" o ""}`, 200, { fast: true, effort: 'low', route: 'rubros', memo: 7 });
+    const same = list.find((x) => core.rubKey(x) === core.rubKey(String(out.same || ''))) || '';
+    res.json({ same });
+  } catch (e) { next(e); }
+});
 app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force && isAdmin(), false) }); } catch (e) { next(e); } }); // re-etiquetar todo: solo el dueño
 
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---

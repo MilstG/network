@@ -725,6 +725,23 @@
     });
     return map;
   }
+  // Familias de rubros que Claude propone juntar bajo uno más amplio ({families: [{name, members, why}]}): "Pintura" y
+  // "Música" → "Arte". Los miembros tienen que ser rubros que usás (por su nombre canónico, alias: { clave: canónico }),
+  // distintos de la familia y sin repetirse entre familias. Hacen falta dos, o uno si la familia ya es un rubro tuyo.
+  function rubroFamiliesClean(out, known, alias = {}) {
+    const s = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const canon = (n) => alias[rubKey(n)] || n;
+    const byKey = new Map(); (known || []).forEach((n) => { const c = s(canon(n), 60); const k = rubKey(c); if (k && !byKey.has(k)) byKey.set(k, c); });
+    const used = new Set(); const fams = [];
+    ((out && Array.isArray(out.families) && out.families) || []).slice(0, 20).forEach((f) => {
+      const name = s(f && f.name, 60); const nk = rubKey(name); if (!nk || used.has(nk)) return;
+      const ms = [...new Set(((Array.isArray(f.members) && f.members) || []).map((m) => rubKey(canon(String(m || '')))))].filter((k) => byKey.has(k) && k !== nk && !used.has(k));
+      if (ms.length < (byKey.has(nk) ? 1 : 2)) return;
+      [nk, ...ms].forEach((k) => used.add(k));
+      fams.push({ name: byKey.get(nk) || name, members: ms.map((k) => byKey.get(k)), why: s(f.why, 160) });
+    });
+    return fams.slice(0, 8);
+  }
   // De las formas en que escribiste un rubro, la que se muestra: la mejor escrita (con tildes y mayúscula inicial, sin
   // gritar) y, entre esas, la más usada. Si es un genérico conocido, también cuenta su forma: "musica" se ve "Música".
   // forms: Map forma → cantidad (todas de la misma clave).
@@ -1460,5 +1477,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroFamiliesClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
