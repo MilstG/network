@@ -137,6 +137,43 @@ test('escribir: contacto, encuentro, pendiente, pedido, intro, vínculo y favor'
   await runTool('anotar_favor', { contacto_id: 1, direccion: 'recibi', descripcion: 'me presentó al banco' }, env); assert.strictEqual(env.d.favor[0].dir, 'recibi');
 });
 
+test('crear_contactos: muchos de una vez, saltea los que ya están y dice por qué', async () => {
+  const env = envOf();
+  const r = await runTool('crear_contactos', { contactos: [
+    { nombre: 'Fede Fintech', rol: 'founder', rubro: 'Fintech', email: 'fede@pagos.com', telefono: '+54 9 11 4444 1234', lista: 'evento fintech', presentado_por: 1 },
+    { nombre: 'Gabi Legal', rol: 'abogada', busca: 'clientes pyme' },
+    { nombre: 'ana abre' }, // ya existe por nombre
+    { nombre: 'Otra Ana', whatsapp: '+54 11 5555-0001' }, // ya existe por teléfono
+    { nombre: 'fede fintech' }, // repetido en la lista
+    { rol: 'sin nombre' },
+    { nombre: 'Hugo', presentado_por: 999 },
+  ] }, env);
+  assert.ok(!r.error, r.error);
+  assert.match(r.text, /^Creados 2: Fede Fintech \(#\d+\), Gabi Legal \(#\d+\)\. Salteados 5:/);
+  assert.match(r.text, /ana abre: ya existe Ana Abre \(#1\)/); assert.match(r.text, /Otra Ana: ya existe Ana Abre \(#1\)/);
+  assert.match(r.text, /fede fintech: repetido en la lista/); assert.match(r.text, /#6 de la lista: sin nombre/); assert.match(r.text, /Hugo: No hay ningún contacto con id 999/);
+  const fede = env.d.contact.find((c) => c.name === 'Fede Fintech');
+  assert.deepStrictEqual(fede.methods, [{ type: 'phone', value: '+54 9 11 4444 1234' }, { type: 'email', value: 'fede@pagos.com' }]);
+  assert.deepStrictEqual(fede.tags, ['evento fintech']); assert.strictEqual(fede.introducedBy, 1);
+  assert.ok(env.d.relation.some((x) => x.a === fede.id && x.b === 1));
+  assert.strictEqual(env.d.contact.find((c) => c.name === 'Gabi Legal').seeksAt, '2026-11-11');
+  assert.doesNotMatch((await runTool('ver_contacto', { id: fede.id }, env)).text, /pagos\.com|4444/, 'lo cargado no se lee');
+  // otra persona con el mismo nombre, si se pide; por mail se saltea igual
+  const again = await runTool('crear_contactos', { contactos: [{ nombre: 'Gabi Legal' }, { nombre: 'Fede F.', email: 'FEDE@pagos.com' }], crear_aunque_exista: true }, env);
+  assert.match(again.text, /^Creados 1: Gabi Legal/); assert.match(again.text, /Fede F\.: ya existe Fede Fintech/);
+  assert.match((await runTool('crear_contactos', { contactos: [{ nombre: 'Ana Abre' }] }, env)).error, /No se creó ninguno\. Ana Abre: ya existe/);
+  assert.match((await runTool('crear_contactos', { contactos: Array.from({ length: 101 }, (_, i) => ({ nombre: 'P' + i })) }, env)).error, /máximo es 100/);
+  assert.match((await runTool('crear_contactos', { contactos: [] }, env)).error, /al menos una/);
+});
+
+test('crear_contactos: en seco no escribe y el renglón resume', async () => {
+  const env = envOf({ dry: true, pending: new Map() }); const before = JSON.stringify(env.d);
+  const input = { contactos: ['Ia', 'Juli', 'Kevin', 'Lara', 'Mora'].map((nombre) => ({ nombre })) };
+  assert.match((await runTool('crear_contactos', input, env)).text, /^Listos para crear 5: Ia, Juli/);
+  assert.strictEqual(JSON.stringify(env.d), before);
+  assert.strictEqual(await describe('crear_contactos', input, env), 'Crear 5 contactos: Ia, Juli, Kevin, Lara…');
+});
+
 test('propuestas: en seco no escribe y las referencias se resuelven al confirmar', async () => {
   const env = envOf({ dry: true, pending: new Map() }); const before = JSON.stringify(env.d);
   const r = await runTool('crear_contacto', { nombre: 'Eva Futura' }, env); assert.strictEqual(r.name, 'Eva Futura'); env.pending.set('a1', r.name);

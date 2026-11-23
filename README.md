@@ -390,9 +390,11 @@ Red tiene un conector [MCP](https://modelcontextprotocol.io): la conectás una v
 2. **App de Claude (web, escritorio, teléfono):** Configuración → Conectores → Agregar conector personalizado → pegá la dirección. No hay que completar OAuth.
 3. **Claude Code:** `claude mcp add --transport http red https://tu-red…/mcp/red_…` (o `https://tu-red…/mcp` con el header `Authorization: Bearer red_…`).
 
-Qué puede hacer: las mismas herramientas que el copiloto. Leer (buscar contactos, ver una ficha, qué hay para hoy, listar pendientes, pedidos, intros, ideas, encuentros, objetivos, viajes y eventos, cómo llegar a alguien) y escribir (crear o actualizar contactos, registrar encuentros, pendientes, pedidos, intros, vínculos, favores, ritmo). Acá las acciones se ejecutan cuando Claude las llama: quien te pide permiso es la app de Claude. No hay ninguna herramienta que borre.
+Qué puede hacer: las mismas herramientas que el copiloto. Leer (buscar contactos, ver una ficha, qué hay para hoy, listar pendientes, pedidos, intros, ideas, encuentros, objetivos, viajes y eventos, cómo llegar a alguien) y escribir (crear contactos de a uno o de a muchos, actualizarlos, registrar encuentros, pendientes, pedidos, intros, vínculos, favores, ritmo). Acá las acciones se ejecutan cuando Claude las llama: quien te pide permiso es la app de Claude. No hay ninguna herramienta que borre.
 
-Qué no ve: los contactos privados, ni teléfonos ni mails de nadie, y tus notas solo si las compartís con Claude (Ajustes → IA y privacidad).
+**Cargar muchos de una vez:** `crear_contactos` recibe hasta 100 personas por llamada (`{"contactos": [{"nombre": "…", "rol": "…", "email": "…"}, …]}`), con los mismos campos que `crear_contacto` (los dos aceptan teléfono, WhatsApp, mail, LinkedIn y una lista). No frena por una que falle: crea las que puede y contesta cuáles salteó y por qué (sin nombre, repetida en la lista, o ya hay alguien con ese nombre, teléfono o mail). Sirve para "cargá a los 40 de esta planilla del evento"; para una agenda entera, la importación de la app.
+
+Qué no ve: los contactos privados, ni teléfonos ni mails de nadie (se pueden cargar al crear, pero no se leen), y tus notas solo si las compartís con Claude (Ajustes → IA y privacidad).
 
 La dirección es la llave: quien la tenga puede leer y cambiar tu red. Se revoca desde el mismo lugar. Los tokens de los atajos de Siri y mail no sirven para esto (solo pueden dejar cosas en la bandeja), y cada invitado conecta su propia red con su propio token.
 
