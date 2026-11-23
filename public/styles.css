@@ -353,3 +353,7 @@ body.touring{overflow:hidden}
 .imp-bar{position:sticky;bottom:calc(80px + var(--safe-b));z-index:5;margin-top:12px}
 .imp-bar .btn{box-shadow:0 6px 24px rgba(0,0,0,.25)}
 @media (min-width:900px){.imp-bar{bottom:12px}}
+/* sugerencias de rubro al escribir: flotan sobre la hoja */
+.rs-list{position:fixed;z-index:30;border:1px solid var(--line2);border-radius:12px;background:var(--card);max-height:min(320px,42vh);overflow:auto;padding:4px;overscroll-behavior:contain;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.rs-list .cp-item{min-height:40px;padding:6px 8px}
+.rs-list .tiny{flex:none}

@@ -691,6 +691,57 @@
     for (const g of A.c.keys()) if (B.c.has(g)) return true;
     return false;
   }
+  // ---------- nombres de rubro: el mismo rubro escrito distinto ----------
+  // Clave de un rubro: sin tildes, mayúsculas, signos ni espacios de más. "Música", "musica" y " MÚSICA." son el mismo.
+  const rubKey = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 80);
+  // Rubros genéricos que se sugieren al escribir, además de los que ya usás.
+  const RUBRO_SUGGESTIONS = [__('Tecnología'), __('Software'), __('Diseño'), __('Marketing'), __('Publicidad'), __('Comunicación'), __('Ventas'), __('Comercio'),
+    __('Finanzas'), __('Inversiones'), __('Banca'), __('Seguros'), __('Contabilidad'), __('Legal'), __('Recursos humanos'), __('Consultoría'),
+    __('Educación'), __('Salud'), __('Psicología'), __('Farmacéutica'), __('Belleza y bienestar'), __('Deportes'), __('Gastronomía'), __('Turismo'),
+    __('Hotelería'), __('Eventos'), __('Inmobiliario'), __('Construcción'), __('Arquitectura'), __('Ingeniería'), __('Industria'), __('Logística'),
+    __('Transporte'), __('Automotor'), __('Agro'), __('Energía'), __('Minería'), __('Medio ambiente'), __('Telecomunicaciones'), __('Ciencia e investigación'),
+    __('Música'), __('Arte'), __('Cine y audiovisual'), __('Fotografía'), __('Moda'), __('Medios y periodismo'), __('Editorial'), __('Videojuegos'),
+    __('Emprendimientos'), __('ONG'), __('Gobierno'), __('Política')];
+  // Sugerencias para lo que se va escribiendo: primero los rubros que ya usás (existing: [[nombre, cantidad]] o [nombre]),
+  // después los genéricos. Sin tildes ni mayúsculas ("musi" → "Música"), por el principio del nombre o de una palabra.
+  function rubroSuggest(q, existing = [], { generic = RUBRO_SUGGESTIONS, limit = 8 } = {}) {
+    const k = rubKey(q); if (!k) return [];
+    const rank = (name) => { const n = rubKey(name); if (!n) return -1; if (n === k) return 0; if (n.startsWith(k)) return 1; if (n.split(' ').some((w) => w.startsWith(k))) return 2; return k.length >= 4 && n.includes(k) ? 3 : -1; };
+    const seen = new Set(); const out = [];
+    [...existing.map((x) => (Array.isArray(x) ? x : [x, 1])).map(([name, n]) => ({ name: String(name || '').trim(), n: +n || 1, mine: 1 })), ...generic.map((name) => ({ name, n: 0, mine: 0 }))]
+      .forEach((x) => { const key = rubKey(x.name); if (!key || seen.has(key)) return; seen.add(key); const r = rank(x.name); if (r >= 0) out.push({ ...x, r }); });
+    const list = out.sort((a, b) => a.r - b.r || b.mine - a.mine || b.n - a.n || a.name.localeCompare(b.name)).slice(0, limit);
+    return list.length === 1 && list[0].name === String(q).trim() ? [] : list.map((x) => ({ name: x.name, mine: !!x.mine, n: x.mine ? x.n : 0 })); // ya está escrito tal cual: no hay nada que sugerir
+  }
+  // Lo que devolvió Claude al agrupar rubros ({groups: [{name, variants}]}) → { clave de cada variante: nombre canónico }.
+  // Solo junta nombres que el usuario usa de verdad (known) y grupos de dos claves o más: nada inventado.
+  function rubroAliasClean(out, known) {
+    const ks = new Set((known || []).map(rubKey).filter(Boolean)); const map = {};
+    ((out && Array.isArray(out.groups) && out.groups) || []).slice(0, 200).forEach((g) => {
+      const name = String((g && g.name) || '').replace(/\s+/g, ' ').trim().slice(0, 60); if (!name) return;
+      const keys = [...new Set([name, ...((Array.isArray(g.variants) && g.variants) || [])].map((v) => rubKey(String(v || ''))))].filter((x) => ks.has(x) && !(x in map));
+      if (keys.length < 2) return;
+      keys.forEach((x) => { map[x] = name; });
+    });
+    return map;
+  }
+  // De las formas en que escribiste un rubro, la que se muestra: la mejor escrita (con tildes y mayúscula inicial, sin
+  // gritar) y, entre esas, la más usada. Si es un genérico conocido, también cuenta su forma: "musica" se ve "Música".
+  // forms: Map forma → cantidad (todas de la misma clave).
+  let _gk = null;
+  const _nice = (s) => (s.match(/[^\x00-\x7f]/g) || []).length + (/^\p{Lu}/u.test(s) ? 1 : 0) - (s.length > 3 && s === s.toUpperCase() ? 2 : 0);
+  function rubroSpell(forms) {
+    const all = [...forms.entries()]; if (!all.length) return '';
+    if (!_gk) _gk = new Map(RUBRO_SUGGESTIONS.map((g) => [rubKey(g), g]));
+    const g = _gk.get(rubKey(all[0][0])); if (g && !forms.has(g)) all.push([g, 0]);
+    return all.sort((a, b) => _nice(b[0]) - _nice(a[0]) || b[1] - a[1] || a[0].localeCompare(b[0]))[0][0];
+  }
+  // Nombre con el que se muestra (y agrupa) un rubro: el canónico que eligió Claude, si no la forma más usada de esa clave.
+  // alias: { clave: canónico }; spell: Map clave → forma más usada.
+  function rubroCanon(name, alias, spell) {
+    const v = String(name || '').trim(); const k = rubKey(v); if (!k) return v;
+    return (alias && alias[k]) || (spell && spell.get(k)) || v;
+  }
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
   // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
@@ -1409,5 +1460,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

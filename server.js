@@ -1973,8 +1973,9 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples']); // de una sola consulta
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples', 'rubroAlias']); // de una sola consulta
     out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, mailNotif: st.mailNotif !== false, mailOn: (await mailReady()) && !!(await ownEmail(uidNow())), requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
+    out.settings.rubroAlias = (st.rubroAlias && st.rubroAlias.map) || {}; // el mismo rubro escrito distinto → un solo nombre
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
   } catch (e) { next(e); }
@@ -2661,7 +2662,7 @@ function shortlistPerson(d, id) {
 // --- etiquetado automático de contactos (normaliza ofrece/busca/intereses) ---
 // de las notas solo cuenta lo que se le manda a Claude (los primeros 300 caracteres): editar el resto no re-etiqueta
 const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.name, c.rubros, c.canHelp, c.seeks, c.interests, c.notes == null ? c.notes : String(c.notes).slice(0, 300), c.tags])).digest('hex');
-function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => tagContacts().catch((e) => console.error('tag', e.message)), 4000); }
+function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => { tagContacts().catch((e) => console.error('tag', e.message)); unifyRubros().catch((e) => console.error('rubros', e.message)); }, 4000); }
 // bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
 const TAG_SYS = SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.';
 const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ' (' + r.role + ')' : '') : r.role)).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
@@ -2702,6 +2703,42 @@ async function tagContacts(force = false, bg = true) {
     return n;
   } finally { ts.tagging = false; }
 }
+// --- rubros: el mismo rubro escrito distinto ("musica" y "Música", "Abogado" y "Abogacía") ---
+// Sin tildes ni mayúsculas ya se agrupan solos (core.rubKey). Lo demás (plurales, errores de tipeo, otro idioma, el oficio
+// y su rubro, sinónimos claros) lo decide Claude, solo cuando aparece un nombre que todavía no vio. No se tocan los
+// contactos: se guarda un { clave: canónico } en 'rubroAlias' y la app muestra y agrupa con eso.
+const RUBRO_SYS = SYS_BASE + ' Tu tarea: ordenar los rubros (sectores o categorías de trabajo) de una agenda de contactos.';
+// De a una por usuario: si ya hay una en curso, se espera a que termine y se mira si quedó algo nuevo.
+async function unifyRubros(bg = true) {
+  if (!ANTHROPIC_API_KEY) return null;
+  const ts = tstate(); while (ts.unifying) await ts.unifying.catch(() => {});
+  const run = unifyRubrosNow(bg); ts.unifying = run;
+  try { return await run; } finally { if (ts.unifying === run) ts.unifying = null; }
+}
+async function unifyRubrosNow(bg) {
+  { const u = uidNow() ? await userById(uidNow()) : null; if (u && u.hosted && !(+u.aiCap > 0)) return null; } // igual que el etiquetado
+  const { contact } = await aiData();
+  const by = new Map(); // clave → { n, names: Map forma → cantidad }
+  contact.forEach((c) => (c.rubros || []).forEach((r) => { const v = String((r && r.name) || '').trim(); const k = core.rubKey(v); if (!k) return; const x = by.get(k) || { n: 0, names: new Map() }; x.n++; x.names.set(v, (x.names.get(v) || 0) + 1); by.set(k, x); }));
+  const prev = (await getSetting('rubroAlias')) || {}; const map = prev.map || {}; const seen = new Set(prev.seen || []);
+  const keys = [...by.keys()]; const fresh = keys.filter((k) => !seen.has(k));
+  if (!fresh.length) return map;
+  if (keys.length < 2) { await setSetting('rubroAlias', { map, seen: keys }); return map; }
+  const top = [...by.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 300).map(([, x]) => [[...x.names.entries()].sort((a, b) => b[1] - a[1])[0][0], x.n]);
+  const before = {}; Object.entries(map).forEach(([k, v]) => { if (by.has(k)) (before[v] = before[v] || []).push(top.find(([n]) => core.rubKey(n) === k)?.[0] || k); });
+  const prevTxt = Object.entries(before).filter(([, vs]) => vs.length > 1).map(([v, vs]) => `- ${v}: ${vs.join(', ')}`).join('\n');
+  const out = await claudeJson(RUBRO_SYS, `Rubros que cargó el usuario (entre paréntesis, cuántos contactos tiene cada uno):
+${top.map(([n, c]) => `- ${n} (${c})`).join('\n')}
+${prevTxt ? `\nGrupos que ya armaste antes (mantenelos y mantené su nombre, salvo un error evidente):\n${prevTxt}\n` : ''}
+Agrupá los que son EL MISMO rubro escrito distinto: errores de tipeo, singular y plural, masculino y femenino, abreviaturas, en otro idioma ("Music" = "Música"), el oficio y su rubro ("Abogado" = "Abogacía", "Músico" = "Música") y sinónimos claros ("Abogacía" = "Legal", "Inmobiliaria" = "Real estate").
+NO juntes rubros distintos aunque sean vecinos o uno incluya al otro: "Marketing" y "Ventas", "Salud" y "Psicología", "Tecnología" y "Software", "Finanzas" y "Contabilidad" son rubros distintos. Ante la duda, no los juntes.
+Para cada grupo elegí un nombre: el más claro y bien escrito (con tildes y mayúscula inicial), en lo posible uno de la lista.
+Formato: {"groups": [{"name": "Música", "variants": ["musica", "Músico", "Music"]}]}. Solo grupos de 2 o más; lo que no se junta con nada no va. Las variantes, tal cual aparecen en la lista.`, 2000, { fast: true, effort: 'low', route: 'rubros', bg });
+  const next = core.rubroAliasClean(out, top.map(([n]) => n));
+  await setSetting('rubroAlias', { map: next, seen: [...new Set([...keys, ...seen])].slice(-3000) });
+  return next;
+}
+app.post('/api/ai/rubros', async (req, res, next) => { try { const map = await unifyRubros(); res.json({ map: map || ((await getSetting('rubroAlias')) || {}).map || {} }); } catch (e) { next(e); } });
 app.post('/api/ai/tag', async (req, res, next) => { try { res.json({ tagged: await tagContacts(!!req.body.force && isAdmin(), false) }); } catch (e) { next(e); } }); // re-etiquetar todo: solo el dueño
 
 // --- matchmaker: intros sugeridas + ideas que salen de cruzar gente ---

@@ -33,6 +33,7 @@ function reply(j) {
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
+    else if (/ordenar los rubros/.test(sys)) text = JSON.stringify({ groups: /Músico/.test(msg) ? [{ name: 'Música', variants: ['Música', 'musica', 'Músico', 'Rubro que no existe'] }] : [] });
     else if (/mejor conector/.test(msg)) { const zo = +(msg.match(/#(\d+) Zoe Sommelier/) || [])[1], iv = +(msg.match(/#(\d+) Iván Bodega/) || [])[1];
       text = JSON.stringify({ intros: zo && iv ? [{ a: zo, b: iv, type: 'negocio', reason: 'Zoe trae vinos naturales que la bodega de Iván necesita.', score: 9 }] : [], ideas: [], gaps: [] }); }
     else if (/Armá su ficha de contacto/.test(sys)) { const ana = +(msg.match(/(\d+): Ana Abre/) || [])[1]; text = JSON.stringify(/crucé a Beto/.test(msg) ? { name: 'Beto Local', methods: [{ type: 'email', value: 'beto@local.com' }], canHelp: 'alquileres', closeness: 2 } : { name: 'Juan Pérez', rubros: [{ name: 'Legal', role: 'abogado societario' }], canHelp: 'armar sociedades para startups', city: 'Buenos Aires', country: 'Argentina', methods: [{ type: 'whatsapp', value: '+5491155551234' }, { type: 'email', value: 'juan@estudio.com' }, { type: 'fax', value: '123' }], birthday: '3/4', closeness: 2, introducedById: ana, notes: 'Lo conocí en el cumple de Ana' }); }
@@ -226,6 +227,29 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     await p.fill('#pf-rub', 'Contabilidad'); await p.click('#fprof button[type=submit]'); await idle();
     let d = await data(); const s2 = d.contacts.find((c) => c.id === sofi.id);
     ok(s2.seeks === 'clientes nuevos' && s2.rubros[0]?.name === 'Contabilidad', 'perfil guardado con rubro y búsqueda');
+
+    console.log('Rubros escritos distinto');
+    { const mus = [await api('POST', '/api/contact', { name: 'Mía Música', closeness: 2, rubros: [{ name: 'Música' }] }), await api('POST', '/api/contact', { name: 'Leo Músico', closeness: 2, rubros: [{ name: 'musica' }] }), await api('POST', '/api/contact', { name: 'Gus Guitarra', closeness: 2, rubros: [{ name: 'Músico', role: 'guitarrista' }] })];
+      const r = await api('POST', '/api/ai/rubros', {});
+      ok(r.map && r.map.musico === 'Música' && r.map.musica === 'Música' && !('rubro que no existe' in r.map), 'Claude junta el mismo rubro escrito distinto, sin inventar nombres');
+      { const asked = () => calls.filter((c) => /ordenar los rubros/.test(c.allSys || '')).length; const n0 = asked();
+        ok(n0 >= 1 && (await api('POST', '/api/ai/rubros', {})).map.musico === 'Música' && asked() === n0, 'sin rubros nuevos no se le vuelve a preguntar'); }
+      await p.reload(); await idle(); await p.goto(U + '#/editar/nuevo'); await idle();
+      await p.fill('#f-name', 'Ema Nueva'); await p.locator('.rb-n').first().pressSequentially('musi'); await idle();
+      const sug = await p.$$eval('.rs-list .cp-item', (xs) => xs.map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
+      ok(sug[0] === 'Música 3 contactos' && !sug.some((x) => /Músico|musica/.test(x)), 'al escribir sugiere el rubro que ya usás, sin tildes y con un solo nombre: ' + sug.join(' | '));
+      await p.locator('.rb-n').first().fill(''); await p.locator('.rb-n').first().pressSequentially('gastro'); await idle();
+      ok(/^Gastronomía\s+sugerido/.test(await p.locator('.rs-list .cp-item').first().innerText().catch(() => '')), 'sugiere rubros genéricos que todavía no usás');
+      await p.locator('.rb-n').first().fill(''); await p.locator('.rb-n').first().pressSequentially('MUSIC'); await idle(); await p.keyboard.press('ArrowDown'); await p.keyboard.press('Enter'); await idle();
+      ok(await p.inputValue('.rb-n') === 'Música' && await p.locator('.rs-list').count() === 0, 'con el teclado se elige una sugerencia (y Enter no manda el formulario)');
+      await p.click('#fc button[type=submit]'); await idle();
+      const dd = await data(); const ema = dd.contacts.find((c) => c.name === 'Ema Nueva');
+      ok(ema && ema.rubros[0]?.name === 'Música', 'se guarda con el nombre del rubro que ya tenías');
+      await p.goto(U + '#/editar/' + ema.id); await idle(); await p.locator('.rb-n').first().fill('musico'); await p.click('#fc button[type=submit]'); await idle();
+      ok((await data()).contacts.find((c) => c.id === ema.id).rubros[0]?.name === 'Música', 'escrito de otra forma, queda como el que ya tenías');
+      ok(await p.locator('.tag:has-text("Música")').count() >= 1 && await p.locator('.tag:has-text("musico")').count() === 0, 'la ficha muestra el rubro con su nombre de siempre');
+      for (const c of [...mus, ema]) { await api('DELETE', '/api/contact/' + c.id); await api('DELETE', `/api/contact/${c.id}?hard=1`); } // queda como antes para el resto de la prueba
+      await p.goto(U + '#/hoy'); await p.reload(); await idle(); }
 
     console.log('Cerrar el círculo y pedido sin novedad');
     await p.click('[data-act=thank]'); await idle(); ok((await p.inputValue('#th-msg')).includes('gracias a que me presentaste a Beto Local'), 'mensaje de agradecimiento listo');
