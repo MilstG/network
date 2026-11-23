@@ -28,6 +28,19 @@ const P = { // piezas de esquema
 };
 const schema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const CONTACT_ID = 'id del contacto (el número después de #)';
+// Lo que se puede cargar de una persona nueva (crear_contacto y crear_contactos). Teléfono y mail entran, pero
+// ninguna herramienta los devuelve.
+const NEW_CONTACT = { nombre: P.s('Nombre y apellido'), rubro: P.s('Rubro o sector, ej: "Legal"'), rol: P.s('Qué hace ahí, ej: "abogada societaria"'), empresa: P.s('Empresa'), ofrece: P.s('En qué puede ayudar a otros'), busca: P.s('Qué necesita o busca ahora'), intereses: P.s('Qué le interesa'), ciudad: P.s('Ciudad'), pais: P.s('País'), cercania: P.n('De 1 (lo vio una vez) a 5 (íntimo). Por defecto 2'), presentado_por: P.id('id de quien se lo presentó'), telefono: P.s('Teléfono, con código de país si se sabe'), whatsapp: P.s('WhatsApp, si es otro número que el teléfono'), email: P.s('Mail'), linkedin: P.s('LinkedIn (usuario o link)'), lista: P.s('Lista donde agregarlo, ej: "evento fintech"'), notas: P.s('Notas') };
+const BULK_MAX = 100;
+const methodsFrom = (a) => [['phone', a.telefono], ['whatsapp', a.whatsapp], ['email', a.email], ['linkedin', a.linkedin]]
+  .map(([type, v]) => ({ type, value: str(v, type === 'linkedin' ? 200 : 120) }))
+  .filter((m) => m.value && (m.type === 'email' ? /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(m.value) : m.type === 'linkedin' || core.digits(m.value).length >= 6));
+function contactData(a, name, by, env) {
+  const tag = str(a.lista, 40);
+  const data = { name, rubros: a.rubro || a.rol ? [{ name: str(a.rubro, 60) || 'Otros', role: str(a.rol, 80) }] : [], company: str(a.empresa, 80), canHelp: str(a.ofrece), seeks: str(a.busca), interests: str(a.intereses), city: str(a.ciudad, 80), country: str(a.pais, 80), closeness: clamp(a.cercania, 1, 5, 2), introducedBy: by && !by.stub ? by.id : null, notes: str(a.notas, 2000), metAt: env.today, methods: methodsFrom(a), tags: tag ? [tag] : [], source: 'copiloto' };
+  if (data.seeks) data.seeksAt = env.today;
+  return data;
+}
 
 // ---------- vistas ----------
 function view(d, env) {
@@ -182,20 +195,65 @@ const TOOLS = [
   // ----- cambian algo -----
   {
     name: 'crear_contacto', write: true, title: 'Crear un contacto',
-    description: 'Agrega una persona nueva a la red. Si ya hay alguien con ese nombre, avisa en vez de duplicar.',
-    input_schema: schema({ nombre: P.s('Nombre y apellido'), rubro: P.s('Rubro o sector, ej: "Legal"'), rol: P.s('Qué hace ahí, ej: "abogada societaria"'), empresa: P.s('Empresa'), ofrece: P.s('En qué puede ayudar a otros'), busca: P.s('Qué necesita o busca ahora'), intereses: P.s('Qué le interesa'), ciudad: P.s('Ciudad'), pais: P.s('País'), cercania: P.n('De 1 (lo vio una vez) a 5 (íntimo). Por defecto 2'), presentado_por: P.id('id de quien se lo presentó'), notas: P.s('Notas'), crear_aunque_exista: P.b('Crear aunque haya otro contacto con el mismo nombre') }, ['nombre']),
+    description: 'Agrega una persona nueva a la red. Si ya hay alguien con ese nombre, avisa en vez de duplicar. Para varias personas de una vez, crear_contactos.',
+    input_schema: schema({ ...NEW_CONTACT, crear_aunque_exista: P.b('Crear aunque haya otro contacto con el mismo nombre') }, ['nombre']),
     label: (a, d, env) => T(env)('Crear el contacto {0}{1}', str(a.nombre, 80), a.rol || a.rubro ? ` (${str(a.rol || a.rubro, 60)})` : ''),
     async run(a, d, env) {
       const name = str(a.nombre, 120); if (!name) throw fail('Falta el nombre.');
       const dup = d.contact.find((c) => core.norm(c.name) === core.norm(name));
       if (dup && !a.crear_aunque_exista) throw fail(`Ya existe ${dup.name} (#${dup.id}). Usá actualizar_contacto, o crear_aunque_exista si es otra persona.`);
       const by = a.presentado_por != null && a.presentado_por !== '' ? person(a.presentado_por, d, env) : null;
-      const data = { name, rubros: a.rubro || a.rol ? [{ name: str(a.rubro, 60) || 'Otros', role: str(a.rol, 80) }] : [], company: str(a.empresa, 80), canHelp: str(a.ofrece), seeks: str(a.busca), interests: str(a.intereses), city: str(a.ciudad, 80), country: str(a.pais, 80), closeness: clamp(a.cercania, 1, 5, 2), introducedBy: by ? by.id : null, notes: str(a.notas, 2000), metAt: env.today, methods: [], tags: [], source: 'copiloto' };
-      if (data.seeks) data.seeksAt = env.today;
+      const data = contactData(a, name, by, env);
       if (env.dry) return { text: `Listo para crear a ${name}.`, name };
       const row = await env.insert('contact', data);
       if (by && !by.stub) await link(row.id, by.id, d, env);
       return { text: `Creado: ${name} (#${row.id}).`, id: row.id, kind: 'contact', name };
+    },
+  },
+  {
+    name: 'crear_contactos', write: true, title: 'Crear varios contactos',
+    description: `Agrega hasta ${BULK_MAX} personas de una vez (una lista de un evento, una planilla, una agenda pegada). Cada una lleva los mismos campos que crear_contacto. No frena por una que falle: crea las que puede y devuelve, una por una, cuáles creó (con su id) y cuáles salteó y por qué (sin nombre, repetida en la lista, o ya existe alguien con ese nombre, teléfono o mail). Las que ya existen se completan con actualizar_contacto.`,
+    input_schema: schema({ contactos: { type: 'array', minItems: 1, maxItems: BULK_MAX, description: 'Las personas a crear', items: schema(NEW_CONTACT, ['nombre']) }, crear_aunque_exista: P.b('Crear también las que coinciden por nombre con un contacto que ya está (si son otras personas). Las que coinciden por teléfono o mail se saltean igual.') }, ['contactos']),
+    label(a, d, env) {
+      const list = Array.isArray(a.contactos) ? a.contactos : []; const ns = list.map((c) => str(c && c.nombre, 40)).filter(Boolean);
+      return T(env)('Crear {0} contactos: {1}', ns.length, ns.slice(0, 4).join(', ') + (ns.length > 4 ? '…' : ''));
+    },
+    async run(a, d, env) {
+      const list = Array.isArray(a.contactos) ? a.contactos : [];
+      if (!list.length) throw fail('Mandá al menos una persona en contactos.');
+      if (list.length > BULK_MAX) throw fail(`Son ${list.length}: el máximo es ${BULK_MAX} por llamada. Partilas en tandas.`);
+      // índices de lo que ya hay (sin los privados: Claude no los ve) y de lo que se va creando en esta misma lista
+      const byName = new Map(), byPhone = new Map(), byMail = new Map();
+      const index = (c) => {
+        byName.set(core.norm(c.name), c);
+        core.phonesOf(c).forEach((p) => p.length >= 8 && byPhone.set(p.slice(-8), c));
+        core.emailsOf(c).forEach((m) => byMail.set(m, c));
+      };
+      d.contact.forEach(index);
+      const made = [], skipped = [], batch = new Set();
+      for (let i = 0; i < list.length; i++) {
+        const it = list[i] && typeof list[i] === 'object' && !Array.isArray(list[i]) ? list[i] : {};
+        const name = str(it.nombre, 120); const tag = name || `#${i + 1} de la lista`;
+        if (!name) { skipped.push(`${tag}: sin nombre`); continue; }
+        const probe = { name, methods: methodsFrom(it) };
+        const key = core.norm(name);
+        const same = core.phonesOf(probe).map((p) => byPhone.get(p.slice(-8))).find(Boolean) || core.emailsOf(probe).map((m) => byMail.get(m)).find(Boolean)
+          || (!a.crear_aunque_exista || batch.has(key) ? byName.get(key) : null);
+        if (same) { skipped.push(same.batch ? `${name}: repetido en la lista` : `${name}: ya existe ${same.name} (#${same.id})`); continue; }
+        let by = null;
+        if (it.presentado_por != null && it.presentado_por !== '') { try { by = person(it.presentado_por, d, env); } catch (e) { if (!e.tool) throw e; skipped.push(`${name}: ${e.message}`); continue; } }
+        const data = contactData(it, name, by, env);
+        batch.add(key);
+        if (env.dry) { index({ ...data, batch: true }); made.push(name); continue; }
+        const row = await env.insert('contact', data);
+        index({ ...row, batch: true });
+        if (by && !by.stub) await link(row.id, by.id, d, env);
+        made.push(`${name} (#${row.id})`);
+      }
+      if (!made.length) throw fail(`No se creó ninguno. ${skipped.join('; ')}.`);
+      const tail = skipped.length ? ` Salteados ${skipped.length}: ${skipped.join('; ')}.` : '';
+      if (env.dry) return { text: `Listos para crear ${made.length}: ${made.join(', ')}.${tail}` };
+      return { text: `Creados ${made.length}: ${made.join(', ')}.${tail}`, kind: 'contact' };
     },
   },
   {

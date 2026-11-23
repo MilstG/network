@@ -855,6 +855,8 @@
   "Crear mi link": "Create my link",
   "Crear mi Red": "Create my Red",
   "Crear un contacto": "Create a contact",
+  "Crear varios contactos": "Create several contacts",
+  "Crear {0} contactos: {1}": "Create {0} contacts: {1}",
   "Crear un pendiente": "Create a to-do",
   "cruce": "pair",
   "cruces": "pairs",
