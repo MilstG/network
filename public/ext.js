@@ -404,6 +404,19 @@ function retentionCard(A) {
     <div class="small" style="border-top:1px solid var(--line);padding-top:10px"><b>${__('Dónde se quedan en la guía')}</b><div class="tiny muted" style="line-height:1.45">${left.length ? __('Les falta {0}.', left.join(' · ')) : ''} ${__('La terminaron: {0}.', R.steps.listo || 0)}</div></div>
     <div class="small" style="border-top:1px solid var(--line);padding-top:10px"><b>${__('Cómo les llegan los avisos')}</b><div class="tiny muted" style="line-height:1.45">${__('En el teléfono o la compu: {0} · por mail: {1} · de ninguna forma: {2}.', R.reach.push || 0, R.reach.mail || 0, noReach)}${noReach && !R.mailOn ? ' ' + __('Para que les lleguen por mail, el servidor tiene que poder mandar mails (SMTP_URL y APP_ORIGIN).') : ''}</div></div></div>`;
 }
+// Quiénes usan Red desde Claude (u otra app) por MCP: cuántos, quiénes, desde qué app y cuándo
+function mcpCard(A) {
+  const M = A.mcp; if (!M) return '';
+  const stat = (v, l) => `<div class="card" style="margin:0"><div class="b">${v}</div><div class="tiny muted">${l}</div></div>`;
+  const ago = (iso) => { if (!iso) return __('todavía no la usó'); const d = daysSince(String(iso).slice(0, 10)); return __('la usó') + ' ' + (d < 1 ? __('hoy') : __('hace {0}', plural(d, __('día'), __('días')))); };
+  const row = (r) => `<div class="row small" style="border-top:1px solid var(--line);padding-top:8px;align-items:flex-start"><span class="grow" style="min-width:0"><b>${r.owner ? esc(r.name || __('Vos')) + ` <span class="tag">${__('vos')}</span>` : esc(r.name)}</b>
+      <div class="tiny muted">${r.lastUsed ? `${esc(r.clients.join(', ') || __('app sin identificar'))} · ` : ''}${ago(r.lastUsed)}</div></span>
+      <span class="tiny muted" style="text-align:right;white-space:nowrap">${plural(r.calls, __('uso'), __('usos'))}${r.tokens > 1 ? `<div>${plural(r.tokens, __('conexión'), __('conexiones'))}</div>` : ''}</span></div>`;
+  return `<div class="section">${__('Conectados por MCP')}</div><div class="card col">
+    <div class="statrow" style="grid-template-columns:repeat(3,minmax(0,1fr));margin:0">${stat(__('{0} de {1}', M.connected, M.people), __('tienen Red conectada'))}${stat(M.active7, __('la usaron esta semana'))}${stat(M.calls, __('usos de herramientas'))}</div>
+    ${M.rows.length ? M.rows.map(row).join('') : `<div class="tiny muted" style="line-height:1.45">${__('Nadie conectó Red a Claude todavía.')}</div>`}
+    <div class="tiny muted" style="line-height:1.45">${__('Cuenta a quien tiene un token de Claude (MCP) creado en Ajustes → Atajos y conexiones, vos incluido. La app es la que se presenta al conectarse; los usos se cuentan desde esta versión. Si alguien revoca su token, deja de aparecer.')}</div></div>`;
+}
 function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
   if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
@@ -412,6 +425,7 @@ function vAdmin() {
   if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">${__('Reintentar')}</button>` : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (tab === 'usuarios') {
     b += retentionCard(A);
+    b += mcpCard(A);
     b += `<div class="section">${__('Usan Red · {0}', A.users.length)}</div>`;
     b += A.users.length ? A.users.map((u) => { const m = memberById(u.id); const cap = u.aiCap ?? A.settings.aiCap;
       return `<div class="card row" style="align-items:flex-start"><div class="av" style="background:${m ? memberColor(m) : 'var(--line2)'};color:#0F1115">${esc(initials(u.name))}</div><div class="grow small" style="min-width:0"><b>${esc(u.name)}</b>${u.status === 'paused' ? ` <span class="tag" style="background:var(--tr-bg);color:var(--tr)">${__('En pausa')}</span>` : ''}

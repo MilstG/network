@@ -388,4 +388,22 @@ function makeLock(lockPool) {
   lock.try = (key, fn) => hold(key, fn, true); // si otro proceso lo tiene, no espera: → { skipped: true }
   return lock;
 }
-module.exports = { weekOf, cameBack, retention, signAct, readAct, makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+// ---------- conexiones MCP (Administración) ----------
+// El nombre con que se presenta la app al conectarse (clientInfo de initialize), corto y legible
+const MCP_CLIENTS = { 'claude-ai': 'Claude', 'claude-code': 'Claude Code', 'claude-desktop': 'Claude (escritorio)', cursor: 'Cursor', 'cursor-vscode': 'Cursor', 'visual studio code': 'VS Code', vscode: 'VS Code', 'mcp-inspector': 'MCP Inspector', 'inspector-client': 'MCP Inspector' };
+function mcpClientLabel(info) {
+  const name = String((info && (info.title || info.name)) || '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60); if (!name) return '';
+  return MCP_CLIENTS[String(info.name || '').trim().toLowerCase()] || name;
+}
+// people: [{ id, name, owner?, connections: [{ lastUsed, calls, client, createdAt }] }] → cuántos y quiénes están conectados
+function mcpSummary(people, now = Date.now()) {
+  const within = (iso, days) => !!iso && now - Date.parse(iso) < days * 864e5;
+  const rows = people.filter((p) => p.connections && p.connections.length).map((p) => {
+    const last = p.connections.map((c) => c.lastUsed).filter(Boolean).sort().pop() || null;
+    return { id: p.id, name: p.name || '', email: p.email || '', owner: !!p.owner, tokens: p.connections.length, lastUsed: last, calls: p.connections.reduce((a, c) => a + (+c.calls || 0), 0),
+      clients: [...new Set(p.connections.map((c) => c.client).filter(Boolean))], since: p.connections.map((c) => c.createdAt).filter(Boolean).map((d) => new Date(d).toISOString()).sort()[0] || null };
+  }).sort((a, b) => String(b.lastUsed || '').localeCompare(String(a.lastUsed || '')) || a.name.localeCompare(b.name));
+  return { people: people.length, connected: rows.length, active7: rows.filter((r) => within(r.lastUsed, 7)).length, active30: rows.filter((r) => within(r.lastUsed, 30)).length, calls: rows.reduce((a, r) => a + r.calls, 0), rows };
+}
+
+module.exports = { mcpClientLabel, mcpSummary, weekOf, cameBack, retention, signAct, readAct, makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
