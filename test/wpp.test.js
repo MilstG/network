@@ -155,15 +155,16 @@ test('wpp: quien prueba muchos códigos de conexión desde una misma dirección 
 
 test('wpp: un asistente maneja un nodo por MCP: busca, elige y cuenta cómo le fue; lo que decide el dueño, solo lo ve', async () => {
   const { createServer, httpAdmin, TOOLS } = require('../wpp/mcp.js'); const { spawn } = require('child_process');
-  const holder = createPeer({ name: 'Hilda Holder', sandbox: true, allowLocal: true, noise: 0, contacts }); const mine = createPeer({ name: 'Sara Seeker', allowLocal: true, adminToken: 'tok-de-prueba', contacts: [{ name: 'Pablo Pan', what: 'panadería artesanal de masa madre' }, { name: 'Paula Pan', what: 'panadería y pastelería artesanal' }] });
-  await holder.listen(0); await mine.listen(0);
+  const holder = createPeer({ name: 'Hilda Holder', sandbox: true, allowLocal: true, noise: 0, contacts }); const mine = createPeer({ name: 'Sara Seeker', allowLocal: true, noise: 0, adminToken: 'tok-de-prueba', contacts: [{ name: 'Pablo Pan', what: 'panadería artesanal de masa madre' }, { name: 'Paula Pan', what: 'panadería y pastelería artesanal' }] });
+  await holder.listen(0); await mine.listen(0); let child = null; // si una comprobación falla, el proceso hijo no puede quedar vivo: deja colgado al runner
+  // noise: 0 en los dos nodos: con el ruido por defecto (8 %), Sara calla a propósito ante algunos pedidos y la prueba falla al azar
   try {
     await mine.join(holder.newCode().code); for (let i = 0; i < 40 && mine.links()[0].status !== 'active'; i++) await new Promise((x) => setTimeout(x, 50));
     assert.deepEqual(TOOLS.map((t) => t.name), ['find_path', 'list_paths', 'pick_path', 'withdraw_path', 'report_outcome', 'pending_decisions']);
     assert.ok(!TOOLS.some((t) => /decide|introduce|complete|confirm|join|answer|accept|approve/.test(t.name)), 'ninguna herramienta decide por el dueño');
     for (const t of TOOLS) assert.equal(t.inputSchema.additionalProperties, false, t.name);
     // por stdio, como lo lanza un asistente: una línea por mensaje y nada más en la salida
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'wpp', 'bin', 'mcp.js')], { env: { ...process.env, WPP_ADMIN_URL: mine.origin, WPP_ADMIN_TOKEN: 'tok-de-prueba' }, stdio: ['pipe', 'pipe', 'pipe'] });
+    child = spawn(process.execPath, [path.join(__dirname, '..', 'wpp', 'bin', 'mcp.js')], { env: { ...process.env, WPP_ADMIN_URL: mine.origin, WPP_ADMIN_TOKEN: 'tok-de-prueba' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = ''; child.stdout.on('data', (d) => (out += d)); let n = 0;
     const rpc = async (method, params) => { const id = ++n; child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'); for (let i = 0; i < 200; i++) { const hit = out.split('\n').filter(Boolean).map((l) => JSON.parse(l)).find((m) => m.id === id); if (hit) return hit; await new Promise((x) => setTimeout(x, 25)); } throw new Error('sin respuesta a ' + method); };
     const tool = async (name, args) => (await rpc('tools/call', { name, arguments: args || {} })).result;
@@ -187,7 +188,7 @@ test('wpp: un asistente maneja un nodo por MCP: busca, elige y cuenta cómo le f
     child.stdin.end(); await new Promise((x) => child.on('exit', x));
     // con un token que el nodo no acepta, se dice claro
     const wrong = createServer({ admin: httpAdmin(mine.origin, 'otro') }); assert.match((await wrong.call('list_paths')).error, /refused the admin token/);
-  } finally { await holder.close(); await mine.close(); }
+  } finally { if (child && child.exitCode === null) child.kill(); await holder.close(); await mine.close(); }
 });
 
 test('wpp: lo que se publica en el registro de MCP coincide con el paquete', () => {
