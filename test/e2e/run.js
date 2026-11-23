@@ -33,6 +33,7 @@ function reply(j) {
     if (slow) text = 'Respuesta lenta de prueba.';
     if (/completar su perfil/.test(sys)) text = JSON.stringify({ rubro: '', role: '', canHelp: 'impuestos', seeks: 'clientes nuevos', interests: 'pádel' });
     else if (/normalizar perfiles/.test(sys)) text = '{}';
+    else if (/redes de otras personas/.test(msg)) text = JSON.stringify({ same: /sommelier/.test(msg) && /Enología/.test(msg) ? [{ other: 'sommelier', mine: 'Enología' }, { other: 'Zoología', mine: 'Rubro que no tengo' }] : [] });
     else if (/Escribió un rubro nuevo/.test(msg)) text = JSON.stringify({ same: /Musicista/.test(msg) ? 'Música' : '' });
     else if (/ordenar los rubros/.test(sys)) text = JSON.stringify({ groups: /Músico/.test(msg) ? [{ name: 'Música', variants: ['Música', 'musica', 'Músico', 'Rubro que no existe'] }] : [],
       families: /Pintura/.test(msg) ? [{ name: 'Arte', members: ['Pintura', 'Música'], why: 'Expresiones artísticas' }] : [] });
@@ -882,6 +883,21 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     ok(await p.locator('text=te comparte').count() === 1, 'al tocarla ves cuánta gente te abre');
     await p.goto(U + '#/extendida/' + lm.member); await idle();
     ok(await p.locator('#xmres .card').count() === 2 && await p.locator('.section:has-text("En común")').count() === 1, 'la red de una invitada: su gente y a quién conocen los dos');
+    { // su rubro y el tuyo, aunque se escriban distinto: "sommelier" en su red es tu "Enología", y no es un hueco
+      const enz = await api('POST', '/api/contact', { name: 'Ena Enóloga', closeness: 2, rubros: [{ name: 'Enología' }] });
+      const sl = (await msend('POST', '/api/contact', { name: 'Sol Sommelier', closeness: 3, rubros: [{ name: 'sommelier', role: 'cata de vinos naturales' }] })).body;
+      const zo = (await msend('POST', '/api/contact', { name: 'Zoe Zoóloga', closeness: 3, rubros: [{ name: 'Zoología', role: 'cuidado de fauna' }] })).body;
+      const xr = await api('POST', '/api/ai/rubros', {});
+      ok(xr.ext && xr.ext.sommelier === 'Enología' && !('zoologia' in xr.ext), 'Claude cruza sus rubros con los tuyos, sin inventar uno que no tenés');
+      await p.goto(U + '#/extendida/buscar'); await p.reload(); await idle(); await p.click('[data-act=xchip][data-v=hueco]'); await idle();
+      ok(await p.locator('#xres .card:has-text("cuidado de fauna")').count() === 1 && await p.locator('#xres .card:has-text("cata de vinos")').count() === 0, 'su "sommelier" no es un hueco en tu red, su "Zoología" sí');
+      await p.click('[data-act=xchip][data-v=todos]'); await p.fill('#xq', 'enología'); await idle();
+      ok(await p.locator('#xres .card:has-text("cata de vinos")').count() === 1, 'buscar con tu palabra encuentra su rubro escrito distinto');
+      await p.goto(U + '#/extendida/' + lm.member); await idle();
+      const grp = await p.locator('.section:has-text("Sus grupos") + .card').innerText().catch(() => '');
+      ok(/Enología/.test(grp) && !/sommelier/.test(grp) && /Zoología\s*hueco en tu red/.test(grp) && !/Enología\s*hueco/.test(grp), 'sus grupos se ven con tus nombres y solo los que no tenés son huecos: ' + grp.replace(/\s+/g, ' '));
+      for (const c of [sl, zo]) { await msend('DELETE', '/api/contact/' + c.id); await msend('DELETE', `/api/contact/${c.id}?hard=1`); }
+      await api('DELETE', '/api/contact/' + enz.id); await api('DELETE', `/api/contact/${enz.id}?hard=1`); await p.reload(); await idle(); } // queda como antes para el resto de la prueba
     await p.goto(U + '#/admin'); await idle();
     ok(await p.locator('.card:has-text("laura@ejemplo.com")').count() === 1, 'la administración lista a la invitada');
     ok((await msend('POST', '/api/ai/ask', { question: 'hola' })).status === 200, 'la invitada usa la IA');

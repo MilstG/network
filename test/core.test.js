@@ -797,3 +797,9 @@ test('rubroFamiliesClean: familias de rubros que usás, sin repetir y con nombre
   assert.deepEqual(K.rubroFamiliesClean({ families: [{ name: 'Arte', members: ['Pintura'] }] }, known), [{ name: 'Arte', members: ['Pintura'], why: '' }], 'si la familia ya es un rubro tuyo, alcanza con uno');
   assert.deepEqual(K.rubroFamiliesClean(null, known), []);
 });
+
+test('peerMatches: su rubro dicho con tus palabras (rx) también se encuentra', () => {
+  const a = { r: 'sommelier', ro: 'cata de vinos', rx: 'Enología' }, b = { r: 'Zoología', ro: 'fauna' };
+  assert.deepEqual(K.peerMatches([a, b], 'enología'), [a]);
+  assert.deepEqual(K.peerMatches([{ r: 'sommelier', ro: 'cata de vinos' }], 'enología'), [], 'sin rx no calza');
+});

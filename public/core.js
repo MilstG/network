@@ -663,7 +663,7 @@
   const PEER_F = [['n', 3], ['co', 3], ['r', 2.5], ['ro', 2.5], ['o', 1.5]];
   function peerTokens(p) {
     let t = _pt.get(p); if (t) return t;
-    t = {}; [...PEER_F.map((f) => f[0]), 'ci'].forEach((f) => { const set = phraseTokens(p[f] || '').all; t[f] = { set, c: conceptsOf(set) }; });
+    t = {}; [...PEER_F.map((f) => f[0]), 'ci'].forEach((f) => { const set = phraseTokens(f === 'r' && p.rx ? (p.r || '') + ', ' + p.rx : p[f] || '').all; t[f] = { set, c: conceptsOf(set) }; }); // rx: su rubro dicho como el tuyo
     _pt.set(p, t); return t;
   }
   function peerMatches(people, q) {

@@ -190,6 +190,13 @@ function rubroNames() {
 }
 const rubroName = (name) => { const R = rubroNames(); const v = String(name || ''); let o = R.memo.get(v); if (o == null) { o = K.rubroCanon(v, R.alias, R.spell); R.memo.set(v, o); } return o; };
 const rubrosOf = (c) => (c?.rubros || []).filter((r) => r && r.name && r.name.trim()).map((r) => { const n = rubroName(r.name); return n === r.name ? r : { ...r, name: n }; });
+// Un rubro de la red de otro, en tus palabras: el tuyo si es el mismo ("abogado" de un invitado y tu "Legal"), o ''.
+// Primero lo tuyo (tildes, mayúsculas, lo que juntó Claude en tu red); después lo que Claude cruzó entre redes.
+function extRubro(x) {
+  const k = K.rubKey(x); if (!k) return ''; const R = rubroNames();
+  if (R.alias[k] || R.spell.has(k)) return rubroName(x);
+  const m = (S.data.settings?.extRubros || {})[k]; return m ? rubroName(m) : '';
+}
 // Al guardar: un rubro que ya usás, escrito distinto ("musica"), queda como lo tenés ("Música"). Uno nuevo de verdad le pide
 // a Claude que se fije si es otro que ya tenés escrito de otra forma ("Músico", "Music"); la respuesta llega en un ratito.
 const snapRubro = (v) => { const t = String(v || '').replace(/\s+/g, ' ').trim(); if (!t) return ''; const n = rubroName(t); return n !== t ? n : K.rubroSpell(new Map([[t, 1]])); }; // "marketing" → "Marketing"
@@ -197,9 +204,9 @@ const rubrosNew = (names) => { const R = rubroNames(); return names.some((n) => 
 async function unifyRubros() {
   if (!S.ai || S.offline) return;
   try {
-    const r = await api('POST', '/api/ai/rubros', {}); const m = (r && r.map) || {}, f = (r && r.fams) || [];
-    if (JSON.stringify([m, f]) === JSON.stringify([S.data.settings.rubroAlias || {}, S.data.settings.rubroFams || []])) return;
-    S.data.settings.rubroAlias = m; S.data.settings.rubroFams = f; invalidate(); if (!S.dirty && $sheet.classList.contains('hidden')) render();
+    const r = await api('POST', '/api/ai/rubros', {}); const m = (r && r.map) || {}, f = (r && r.fams) || [], x = (r && r.ext) || {};
+    if (JSON.stringify([m, f, x]) === JSON.stringify([S.data.settings.rubroAlias || {}, S.data.settings.rubroFams || [], S.data.settings.extRubros || {}])) return;
+    S.data.settings.rubroAlias = m; S.data.settings.rubroFams = f; S.data.settings.extRubros = x; invalidate(); if (!S.dirty && $sheet.classList.contains('hidden')) render();
   } catch { /* sin IA o sin red: se agrupa igual por tildes y mayúsculas */ }
 }
 // Rubros parecidos que Claude propone juntar en uno más amplio ("Pintura" y "Música" → "Arte"). De cada uno cuenta la
@@ -4462,7 +4469,7 @@ async function boot() {
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render(); resumeJobs();
-  if (rubroNames().spell.size > 1) setTimeout(unifyRubros, 3000); // rubros cargados antes (o desde otro lado) que Claude todavía no vio: si no hay nada nuevo, no lo llama
+  if (rubroNames().spell.size > 1 || (S.data.members || []).length) setTimeout(unifyRubros, 3000); // rubros cargados antes (o desde otro lado) que Claude todavía no vio: si no hay nada nuevo, no lo llama
   setTimeout(sentShow, 800); // volvió de WhatsApp y el teléfono había cerrado la app
   if (typeof askVig === 'function') askVig(me); // ext.js: una pregunta pendiente para invitados
 }
@@ -4498,6 +4505,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { I, closeSugs, askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
+window.RedApp = { I, closeSugs, askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, extRubro, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();
