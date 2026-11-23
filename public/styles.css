@@ -353,3 +353,19 @@ body.touring{overflow:hidden}
 .imp-bar{position:sticky;bottom:calc(80px + var(--safe-b));z-index:5;margin-top:12px}
 .imp-bar .btn{box-shadow:0 6px 24px rgba(0,0,0,.25)}
 @media (min-width:900px){.imp-bar{bottom:12px}}
+/* sugerencias de rubro al escribir: flotan sobre la hoja */
+.rs-list{position:fixed;z-index:30;border:1px solid var(--line2);border-radius:12px;background:var(--card);max-height:min(320px,42vh);overflow:auto;padding:4px;overscroll-behavior:contain;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+.rs-list .cp-item{min-height:40px;padding:6px 8px}
+.rs-list .tiny{flex:none}
+/* rubros parecidos que se pueden juntar en uno más amplio */
+.sup-line{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.sup-from{display:flex;flex-wrap:wrap;gap:6px}
+.sup-chip{display:inline-flex;align-items:center;gap:6px}
+.sup-chip .dot{width:8px;height:8px;border-radius:4px;flex:none}
+.sup-arrow{color:var(--mut);font-size:16px;padding:0 2px}
+.sup-to{font-weight:600;background:var(--tx);color:var(--on-tx);border-color:var(--tx)}
+.rb-hint{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between;margin:-2px 0 10px;padding:8px 10px;border-radius:10px;background:var(--ta-bg);color:var(--ta);line-height:1.4}
+.rb-hint .btn{flex:none}
+.check.sp-row{align-items:center;margin:0;padding:10px 0;color:var(--tx);font-size:15px;border-bottom:1px solid var(--line)}
+.check.sp-row:last-child{border-bottom:none}
+.check.sp-row input{margin-top:0}

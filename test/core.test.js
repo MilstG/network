@@ -730,3 +730,76 @@ test('medio preferido: entiende el texto libre y lo cruza con los medios cargado
   assert.match(K.buildVcard({ name: 'Ana Paz', contactPref: 'Mail; de tarde' }), /\r\nNOTE:.*Mail\\\; de tarde/);
   assert.doesNotMatch(K.buildVcard({ name: 'Ana Paz' }), /NOTE:/);
 });
+
+test('rubKey: el mismo rubro sin importar tildes, mayúsculas, signos ni espacios', () => {
+  assert.equal(K.rubKey('Música'), 'musica'); assert.equal(K.rubKey('  MÚSICA. '), 'musica'); assert.equal(K.rubKey('musica'), 'musica');
+  assert.equal(K.rubKey('Cine  y   audiovisual'), 'cine y audiovisual'); assert.equal(K.rubKey('I+D'), 'i d'); assert.equal(K.rubKey(''), '');
+});
+
+test('rubroSuggest: primero los rubros que ya usás, después los genéricos, sin tildes', () => {
+  const mine = [['Música', 3], ['Marketing digital', 1]];
+  const s = K.rubroSuggest('musi', mine);
+  assert.deepEqual(s[0], { name: 'Música', mine: true, n: 3 });
+  assert.ok(!s.slice(1).some((x) => K.rubKey(x.name) === 'musica'), 'el genérico "Música" no se repite');
+  assert.deepEqual(K.rubroSuggest('gastro', mine)[0], { name: 'Gastronomía', mine: false, n: 0 });
+  assert.equal(K.rubroSuggest('mark', mine)[0].name, 'Marketing digital'); // el tuyo antes que el genérico
+  assert.ok(K.rubroSuggest('digi', mine).some((x) => x.name === 'Marketing digital'), 'también por el principio de otra palabra');
+  assert.deepEqual(K.rubroSuggest('', mine), []);
+  assert.deepEqual(K.rubroSuggest('Música', [['Música', 3]], { generic: [] }), [], 'ya está escrito tal cual: nada que sugerir');
+  assert.ok(K.rubroSuggest('a', mine, { limit: 3 }).length <= 3);
+});
+
+test('rubroAliasClean: solo junta nombres que existen, en grupos de dos o más', () => {
+  const known = ['Música', 'musica', 'Músico', 'Abogacía', 'Legal', 'Diseño'];
+  const out = { groups: [
+    { name: 'Música', variants: ['musica', 'Músico', 'Music'] }, // "Music" no está cargado: no entra
+    { name: 'Legal', variants: ['Abogacía'] },
+    { name: 'Diseño', variants: ['Diseño gráfico'] }, // una sola clave conocida: no hay nada que juntar
+    { name: 'Otro', variants: ['Músico', 'Legal'] }, // ya están en otro grupo: gana el primero
+    null, { name: '', variants: ['a'] },
+  ] };
+  assert.deepEqual(K.rubroAliasClean(out, known), { musica: 'Música', musico: 'Música', legal: 'Legal', abogacia: 'Legal' });
+  assert.deepEqual(K.rubroAliasClean(null, known), {}); assert.deepEqual(K.rubroAliasClean({ groups: 'x' }, known), {});
+});
+
+test('rubroCanon: el nombre que eligió Claude, si no la forma más usada', () => {
+  const alias = { musico: 'Música' }; const spell = new Map([['musica', 'Música'], ['legal', 'Legal']]);
+  assert.equal(K.rubroCanon('Músico', alias, spell), 'Música');
+  assert.equal(K.rubroCanon('musica', alias, spell), 'Música');
+  assert.equal(K.rubroCanon(' LEGAL ', alias, spell), 'Legal');
+  assert.equal(K.rubroCanon('Diseño ', alias, spell), 'Diseño');
+  assert.equal(K.rubroCanon('', alias, spell), '');
+});
+
+test('rubroSpell: la forma mejor escrita, y entre esas la más usada', () => {
+  assert.equal(K.rubroSpell(new Map([['musica', 5], ['Música', 1]])), 'Música');
+  assert.equal(K.rubroSpell(new Map([['musica', 2]])), 'Música', 'un genérico conocido aporta su forma');
+  assert.equal(K.rubroSpell(new Map([['MARKETING', 3], ['marketing', 1], ['Marketing', 1]])), 'Marketing');
+  assert.equal(K.rubroSpell(new Map([['Fintech', 1], ['fintech', 4]])), 'Fintech');
+  assert.equal(K.rubroSpell(new Map([['Biotech', 2], ['BioTech', 3]])), 'BioTech');
+  assert.equal(K.rubroSpell(new Map()), '');
+});
+
+test('rubroFamiliesClean: familias de rubros que usás, sin repetir y con nombre canónico', () => {
+  const known = ['Pintura', 'Música', 'musico', 'Arte', 'Abogacía', 'Contabilidad', 'Marketing'];
+  const alias = { musico: 'Música', musica: 'Música' };
+  const out = { families: [
+    { name: 'arte', members: ['Pintura', 'Músico', 'Arte', 'Escultura'], why: 'expresiones artísticas' }, // "Arte" ya existe: se usa tal cual y no entra como miembro
+    { name: 'Servicios profesionales', members: ['Abogacía', 'Contabilidad'], why: '' },
+    { name: 'Comercial', members: ['Marketing'] }, // uno solo y la familia no existe: no hay nada que juntar
+    { name: 'Otra', members: ['Pintura', 'Marketing'] }, // Pintura ya está en otra familia
+    null, { name: '', members: ['Pintura', 'Música'] },
+  ] };
+  assert.deepEqual(K.rubroFamiliesClean(out, known, alias), [
+    { name: 'Arte', members: ['Pintura', 'Música'], why: 'expresiones artísticas' },
+    { name: 'Servicios profesionales', members: ['Abogacía', 'Contabilidad'], why: '' },
+  ]);
+  assert.deepEqual(K.rubroFamiliesClean({ families: [{ name: 'Arte', members: ['Pintura'] }] }, known), [{ name: 'Arte', members: ['Pintura'], why: '' }], 'si la familia ya es un rubro tuyo, alcanza con uno');
+  assert.deepEqual(K.rubroFamiliesClean(null, known), []);
+});
+
+test('peerMatches: su rubro dicho con tus palabras (rx) también se encuentra', () => {
+  const a = { r: 'sommelier', ro: 'cata de vinos', rx: 'Enología' }, b = { r: 'Zoología', ro: 'fauna' };
+  assert.deepEqual(K.peerMatches([a, b], 'enología'), [a]);
+  assert.deepEqual(K.peerMatches([{ r: 'sommelier', ro: 'cata de vinos' }], 'enología'), [], 'sin rx no calza');
+});

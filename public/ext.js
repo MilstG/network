@@ -1,5 +1,5 @@
 /* Red — invitados, red extendida y administración. Usa lo que define app.js (S, K, api, esc, openSheet…). */
-const { S, K, C, cname, vig, startCostOf, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc } = window.RedApp;
+const { S, K, C, cname, vig, startCostOf, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, extRubro, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc } = window.RedApp;
 const MEMBER_COLORS = ['var(--amber)', 'var(--teal)', 'var(--violet)', 'var(--pink)', 'var(--green)', 'var(--frost)', 'var(--red)', 'var(--t-ok)'];
 const members = () => S.data.members || [];
 const isOwner = () => !S.me || S.me.admin !== false; // quien administra esta Red (el resto son invitados)
@@ -43,17 +43,17 @@ function extIndex() {
     if (p.pm && C(p.pm) && (!e.maybe || p.c > e.maybe.pct)) e.maybe = { id: p.pm, pct: p.c || 0 };
     if (p.s && !e.seed.includes(m)) e.seed.push(m);
   }));
-  list.forEach((e) => { if (e.mine) e.maybe = null; if (e.sure) e.pct = 0; });
+  list.forEach((e) => { if (e.mine) e.maybe = null; if (e.sure) e.pct = 0; e.rx = [...new Set(String(e.r).split(',').map((x) => extRubro(x.trim())).filter(Boolean))].join(', '); }); // rx: sus rubros en tus palabras, para buscar
   const fresh = list.filter((e) => !e.mine);
   const short = (t) => (String(t).length > 60 ? String(t).slice(0, 58) + '…' : String(t));
   const tag = (text, why, kind, w, max = 6) => K.peerMatches(fresh, text || '').slice(0, max).forEach((e, i) => { if (e.why.some((x) => x.text === why)) return; e.why.push({ kind, text: why }); e.score += Math.max(0.5, w - i * 0.3); });
   S.data.requests.filter((r) => r.status !== 'resuelto').slice(0, 40).forEach((r) => tag(r.need, `${r.fromId && C(r.fromId) ? __('Por el pedido de ') + firstName(cname(r.fromId)) : __('Por tu pedido')}: ${short(r.need)}`, 'pedido', 5));
   S.data.ideas.forEach((i) => (i.needs || []).filter((n) => n && n.label && !n.contactId).forEach((n) => tag(n.label, __('Por tu idea «{0}»: {1}', short(i.title), short(n.label)), 'pedido', 4)));
   S.data.contacts.filter((c) => !c.private && (c.closeness || 2) >= 3 && String(c.seeks || '').trim()).slice(0, 80).forEach((c) => tag(c.seeks, __('{0} busca: {1}', firstName(c.name), short(c.seeks)), 'pedido', 2.5, 3));
-  // un rubro es un hueco si no tenés a nadie de ese rubro ni de uno equivalente ("Abogacía" y "Legal" son el mismo)
+  // un rubro es un hueco si no tenés a nadie de ese rubro ni de uno equivalente ("abogado" en su red y tu "Legal" son el mismo)
   const myRubros = [...new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => String(r.name || '').trim())).filter(Boolean))];
   fresh.forEach((e) => {
-    const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => !myRubros.some((m) => K.sameRubro(x, m)));
+    const gap = String(e.r).split(',').map((x) => x.trim()).filter(Boolean).find((x) => isGap(x, myRubros));
     if (gap) { e.why.push({ kind: 'hueco', text: __('{0}: no tenés a nadie de ese rubro', gap) }); e.score += 2; }
     if (e.via.length > 1) { e.why.push({ kind: 'varios', text: __('La conocen {0}', e.via.map((v) => firstName(v.m.from)).join(' y ')) }); e.score += 3; }
     e.score += Math.max(0, 12 - Math.min(...e.via.map(viaCost))) / 6; // cuanto más barato llegar, más interesa
@@ -179,9 +179,12 @@ function vExtMap() {
   } else if (!e) b += `<div class="card small muted" style="line-height:1.45">${__('Tocá a {0} para ver a quiénes llegás por esa persona, o un punto para ver quién es.', isOwner() ? __('un invitado') : __('alguien'))}</div>`;
   return shell(b + extNote(), 'form');
 }
+// ¿Un rubro de la red de otro es un hueco en la tuya? No, si es uno tuyo escrito distinto o del mismo grupo de sinónimos.
+const isGap = (x, myRubros) => !extRubro(x) && !myRubros.some((m) => K.sameRubro(x, m));
+// Sus grupos por rubro principal, con tus nombres cuando es el mismo rubro ("abogado" se ve como tu "Legal")
 function rubroGroups(list) {
-  const mine = new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => norm(r.name).trim()))); const by = new Map();
-  list.forEach((e) => { const r = String(e.r).split(',')[0].trim() || __('Sin rubro'); const k = norm(r); if (!by.has(k)) by.set(k, { name: r, n: 0, gap: r !== __('Sin rubro') && !mine.has(k) }); by.get(k).n++; });
+  const myRubros = [...new Set(S.data.contacts.flatMap((c) => rubrosOf(c).map((r) => r.name.trim())))]; const by = new Map();
+  list.forEach((e) => { const raw = String(e.r).split(',')[0].trim(); const r = raw ? extRubro(raw) || raw : __('Sin rubro'); const k = K.rubKey(r) || r; if (!by.has(k)) by.set(k, { name: r, n: 0, gap: !!raw && isGap(raw, myRubros) }); by.get(k).n++; });
   return [...by.values()].sort((a, b) => b.n - a.n);
 }
 function vExtMember(uid) {
@@ -374,7 +377,7 @@ function budgetCard(A) {
       <label class="check" style="margin:0;padding:0"><input type="checkbox" data-act="xbudgethard" ${A.settings.aiBudgetHard ? 'checked' : ''}><span class="small">${__('Al 100 %, cortar también lo que pido yo')}</span></label>`;
 }
 const agentLine = (A) => { const g = A.agent; const r = A.usage.routes.find((x) => x.route === 'ai/agent'); if (!g || !g.asks) return ''; return `<div class="tiny muted" style="margin-top:4px;line-height:1.45">${__('Copiloto: {0}, {1} acciones propuestas y {2} confirmadas{3}.', plural(g.asks, __('pedido'), __('pedidos')), g.proposed, g.done, r && r.cost && g.done ? (' ' + __('({0} por acción confirmada)', cents(r.cost / g.done))) : '')}</div>`; };
-const ROUTE_NAMES = { 'ai/agent': __('Copiloto'), 'ai/match': __('Pensar intros (matchmaker)'), matchmaker: __('Matchmaker semanal'), etiquetado: __('Etiquetado de contactos'), 'resumen semanal': __('Resumen semanal'), 'ai/ask': __('Preguntas libres'), 'ai/who': __('¿Quién hace…?'), 'ai/brief': 'Briefs', 'ai/parse': __('Registrar encuentros'), 'ai/parse-image': __('Fotos y tarjetas'), 'ai/contact': __('Contacto por voz'), 'ai/profile': __('Completar perfiles'), 'ai/solve': __('Resolver pedidos'), 'ai/reach': __('Llegar a alguien'), 'ai/intro': __('Mensajes de intro'), 'ai/reconnect': __('Excusas para escribir'), 'ai/trip': __('Viajes'), 'ai/gathering': __('Eventos'), 'ai/table': __('Mesa óptima'), digest: __('Resumen semanal') };
+const ROUTE_NAMES = { 'ai/agent': __('Copiloto'), 'ai/match': __('Pensar intros (matchmaker)'), matchmaker: __('Matchmaker semanal'), etiquetado: __('Etiquetado de contactos'), rubros: __('Unificar rubros'), 'resumen semanal': __('Resumen semanal'), 'ai/ask': __('Preguntas libres'), 'ai/who': __('¿Quién hace…?'), 'ai/brief': 'Briefs', 'ai/parse': __('Registrar encuentros'), 'ai/parse-image': __('Fotos y tarjetas'), 'ai/contact': __('Contacto por voz'), 'ai/profile': __('Completar perfiles'), 'ai/solve': __('Resolver pedidos'), 'ai/reach': __('Llegar a alguien'), 'ai/intro': __('Mensajes de intro'), 'ai/reconnect': __('Excusas para escribir'), 'ai/trip': __('Viajes'), 'ai/gathering': __('Eventos'), 'ai/table': __('Mesa óptima'), digest: __('Resumen semanal') };
 // Comunidad: un link para que se sume todo un grupo; los agentes de todos se hablan entre sí y nadie ve la red de nadie
 function communityBlock(A) {
   const c = A.community; let b = `<div class="section">${__('Comunidad')}</div>`;

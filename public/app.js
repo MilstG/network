@@ -177,7 +177,97 @@ const interestsText = (c) => join(c.interests, c.ai?.interests || []);
 // ---------------- modelo derivado ----------------
 const C = (id) => S.data.contacts.find((c) => c.id === +id);
 const cname = (id) => (C(id) ? C(id).name : '¿?');
-const rubrosOf = (c) => (c?.rubros || []).filter((r) => r.name && r.name.trim());
+// El mismo rubro escrito distinto ("musica" y "Música", y lo que Claude juntó: "Músico", "Music") se muestra y agrupa con un
+// solo nombre: el que eligió Claude o, si no, la forma mejor escrita (ver K.rubroSpell). Los contactos guardan lo que se escribió.
+let _rn = null;
+function rubroNames() {
+  if (_rn) return _rn;
+  const alias = S.data.settings?.rubroAlias || {}; const m = new Map();
+  S.data.contacts.forEach((c) => (c.rubros || []).forEach((r) => { const v = String((r && r.name) || '').trim(); const k = K.rubKey(v); if (!k) return; const x = m.get(k) || new Map(); x.set(v, (x.get(v) || 0) + 1); m.set(k, x); }));
+  const spell = new Map([...m.entries()].map(([k, x]) => [k, K.rubroSpell(x)]));
+  const al = { ...alias }; Object.values(alias).forEach((v) => { const k = K.rubKey(v); if (k && !(k in al)) al[k] = v; }); // el canónico, escrito de otra forma, también
+  return (_rn = { alias: al, spell, memo: new Map() });
+}
+const rubroName = (name) => { const R = rubroNames(); const v = String(name || ''); let o = R.memo.get(v); if (o == null) { o = K.rubroCanon(v, R.alias, R.spell); R.memo.set(v, o); } return o; };
+const rubrosOf = (c) => (c?.rubros || []).filter((r) => r && r.name && r.name.trim()).map((r) => { const n = rubroName(r.name); return n === r.name ? r : { ...r, name: n }; });
+// Un rubro de la red de otro, en tus palabras: el tuyo si es el mismo ("abogado" de un invitado y tu "Legal"), o ''.
+// Primero lo tuyo (tildes, mayúsculas, lo que juntó Claude en tu red); después lo que Claude cruzó entre redes.
+function extRubro(x) {
+  const k = K.rubKey(x); if (!k) return ''; const R = rubroNames();
+  if (R.alias[k] || R.spell.has(k)) return rubroName(x);
+  const m = (S.data.settings?.extRubros || {})[k]; return m ? rubroName(m) : '';
+}
+// Al guardar: un rubro que ya usás, escrito distinto ("musica"), queda como lo tenés ("Música"). Uno nuevo de verdad le pide
+// a Claude que se fije si es otro que ya tenés escrito de otra forma ("Músico", "Music"); la respuesta llega en un ratito.
+const snapRubro = (v) => { const t = String(v || '').replace(/\s+/g, ' ').trim(); if (!t) return ''; const n = rubroName(t); return n !== t ? n : K.rubroSpell(new Map([[t, 1]])); }; // "marketing" → "Marketing"
+const rubrosNew = (names) => { const R = rubroNames(); return names.some((n) => { const k = K.rubKey(n); return !!k && !R.spell.has(k) && !(k in R.alias); }); };
+async function unifyRubros() {
+  if (!S.ai || S.offline) return;
+  try {
+    const r = await api('POST', '/api/ai/rubros', {}); const m = (r && r.map) || {}, f = (r && r.fams) || [], x = (r && r.ext) || {};
+    if (JSON.stringify([m, f, x]) === JSON.stringify([S.data.settings.rubroAlias || {}, S.data.settings.rubroFams || [], S.data.settings.extRubros || {}])) return;
+    S.data.settings.rubroAlias = m; S.data.settings.rubroFams = f; S.data.settings.extRubros = x; invalidate(); if (!S.dirty && $sheet.classList.contains('hidden')) render();
+  } catch { /* sin IA o sin red: se agrupa igual por tildes y mayúsculas */ }
+}
+// Rubros parecidos que Claude propone juntar en uno más amplio ("Pintura" y "Música" → "Arte"). De cada uno cuenta la
+// gente que lo tiene de rubro principal y todavía no tiene el amplio. Lo que ya juntaste o dijiste que no, no vuelve.
+let _sup = null;
+function superSugs() {
+  if (_sup) return _sup; const st = S.data.settings || {}; const no = new Set(st.superNo || []);
+  const prim = S.data.contacts.map((c) => { const r = rubrosOf(c); return { id: c.id, p: r[0] ? K.rubKey(r[0].name) : '', all: new Set(r.map((x) => K.rubKey(x.name))) }; });
+  return (_sup = (st.rubroFams || []).filter((f) => f && f.name && !no.has(K.rubKey(f.name))).map((f) => {
+    const name = rubroName(f.name); const nk = K.rubKey(name);
+    const members = (f.members || []).map((m) => { const n = rubroName(m); const mk = K.rubKey(n); return { name: n, ids: prim.filter((x) => x.p === mk && !x.all.has(nk)).map((x) => x.id) }; }).filter((m) => m.ids.length && K.rubKey(m.name) !== nk);
+    const exists = prim.some((x) => x.all.has(nk));
+    return { name, why: f.why || '', members, exists, n: members.reduce((a, m) => a + m.ids.length, 0) };
+  }).filter((f) => f.members.length >= (f.exists ? 1 : 2) && f.n >= 2));
+}
+const andList = (xs) => (xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' ' + __('y') + ' ' + xs[xs.length - 1]); // "A, B y C"
+const superLine = (f) => `<span class="sup-from">${f.members.map((m) => `<span class="tag sup-chip"><span class="dot" style="background:${rubroColor(m.name)}"></span>${esc(m.name)} <span class="muted">${m.ids.length}</span></span>`).join('')}</span><span class="sup-arrow" aria-hidden="true">→</span><span class="tag sup-to">${esc(f.name)}</span>`;
+function superCard(f, i) {
+  return `<div class="card col sup-card" style="gap:10px"><div class="sup-line">${superLine(f)}</div>${f.why ? `<div class="tiny muted" style="line-height:1.4">${esc(f.why)}</div>` : ''}
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn sm primary" data-act="supopen" data-i="${i}">${__('Juntar en {0}', esc(f.name))}</button><button class="btn sm" data-act="superno" data-v="${esc(f.name)}">${__('Ahora no')}</button></div></div>`;
+}
+function sheetSuper(i) {
+  const f = superSugs()[+i]; if (!f) return;
+  openSheet(`<h2>${__('Juntar en un grupo más amplio')}</h2><p class="sub">${f.why ? esc(f.why) + '. ' : ''}${__('Así tu mapa y tus grupos quedan más ordenados.')}</p>
+  <form id="fsuper" data-i="${i}"><label for="sp-name">${__('Nombre del grupo')}</label><input id="sp-name" data-rubsug autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" required maxlength="80" value="${esc(f.name)}">
+  <label>${__('Qué rubros entran')}</label><div class="col" style="gap:0">${f.members.map((m, j) => `<label class="check sp-row"><input type="checkbox" class="sp-m" value="${j}" checked><span class="grow"><span class="dot" style="background:${rubroColor(m.name)};margin-right:6px"></span>${esc(m.name)}</span><span class="tiny muted">${__('{0} persona{1}', m.ids.length, m.ids.length === 1 ? '' : 's')}</span></label>`).join('')}</div>
+  <div class="answer small" id="sp-sum" style="margin-top:12px;line-height:1.45"></div>
+  <button type="submit" class="btn primary full" style="margin-top:14px">${__('Juntar')}</button><button type="button" class="btn full" style="margin-top:8px" data-act="superno" data-v="${esc(f.name)}">${__('No, gracias')}</button></form>`);
+  superSum();
+}
+function superSum() {
+  const fm = document.getElementById('fsuper'); const out = document.getElementById('sp-sum'); if (!fm || !out) return; const f = superSugs()[+fm.dataset.i]; if (!f) return;
+  const on = [...fm.querySelectorAll('.sp-m:checked')].map((x) => f.members[+x.value]); const n = on.reduce((a, m) => a + m.ids.length, 0); const name = document.getElementById('sp-name').value.trim() || f.name;
+  out.innerHTML = on.length ? __('<b>{0}</b> pasa a ser el rubro principal de {1} persona{2}. {3} queda{4} como su segundo rubro: no se pierde nada.', esc(name), n, n === 1 ? '' : 's', andList(on.map((m) => '<b>' + esc(m.name) + '</b>')), on.length > 1 ? 'n' : '') : __('Elegí al menos un rubro.');
+  fm.querySelector('button[type=submit]').disabled = !on.length;
+}
+async function superApply(fm) {
+  const f = superSugs()[+fm.dataset.i]; if (!f) return closeSheet();
+  const name = snapRubro(document.getElementById('sp-name').value) || f.name;
+  const ids = [...new Set([...fm.querySelectorAll('.sp-m:checked')].flatMap((x) => f.members[+x.value].ids))]; if (!ids.length) return;
+  const put = (r) => { (r.updated || []).forEach((u) => { const c = C(u.id); if (c) Object.assign(c, u); }); invalidate(); };
+  put(await api('POST', '/api/contacts/bulk-update', { ids, rubroFirst: name }));
+  closeSheet(); render();
+  toast(__('{0} ahora agrupa a {1} persona{2}', name, ids.length, ids.length === 1 ? '' : 's'), { label: __('Deshacer'), fn: async () => { put(await api('POST', '/api/contacts/bulk-update', { ids, rubroUnfirst: name })); render(); } });
+}
+function superNo(name) {
+  const st = S.data.settings; st.superNo = [...new Set([...(st.superNo || []), K.rubKey(name)])]; invalidate();
+  api('PUT', '/api/settings', { superNo: st.superNo }).catch(() => {}); closeSheet(); render();
+  toast(__('Listo, no te lo vuelvo a sugerir'), { label: __('Deshacer'), fn: () => { st.superNo = st.superNo.filter((x) => x !== K.rubKey(name)); invalidate(); api('PUT', '/api/settings', { superNo: st.superNo }).catch(() => {}); render(); } });
+}
+// Mientras cargás o editás a alguien: un rubro nuevo que parece uno que ya tenés escrito de otra forma se avisa abajo del
+// campo, con un toque para usar el tuyo. Lo decide Claude (los sinónimos sueltos juntarían rubros vecinos).
+async function rubroSameHint(inp) {
+  const wrap = inp.closest('.rub-row') || inp; const old = wrap.nextElementSibling?.classList.contains('rb-hint') ? wrap.nextElementSibling : null; if (old) old.remove();
+  const v = inp.value.trim(); if (!v || !rubrosNew([v])) return;
+  if (!S.ai || S.offline || !rubroStats().length) return; // sin IA, lo escrito distinto (tildes, mayúsculas) ya se junta al guardar
+  const same = await api('POST', '/api/ai/rubro-same', { name: v }).then((r) => (r && r.same) || '').catch(() => '');
+  if (!same || !inp.isConnected || inp.value.trim() !== v || K.rubKey(same) === K.rubKey(v)) return;
+  wrap.insertAdjacentHTML('afterend', `<div class="rb-hint tiny" role="status"><span>${__('¿Es lo mismo que <b>{0}</b>? Así ya está en tu red.', esc(same))}</span><button type="button" class="btn sm" data-act="rbsame" data-v="${esc(same)}">${__('Usar {0}', esc(same))}</button></div>`);
+  const h = wrap.nextElementSibling; h._inp = inp;
+}
 // rubrosOf arma sectores (mapa, colores, grupos): solo los que tienen rubro. jobsOf suma los que tienen solo un rol
 // (un cargo importado sin empresa): para buscar, mostrar y editar, no para dibujar sectores.
 const jobsOf = (c) => K.jobsOf(c); const jobsText = (c, sep = ', ') => jobsOf(c).map((r) => K.jobLabel(r)).join(sep);
@@ -189,7 +279,7 @@ function rubroStats() {
   S.data.contacts.forEach((c) => rubrosOf(c).forEach((r) => { const k = r.name.trim(); m.set(k, (m.get(k) || 0) + 1); }));
   return (_rs = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])));
 }
-function rubroColor(name) { if (!name) return '#6B7383'; const i = rubroStats().findIndex((x) => x[0] === name.trim()); return i < 0 ? '#6B7383' : PALETTE[i % PALETTE.length]; }
+function rubroColor(name) { if (!name) return '#6B7383'; const n = rubroName(name.trim()); const i = rubroStats().findIndex((x) => x[0] === n); return i < 0 ? '#6B7383' : PALETTE[i % PALETTE.length]; }
 const colorOf = (c) => rubroColor(rubrosOf(c)[0]?.name);
 // Lugares: país y ciudad de cada contacto (texto libre, comparado sin acentos ni mayúsculas)
 const COUNTRIES = ['Argentina', 'Uruguay', 'Chile', __('Brasil'), 'Paraguay', 'Bolivia', __('Perú'), 'Colombia', 'Ecuador', 'Venezuela', __('México'), __('Estados Unidos'), __('Canadá'), __('España'), __('Italia'), __('Francia'), __('Alemania'), __('Reino Unido'), 'Portugal', __('Países Bajos'), __('Suiza'), 'Israel', 'Malta', __('Emiratos Árabes Unidos'), 'China', __('Japón'), 'Australia'];
@@ -230,7 +320,7 @@ function adjacency() {
   return (_adj = adj);
 }
 let _tree = null, _sw = null;
-function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; _cs = null; }
+function invalidate() { S.ver = (S.ver || 0) + 1; _rm = null; _ob = null; _ps = null; _tree = null; _sw = null; _rs = null; _last = null; _adj = null; _tok = null; _sugs = null; _bc = null; _grp = null; _gt = null; _w = null; _bw = null; _vg = null; _fm = null; _co = null; _ak = null; _wt = null; _ie = null; _aim = null; _am = null; _ri = null; _as = null; _sugsMain = null; _cs = null; _rn = null; _sup = null; }
 const related = (a, b) => adjacency().get(+a)?.has(+b);
 // "no es el momento": la intro queda pospuesta un mes y después vuelve a sugerirse
 const introLive = (i) => !(i.status === 'pospuesta' && (i.until || '') <= today());
@@ -549,7 +639,7 @@ function sheetExt(o = {}) {
   <label for="x-role">${__('A qué se dedica')}</label><input id="x-role" required value="${esc(o.role || '')}" placeholder="${__('Ej: escribana, tiene una bodega')}">
   <div class="grid2"><div><label for="x-rel">${__('Qué es de esa persona')}</label><input id="x-rel" value="${esc(o.relation || '')}" placeholder="${__('Ej: cuñado, ex socio…')}"></div><div><label for="x-name">${__('Nombre (opcional)')}</label><input id="x-name" value="${esc(o.name || '')}"></div></div>
   <label for="x-co">${__('Empresa (opcional)')}</label><input id="x-co" value="${esc(o.company || '')}">
-  <div class="grid2"><div><label for="x-rub">${__('Rubro (opcional)')}</label><input id="x-rub" value="${esc(o.rubro || '')}"></div><div><label for="x-city">${__('Dónde está (opcional)')}</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
+  <div class="grid2"><div><label for="x-rub">${__('Rubro (opcional)')}</label><input id="x-rub" data-rubsug autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" value="${esc(o.rubro || '')}"></div><div><label for="x-city">${__('Dónde está (opcional)')}</label><input id="x-city" value="${esc(o.city || '')}"></div></div>
   <div class="row sheet-actions"><button type="button" class="btn grow" data-act="close">${__('Cancelar')}</button><button type="submit" class="btn primary grow">${__('Guardar')}</button></div>
   ${o.id && o.status === 'ok' ? `<div class="row" style="margin-top:8px;flex-wrap:wrap"><button type="button" class="btn sm" data-act="extpromote" data-id="${o.id}">${__('Ya lo conocí: pasarlo a contacto')}</button><button type="button" class="btn sm" data-act="extintro" data-id="${o.id}">${__('Pedir intro')}</button><button type="button" class="btn sm" data-act="extdel" data-id="${o.id}" style="color:var(--red)">${__('Borrar')}</button></div>` : ''}</form>`);
 }
@@ -557,7 +647,7 @@ async function extSaveForm(f) {
   const via = cpVal('x-via')[0]; const v = (x) => document.getElementById(x).value.trim();
   if (!via) { toast(__('Elegí quién lo conoce')); return; } if (!v('x-role')) { toast(__('Contame a qué se dedica')); return; }
   const id = +f.dataset.id || null; const old = id ? S.data.exts.find((e) => e.id === id) || {} : {};
-  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: v('x-rub'), city: v('x-city'), company: v('x-co'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
+  const r = await save('ext', { ...old, via, role: v('x-role'), relation: v('x-rel'), name: v('x-name'), rubro: snapRubro(v('x-rub')), city: v('x-city'), company: v('x-co'), status: 'ok', viaName: '', date: old.date || today(), reviewedAt: today(), source: old.source || 'manual' });
   S.data.exts = S.data.exts.filter((e) => e.id !== r.id).concat(r); if (old.status && old.status !== 'ok') checkinDone();
   closeSheet(); render(); toast(__('Anotado: {0} conoce a {1}', firstName(cname(via)), extTitle(r)));
 }
@@ -935,6 +1025,7 @@ function vRed() {
   const fu = followups().length;
   if (fu) b += `<button class="banner" data-go="conectar">${__('<b>{0}</b> intro{1} resultado: ¿{2} fruto? →', fu, fu > 1 ? __('s esperan') : (' ' + __('espera')), fu > 1 ? __('dieron') : __('dio'))}</button>`;
   if (inbox) b += `<button class="banner" data-go="bandeja">${__('<b>{0}</b> encuentro{1} o chat{2} para registrar →', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '')}</button>`;
+  { const sp = superSugs(); if (sp.length) b += `<button class="banner" data-act="supopen" data-i="0">${__('Ordená tu mapa: juntá <b>{0}</b> en <b>{1}</b>{2} →', andList(sp[0].members.map((m) => esc(m.name))), esc(sp[0].name), sp.length > 1 ? ' ' + __('(y {0} idea{1} más en Dinámicas)', sp.length - 1, sp.length > 2 ? 's' : '') : '')}</button>`; }
   const bd = K.upcomingBirthdays(S.data.contacts, today(), 14);
   if (bd.length) b += `<div class="card"><div class="tiny muted" style="margin-bottom:6px">${__('Cumpleaños')}</div><div class="tags">${bd.slice(0, 6).map((x) => `<span class="person clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}${esc(firstName(x.c.name))} <span class="muted">· ${x.inDays === 0 ? `<b style="color:var(--amber)">${__('hoy</b>')}` : x.inDays === 1 ? __('mañana') : __('en {0}d', x.inDays)}</span></span>`).join('')}</div></div>`;
   if (S.data.digest?.text) b += `<button class="card clickable" style="width:100%;text-align:left;color:inherit" data-go="resumen"><div class="tiny muted">${__('Tu semana')}</div><div class="small" style="color:var(--tx2);line-height:1.45;margin-top:4px">${esc(S.data.digest.text.slice(0, 200))}${S.data.digest.text.length > 200 ? '…' : ''}</div></button>`;
@@ -1536,6 +1627,7 @@ function vDin() {
     rs.forEach(([name]) => { const p = P.get(name); svg += haloText(p.x, p.y + p.r + 13, name.length > 20 ? name.slice(0, 19) + '…' : name, labelCol(rubroColor(name)), 10.5); });
     b += svg + `</svg><p class="tiny muted" style="margin:0 0 8px">${__('Grosor de cada línea = vínculos que cruzan esos dos grupos. Un contacto multi-rubro cuenta en cada grupo.')}</p>`;
   }
+  { const sp = superSugs(); if (sp.length) b += `<div class="section">${__('Grupos que podrías juntar')}</div>` + sp.map(superCard).join(''); }
   const insights = [];
   const gaps = [];
   rs.forEach(([x, cx], i) => rs.slice(i + 1).forEach(([y, cy]) => { if (cx >= 2 && cy >= 2 && !cross.get([x, y].sort().join('|'))) gaps.push([x, y]); }));
@@ -2024,7 +2116,7 @@ function placeInputs(c, pre) {
   return `<div class="grid2"><div><label for="${pre}-city">${__('Ciudad')}</label><input id="${pre}-city" list="${pre}-cities" autocomplete="off" value="${esc(c.city || '')}" placeholder="${__('Ej: Buenos Aires')}"><datalist id="${pre}-cities">${placeStats('city').map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div>
   <div><label for="${pre}-country">${__('País')}</label><input id="${pre}-country" list="${pre}-countries" autocomplete="off" value="${esc(c.country || '')}" placeholder="${__('Ej: Argentina')}"><datalist id="${pre}-countries">${countries.map((n) => `<option value="${esc(n)}">`).join('')}</datalist></div></div>`;
 }
-function rubroRow(r = {}) { return `<div class="rub-row"><input class="rb-n" list="rubros" placeholder="${__('Rubro')}" value="${esc(r.name || '')}"><input class="rb-r" placeholder="${__('Rol (ej: inversor)')}" value="${esc(r.role || '')}"><button type="button" class="icon-btn" style="width:36px;height:44px;border-radius:10px" data-act="rmrub" aria-label="${__('Quitar rubro')}">${I.x}</button></div>`; }
+function rubroRow(r = {}) { return `<div class="rub-row"><input class="rb-n" data-rubsug autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-label="${__('Rubro')}" placeholder="${__('Rubro')}" value="${esc(r.name || '')}"><input class="rb-r" placeholder="${__('Rol (ej: inversor)')}" value="${esc(r.role || '')}"><button type="button" class="icon-btn" style="width:36px;height:44px;border-radius:10px" data-act="rmrub" aria-label="${__('Quitar rubro')}">${I.x}</button></div>`; }
 function vEdit(id) {
   const c = id ? C(id) : { closeness: 2, rubros: [{}], name: S.newName || '' }; S.newName = '';
   if (!c) return shell(`<div class="empty">${__('No existe.')}</div>`, '');
@@ -2034,7 +2126,6 @@ function vEdit(id) {
   <label for="f-name">${__('Nombre')}</label><input id="f-name" autocomplete="off" aria-describedby="f-name-err" value="${esc(c.name || '')}"${id ? '' : ` placeholder="${__('Ej: Paula Gómez')}"`}><div id="f-name-err" class="ferr hidden" role="alert">${__('Poné al menos el nombre para guardar.')}</div>
   <label>${__('Cuán bien lo conocés')}</label><div class="seg" id="f-close">${CLOSE.map((l, i) => `<button type="button" class="${(c.closeness || 2) === i + 1 ? 'on' : ''}" data-act="pickclose" data-v="${i + 1}">${l}</button>`).join('')}</div>
   <label>${__('Rubros (el primero es el principal)')}</label><div id="rubs">${rubs.map(rubroRow).join('')}</div><button type="button" class="btn sm" data-act="addrub">${__('+ Rubro')}</button>
-  <datalist id="rubros">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist>
   <label for="f-help">${__('Ofrece / puede ayudar con (separá con comas)')}</label><input id="f-help" placeholder="${__('Ej: capital, bancos, médicos del club')}" value="${esc(c.canHelp || '')}">
   <label for="f-seeks">${__('Ahora busca')}</label><input id="f-seeks" placeholder="${__('Ej: local en Núñez, socio técnico…')}" value="${esc(c.seeks || '')}">
   ${id ? '' : `<div class="tiny muted" style="margin-top:8px;line-height:1.45">${__('Con esto alcanza: lo que falte te lo voy preguntando en Hoy, de a una cosa por vez.')}</div>`}
@@ -2313,6 +2404,8 @@ document.addEventListener('input', (e) => {
   if (e.target.id === 'att-q') { const q = norm(e.target.value); document.querySelectorAll('.att-row').forEach((r) => { r.style.display = !q || r.dataset.n.includes(q) ? '' : 'none'; }); }
 });
 document.addEventListener('change', (e) => {
+  if (e.target.classList.contains('sp-m')) return superSum();
+  if (e.target.matches('.rb-n, #pf-rub')) { rubroSameHint(e.target); return; }
   if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; impRefresh(false); return; }
   if (e.target.id === 'peer-file' && e.target.files[0]) { e.target.files[0].text().then(importPeer).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.id === 'wa-file' && e.target.files.length) { Promise.all([...e.target.files].map((f) => f.text().then((t) => ({ t, name: f.name })))).then((fs) => fs.forEach((f) => waRead(f.t, f.name))).catch(() => toast(__('No pude leer el archivo'))); return; }
@@ -2327,6 +2420,45 @@ document.addEventListener('change', (e) => {
 });
 window.addEventListener('beforeunload', (e) => { if (S.dirty) e.preventDefault(); });
 $sheet.addEventListener('click', (e) => { if (e.target === $sheet) closeSheet(); });
+// ---------------- sugerencias de rubro al escribir ----------------
+// En los campos de rubro ([data-rubsug]): los que ya usás y unos genéricos, sin importar tildes ni mayúsculas ("musi" →
+// "Música"). Reemplaza al <datalist>, que distingue tildes y en el celular casi no se ve. Flota sobre la hoja (fixed).
+const RS = { el: null, inp: null, hi: -1, list: [] };
+function rsClose() { if (RS.el) RS.el.remove(); if (RS.inp) RS.inp.setAttribute('aria-expanded', 'false'); RS.el = null; RS.inp = null; RS.hi = -1; RS.list = []; }
+function rsDraw(inp) {
+  const list = K.rubroSuggest(inp.value, rubroStats(), { limit: 7 });
+  if (!list.length) return rsClose();
+  if (RS.inp !== inp) { rsClose(); RS.inp = inp; }
+  if (!RS.el) { RS.el = document.createElement('div'); RS.el.className = 'rs-list'; RS.el.id = 'rs-list'; RS.el.setAttribute('role', 'listbox'); document.body.appendChild(RS.el); }
+  RS.list = list; RS.hi = Math.min(RS.hi, list.length - 1);
+  RS.el.innerHTML = list.map((x, i) => `<button type="button" tabindex="-1" class="cp-item${i === RS.hi ? ' hi' : ''}" role="option" id="rs-${i}" aria-selected="${i === RS.hi}" data-i="${i}"><span class="grow"><span class="cp-n">${esc(x.name)}</span></span><span class="tiny muted">${x.mine ? __('{0} contacto{1}', x.n, x.n === 1 ? '' : 's') : __('sugerido')}</span></button>`).join('');
+  inp.setAttribute('aria-expanded', 'true'); inp.setAttribute('aria-controls', 'rs-list');
+  if (RS.hi >= 0) inp.setAttribute('aria-activedescendant', 'rs-' + RS.hi); else inp.removeAttribute('aria-activedescendant');
+  rsPlace();
+}
+// debajo del campo; si no entra (el teclado del celular tapa la mitad de abajo), arriba
+function rsPlace() {
+  if (!RS.el || !RS.inp) return; const r = RS.inp.getBoundingClientRect(); if (!RS.inp.isConnected || !r.width) return rsClose();
+  const vh = window.visualViewport ? window.visualViewport.height : innerHeight; const w = Math.min(Math.max(r.width, 220), innerWidth - 16); const h = RS.el.offsetHeight;
+  const below = r.bottom + 4 + h <= vh || r.top - 4 - h < 0;
+  Object.assign(RS.el.style, { left: Math.max(8, Math.min(r.left, innerWidth - w - 8)) + 'px', width: w + 'px', top: (below ? r.bottom + 4 : r.top - 4 - h) + 'px' });
+}
+function rsPick(i) {
+  const x = RS.list[i]; const inp = RS.inp; if (!x || !inp) return;
+  inp.value = x.name; if (inp.closest('#fc')) S.dirty = true; rsClose(); if (inp.id === 'sp-name') superSum();
+  const h = (inp.closest('.rub-row') || inp).nextElementSibling; if (h?.classList.contains('rb-hint')) h.remove(); // eligió uno que ya existe
+}
+document.addEventListener('input', (e) => { if (e.target.matches?.('[data-rubsug]')) { RS.hi = -1; rsDraw(e.target); if (e.target.id === 'sp-name') superSum(); } });
+document.addEventListener('keydown', (e) => {
+  if (!RS.el || e.target !== RS.inp) return; const n = RS.list.length;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); RS.hi = e.key === 'ArrowDown' ? (RS.hi + 1) % n : RS.hi <= 0 ? n - 1 : RS.hi - 1; rsDraw(e.target); }
+  else if (e.key === 'Enter' && RS.hi >= 0) { e.preventDefault(); e.stopPropagation(); rsPick(RS.hi); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); rsClose(); } // cierra la lista, no la hoja
+  else if (e.key === 'Tab') rsClose();
+}, true);
+document.addEventListener('pointerdown', (e) => { const b = e.target.closest?.('.rs-list .cp-item'); if (b) { e.preventDefault(); rsPick(+b.dataset.i); } }, true); // sin perder el foco del campo
+document.addEventListener('focusout', (e) => { if (e.target === RS.inp) setTimeout(() => { if (RS.inp && document.activeElement !== RS.inp) rsClose(); }, 120); });
+window.addEventListener('scroll', rsPlace, true); window.addEventListener('resize', rsPlace); window.visualViewport?.addEventListener('resize', rsPlace);
 // ---------------- selector de contactos ----------------
 // Reemplaza a los <select> de personas, que con una red grande no se pueden usar: se busca escribiendo (nombre, rubro,
 // ciudad o lista), muestra sugeridos, no ofrece a quien no corresponde (ej: a los que ya conoce) y deja sumar a alguien
@@ -3037,7 +3169,7 @@ function sheetProfile(c) {
   const noRub = !rubrosOf(c).length; const ai = S.ai && !c.private;
   openSheet(`<h2>${esc(c.name)}</h2><p class="sub">${ai ? __('Contalo como te salga y Claude lo ordena, o completalo directo.') : __('Con esto aparece en sugerencias y pedidos.')}</p><form id="fprof" data-id="${c.id}">
   ${ai ? `<textarea id="voice" style="min-height:80px" placeholder="${__('Ej: «es contadora, trabaja con pymes, busca clientes nuevos y le encanta el pádel»')}" aria-label="${__('Contá a qué se dedica')}"></textarea><div class="row" style="margin-top:6px"><button type="button" class="btn sm mic" id="micbtn" data-act="mic">${I.mic}<span>${__('Dictar')}</span></button><button type="button" class="btn sm" data-act="profai" data-id="${c.id}">${__('{0} Ordenar con Claude', I.spark)}</button></div>` : ''}
-  ${noRub ? `<div class="grid2"><div><label for="pf-rub">${__('Rubro')}</label><input id="pf-rub" list="rubros-pf" placeholder="${__('Ej: Contabilidad')}"><datalist id="rubros-pf">${rubroStats().map(([n]) => `<option value="${esc(n)}">`).join('')}</datalist></div><div><label for="pf-role">${__('Rol')}</label><input id="pf-role" placeholder="${__('Ej: contadora')}" value="${esc(jobsOf(c)[0]?.role || '')}"></div></div>` : ''}
+  ${noRub ? `<div class="grid2"><div><label for="pf-rub">${__('Rubro')}</label><input id="pf-rub" data-rubsug autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="${__('Ej: Contabilidad')}"></div><div><label for="pf-role">${__('Rol')}</label><input id="pf-role" placeholder="${__('Ej: contadora')}" value="${esc(jobsOf(c)[0]?.role || '')}"></div></div>` : ''}
   ${!c.city || !c.country ? placeInputs(c, 'pf') : ''}
   <label for="pf-help">${__('Ofrece / puede ayudar con')}</label><input id="pf-help" value="${esc(c.canHelp || '')}" placeholder="${__('Ej: impuestos, sociedades')}">
   <label for="pf-seeks">${__('Ahora busca')}</label><input id="pf-seeks" value="${esc(c.seeks || '')}" placeholder="${__('Ej: clientes nuevos')}">
@@ -3866,6 +3998,9 @@ document.addEventListener('click', async (e) => {
     case 'cpdel': return cpSet(d.cp, cpVal(d.cp).filter((x) => x !== +d.id), false);
     case 'vcontact': return sheetVoiceContact(!!d.mic);
     case 'vcmic': return toggleMic(document.getElementById('vc-mic'), document.getElementById('vc-text'));
+    case 'supopen': return sheetSuper(d.i);
+    case 'superno': return superNo(d.v);
+    case 'rbsame': { const h = el.closest('.rb-hint'); const inp = h?._inp; if (inp) { inp.value = d.v; if (inp.closest('#fc')) S.dirty = true; } h?.remove(); return; }
     case 'addrub': S.dirty = true; document.getElementById('rubs').insertAdjacentHTML('beforeend', rubroRow()); return;
     case 'addmethod': S.dirty = true; document.getElementById('methods').insertAdjacentHTML('beforeend', methodRow()); document.querySelector('#methods .m-row:last-child .m-t').focus(); return;
     case 'rmmethod': S.dirty = true; el.closest('.m-row').remove(); return;
@@ -4161,6 +4296,7 @@ document.addEventListener('submit', async (e) => {
   if (e.target.id === 'fquest' || e.target.id === 'fprolink') return; // PRO: los atiende pro.js
   e.preventDefault(); const f = e.target; const btn = e.submitter || f.querySelector('button[type=submit]') || f.querySelector('button:not([type=button])');
   await busy(btn, async () => {
+    if (f.id === 'fsuper') return superApply(f);
     if (f.id === 'fwho') { const q = document.getElementById('w-q').value.trim(); if (!q) { document.getElementById('w-q').focus(); return; } whoStart(q); return; }
     if (f.id === 'fforgot') { const em = document.getElementById('fem').value.trim(); if (!em) { document.getElementById('fem').focus(); return; } const r = await api('POST', '/api/public/forgot', { email: em }); renderForgot(em, r); return; }
     if (f.id === 'flogin') { await api('POST', '/api/login', { email: (document.getElementById('em')?.value || '').trim(), password: document.getElementById('pw').value }); await boot(); return; }
@@ -4187,7 +4323,8 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'fc') {
       const id = +f.dataset.id || null; const old = id ? C(id) : {};
       { const nm = document.getElementById('f-name'); const bad = !nm.value.trim(); document.getElementById('f-name-err').classList.toggle('hidden', !bad); nm.classList.toggle('bad', bad); nm.setAttribute('aria-invalid', bad); if (bad) { nm.focus(); nm.scrollIntoView({ block: 'center' }); return; } }
-      const rubros = [...document.querySelectorAll('#rubs .rub-row')].map((r) => ({ name: r.querySelector('.rb-n').value.trim(), role: r.querySelector('.rb-r').value.trim() })).filter((r) => r.name || r.role); // un rol sin rubro también vale
+      const rubros = [...document.querySelectorAll('#rubs .rub-row')].map((r) => ({ name: snapRubro(r.querySelector('.rb-n').value), role: r.querySelector('.rb-r').value.trim() })).filter((r) => r.name || r.role); // un rol sin rubro también vale
+      const newRub = rubrosNew(rubros.map((r) => r.name));
       const on = document.querySelector('#f-close button.on'); const v = (x) => document.getElementById(x).value.trim();
       const methods = [...document.querySelectorAll('#methods .m-row')].map((r) => ({ type: r.querySelector('.m-t').value, value: r.querySelector('.m-v').value.trim(), ...(r.querySelector('.m-v').dataset.label ? { label: r.querySelector('.m-v').dataset.label } : {}) })).filter((m) => m.value);
       const bday = K.parseBirthday(v('f-bday')); if (bday === null) { toast(__('Cumpleaños: usá dd/mm o dd/mm/aaaa')); document.getElementById('f-more').open = true; document.getElementById('f-bday').focus(); return; }
@@ -4196,6 +4333,7 @@ document.addEventListener('submit', async (e) => {
       if (!id) { const d = K.findDuplicates(S.data.contacts, [obj], { fuzzy: true })[0]; if (d && !confirm(__('Ya tenés a {0} ({1}). ¿Crear igual?', d[1].name, d[2]))) return; }
       const r = await save('contact', obj); S.dirty = false;
       if (id) Object.assign(old, r); else S.data.contacts.push(r);
+      if (newRub) unifyRubros();
       // quien te lo presentó lo conoce (y viceversa): el vínculo se crea solo
       if (r.introducedBy && C(r.introducedBy)) await ensureRelation(r.id, +r.introducedBy, 'presentado');
       if (!id && e.submitter?.dataset.again) { toast(__('Guardé a {0}', r.name), { label: __('Ver'), fn: () => go('contacto/' + r.id) }); go('editar/nuevo'); return; }
@@ -4269,10 +4407,10 @@ document.addEventListener('submit', async (e) => {
     }
     if (f.id === 'fprof') {
       const c = C(+f.dataset.id); if (!c) return; const v = (x) => (document.getElementById(x)?.value || '').trim();
-      const rub = v('pf-rub'); const rest = jobsOf(c).filter((r, i) => !(i === 0 && !r.name)); // si tenía solo un rol, el rubro nuevo lo completa
+      const rub = snapRubro(v('pf-rub')); const newRub = rubrosNew([rub]); const rest = jobsOf(c).filter((r, i) => !(i === 0 && !r.name)); // si tenía solo un rol, el rubro nuevo lo completa
       const role = v('pf-role'); const rubros = rub ? [{ name: rub, role }, ...rest] : document.getElementById('pf-role') ? [...(role ? [{ name: '', role }] : []), ...rest] : c.rubros || [];
       Object.assign(c, await save('contact', { ...c, rubros, ...(document.getElementById('pf-city') ? { city: v('pf-city'), country: v('pf-country') } : {}), canHelp: v('pf-help'), seeks: v('pf-seeks'), interests: v('pf-int'), profileAskedAt: today(), ...(v('pf-seeks') ? { reviewedAt: today() } : {}) }));
-      closeSheet(); toast(__('Perfil completo')); render(); return;
+      closeSheet(); toast(__('Perfil completo')); render(); if (newRub) unifyRubros(); return;
     }
     if (f.id === 'ftask') {
       const id = +f.dataset.id || null; const old = id ? S.data.tasks.find((t) => t.id === id) : {};
@@ -4331,6 +4469,7 @@ async function boot() {
   await flushQueue().catch(() => {});
   try { await reload(); } catch (e) { if (!cache) throw e; S.data = normData(cache.data); S.offline = true; invalidate(); }
   offlineBar(); await pickShared(); render(); resumeJobs();
+  if (rubroNames().spell.size > 1 || (S.data.members || []).length) setTimeout(unifyRubros, 3000); // rubros cargados antes (o desde otro lado) que Claude todavía no vio: si no hay nada nuevo, no lo llama
   setTimeout(sentShow, 800); // volvió de WhatsApp y el teléfono había cerrado la app
   if (typeof askVig === 'function') askVig(me); // ext.js: una pregunta pendiente para invitados
 }
@@ -4366,6 +4505,6 @@ function installCard() {
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && S.data.contacts && !$sheet.innerHTML && !S.dirty && !['editar', 'encuentro', 'mesa', 'llegar', 'importar'].includes(route()[0])) { try { await flushQueue(); await reload(); S.offline = false; offlineBar(); render(); } catch (e) {} } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // lo que usa ext.js (invitados, red extendida, administración), que se carga después de este archivo
-window.RedApp = { I, closeSugs, askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
+window.RedApp = { I, closeSugs, askCostOf, startCostOf, LS, realContacts, sampleLoad, sampleClear, sampleContacts, S, K, C, cname, vig, norm, api, toast, openSheet, closeSheet, render, go, header, shell, firstName, fmtDate, CLOSE, rubrosOf, extRubro, route, daysSince, initials, esc, reload, IDB, cpick, cpVal, peerTitle, peerSub, peerDesc };
 boot();
 })();
