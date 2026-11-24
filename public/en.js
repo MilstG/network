@@ -3552,5 +3552,7 @@
   "Ordená tu mapa: juntá <b>{0}</b> en <b>{1}</b>{2} →": "Tidy your map: group <b>{0}</b> under <b>{1}</b>{2} →",
   "(y {0} idea{1} más en Dinámicas)": "(and {0} more {1?ideas:idea} in Dynamics)",
   "Grupos que podrías juntar": "Groups you could combine",
+  "No mostrar estas ideas en el mapa": "Don't show these ideas on the map",
+  "Listo, no lo muestro más en el mapa. Las ideas siguen en Dinámicas": "Done, it won't show on the map anymore. The ideas are still in Dynamics",
 };
 });

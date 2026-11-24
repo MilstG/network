@@ -264,6 +264,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(fr.fams?.[0]?.name === 'Arte' && fr.fams[0].members.join() === 'Pintura,Música', 'Claude propone juntar rubros parecidos en uno más amplio');
       await p.evaluate(() => { window.RedApp.S.dirty = false; }); await p.reload(); await idle(); await p.goto(U + '#/red'); await idle();
       ok(/Pintura y Música.*Arte/.test(await p.locator('.banner[data-act=supopen]').innerText().catch(() => '')), 'el mapa sugiere juntarlos');
+      await p.click('[data-act=supmapno]'); await idle();
+      ok(await p.locator('.banner[data-act=supopen]').count() === 0 && (await data()).settings.superMapNo.includes('arte'), 'la idea se cierra en el mapa con la cruz');
+      await p.reload(); await idle(); await p.goto(U + '#/red'); await idle();
+      ok(await p.locator('.banner[data-act=supopen]').count() === 0, 'y no vuelve al mapa');
       await p.goto(U + '#/dinamicas'); await idle();
       ok(await p.locator('.sup-card:has-text("Expresiones artísticas")').count() === 1, 'Dinámicas muestra la sugerencia con el porqué');
       await p.click('.sup-card [data-act=supopen]'); await idle();
@@ -278,7 +282,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(rub('Gus Guitarra') === 'Músico/guitarrista' && rub('Pablo Pintor') === 'Pintura,Docencia', 'Deshacer lo deja como estaba');
       await p.click('.sup-card [data-act=superno]'); await idle();
       ok(await p.locator('.sup-card').count() === 0 && (await data()).settings.superNo.includes('arte'), '"Ahora no" la saca y no vuelve');
-      await api('PUT', '/api/settings', { superNo: [] });
+      await api('PUT', '/api/settings', { superNo: [], superMapNo: [] });
       for (const c of [...mus, ema, ...pin]) { await api('DELETE', '/api/contact/' + c.id); await api('DELETE', `/api/contact/${c.id}?hard=1`); } // queda como antes para el resto de la prueba
       await p.goto(U + '#/hoy'); await p.reload(); await idle(); }
 
