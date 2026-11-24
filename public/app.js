@@ -252,6 +252,13 @@ async function superApply(fm) {
   closeSheet(); render();
   toast(__('{0} ahora agrupa a {1} persona{2}', name, ids.length, ids.length === 1 ? '' : 's'), { label: __('Deshacer'), fn: async () => { put(await api('POST', '/api/contacts/bulk-update', { ids, rubroUnfirst: name })); render(); } });
 }
+// Cerrar la idea en el mapa: no vuelve ahí ninguna de las que hay ahora (siguen en Dinámicas, con "Ahora no" cada una).
+// Una familia nueva, que todavía no viste, sí puede volver a aparecer.
+function superMapNo() {
+  const st = S.data.settings; const was = st.superMapNo || []; st.superMapNo = [...new Set([...was, ...superSugs().map((f) => K.rubKey(f.name))])]; invalidate();
+  const put = () => api('PUT', '/api/settings', { superMapNo: st.superMapNo }).catch(() => {}); put(); render();
+  toast(__('Listo, no lo muestro más en el mapa. Las ideas siguen en Dinámicas'), { label: __('Deshacer'), fn: () => { st.superMapNo = was; invalidate(); put(); render(); } });
+}
 function superNo(name) {
   const st = S.data.settings; st.superNo = [...new Set([...(st.superNo || []), K.rubKey(name)])]; invalidate();
   api('PUT', '/api/settings', { superNo: st.superNo }).catch(() => {}); closeSheet(); render();
@@ -1025,7 +1032,8 @@ function vRed() {
   const fu = followups().length;
   if (fu) b += `<button class="banner" data-go="conectar">${__('<b>{0}</b> intro{1} resultado: ¿{2} fruto? →', fu, fu > 1 ? __('s esperan') : (' ' + __('espera')), fu > 1 ? __('dieron') : __('dio'))}</button>`;
   if (inbox) b += `<button class="banner" data-go="bandeja">${__('<b>{0}</b> encuentro{1} o chat{2} para registrar →', inbox, inbox > 1 ? 's' : '', inbox > 1 ? 's' : '')}</button>`;
-  { const sp = superSugs(); if (sp.length) b += `<button class="banner" data-act="supopen" data-i="0">${__('Ordená tu mapa: juntá <b>{0}</b> en <b>{1}</b>{2} →', andList(sp[0].members.map((m) => esc(m.name))), esc(sp[0].name), sp.length > 1 ? ' ' + __('(y {0} idea{1} más en Dinámicas)', sp.length - 1, sp.length > 2 ? 's' : '') : '')}</button>`; }
+  { const sp = superSugs(); const no = new Set(S.data.settings?.superMapNo || []); const mp = sp.filter((f) => !no.has(K.rubKey(f.name))); // lo que cerraste en el mapa sigue en Dinámicas
+    if (mp.length) b += `<div class="banner-x"><button class="banner" data-act="supopen" data-i="${sp.indexOf(mp[0])}">${__('Ordená tu mapa: juntá <b>{0}</b> en <b>{1}</b>{2} →', andList(mp[0].members.map((m) => esc(m.name))), esc(mp[0].name), sp.length > 1 ? ' ' + __('(y {0} idea{1} más en Dinámicas)', sp.length - 1, sp.length > 2 ? 's' : '') : '')}</button><button type="button" class="icon-btn" data-act="supmapno" aria-label="${__('No mostrar estas ideas en el mapa')}">${I.x}</button></div>`; }
   const bd = K.upcomingBirthdays(S.data.contacts, today(), 14);
   if (bd.length) b += `<div class="card"><div class="tiny muted" style="margin-bottom:6px">${__('Cumpleaños')}</div><div class="tags">${bd.slice(0, 6).map((x) => `<span class="person clickable" data-go="contacto/${x.c.id}">${av(x.c, 'sm')}${esc(firstName(x.c.name))} <span class="muted">· ${x.inDays === 0 ? `<b style="color:var(--amber)">${__('hoy</b>')}` : x.inDays === 1 ? __('mañana') : __('en {0}d', x.inDays)}</span></span>`).join('')}</div></div>`;
   if (S.data.digest?.text) b += `<button class="card clickable" style="width:100%;text-align:left;color:inherit" data-go="resumen"><div class="tiny muted">${__('Tu semana')}</div><div class="small" style="color:var(--tx2);line-height:1.45;margin-top:4px">${esc(S.data.digest.text.slice(0, 200))}${S.data.digest.text.length > 200 ? '…' : ''}</div></button>`;
@@ -4000,6 +4008,7 @@ document.addEventListener('click', async (e) => {
     case 'vcmic': return toggleMic(document.getElementById('vc-mic'), document.getElementById('vc-text'));
     case 'supopen': return sheetSuper(d.i);
     case 'superno': return superNo(d.v);
+    case 'supmapno': return superMapNo();
     case 'rbsame': { const h = el.closest('.rb-hint'); const inp = h?._inp; if (inp) { inp.value = d.v; if (inp.closest('#fc')) S.dirty = true; } h?.remove(); return; }
     case 'addrub': S.dirty = true; document.getElementById('rubs').insertAdjacentHTML('beforeend', rubroRow()); return;
     case 'addmethod': S.dirty = true; document.getElementById('methods').insertAdjacentHTML('beforeend', methodRow()); document.querySelector('#methods .m-row:last-child .m-t').focus(); return;

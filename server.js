@@ -1974,11 +1974,12 @@ app.get('/api/all', async (req, res, next) => {
     out.pro = (await agents.enabled()) ? { inbox: await agents.badge(uidNow()) } : null;
     out.aiMatch = await getSetting('aiMatch');
     out.digest = await getSetting('digest');
-    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples', 'rubroAlias', 'superNo', 'extRubros']); // de una sola consulta
+    const st = await getSettings(['about', 'icsUrl', 'notDup', 'notKnown', 'myEmails', 'bridgeMin', 'cadences', 'sugLevel', 'dailyPush', 'mailNotif', 'aiNotes', 'myName', 'reviewAt', 'sugLog', 'shareStats', 'styleLearn', 'styleSamples', 'rubroAlias', 'superNo', 'superMapNo', 'extRubros']); // de una sola consulta
     out.settings = { about: st.about || '', icsUrl: st.icsUrl || '', icsEnv: !!icsEnv(), notDup: st.notDup || [], notKnown: st.notKnown || [], myEmails: st.myEmails || [], bridgeMin: st.bridgeMin || 2, cadences: core.cadenceDefaults(st.cadences), sugLevel: st.sugLevel || 'normal', dailyPush: st.dailyPush !== false, mailNotif: st.mailNotif !== false, mailOn: (await mailReady()) && !!(await ownEmail(uidNow())), requestLink: await requestLink(), meetLink: await meetLink(), aiNotes: st.aiNotes !== false, myName: st.myName || '', reviewAt: st.reviewAt || '', sugLog: st.sugLog || [], shareStats: st.shareStats === true, styleLearn: st.styleLearn !== false, styleCount: (st.styleSamples || []).length };
     out.settings.rubroAlias = (st.rubroAlias && st.rubroAlias.map) || {}; // el mismo rubro escrito distinto → un solo nombre
     out.settings.rubroFams = (st.rubroAlias && st.rubroAlias.fams) || []; // rubros parecidos que se podrían juntar en uno más amplio
     out.settings.superNo = st.superNo || [];
+    out.settings.superMapNo = st.superMapNo || [];
     out.settings.extRubros = (st.extRubros && st.extRubros.v === EXT_RUBRO_V && st.extRubros.map) || {}; // los rubros de las redes de tus invitados, en tus palabras
     out.settings.collective = out.settings.shareStats ? (await collectiveStats()).stats : null; // solo recibe quien también aporta
     res.json(out);
@@ -2270,6 +2271,7 @@ app.put('/api/settings', async (req, res, next) => {
     if ('cadences' in req.body) { const c = req.body.cadences && typeof req.body.cadences === 'object' ? req.body.cadences : {}; await setSetting('cadences', Object.fromEntries([1, 2, 3, 4, 5].map((k) => [k, core.cadenceDays(c[k])]).filter((x) => x[1]))); }
     if ('shareStats' in req.body) { await setSetting('shareStats', req.body.shareStats === true); collCache.at = 0; }
     if (Array.isArray(req.body.sugLog)) await setSetting('sugLog', req.body.sugLog.filter((x) => x && /^\d+-\d+$/.test(String(x.k)) && DAY_RE.test(x.d) && DAY_RE.test(x.l)).slice(-200).map((x) => ({ k: String(x.k), d: x.d, l: x.l, n: Math.min(999, Math.max(1, Math.round(+x.n) || 1)), sig: cleanSig(x.sig) })));
+    if (Array.isArray(req.body.superMapNo)) await setSetting('superMapNo', [...new Set(req.body.superMapNo.map((x) => core.rubKey(x)).filter(Boolean))].slice(-200)); // ideas para ordenar el mapa que cerraste ahí
     if (Array.isArray(req.body.superNo)) await setSetting('superNo', [...new Set(req.body.superNo.map((x) => core.rubKey(x)).filter(Boolean))].slice(-200)); // familias de rubros que no quisiste juntar
     if ('bridgeMin' in req.body) await setSetting('bridgeMin', Math.min(5, Math.max(2, Math.round(+req.body.bridgeMin) || 2)));
     res.json({ ok: true });

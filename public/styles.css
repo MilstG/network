@@ -369,3 +369,9 @@ body.touring{overflow:hidden}
 .check.sp-row{align-items:center;margin:0;padding:10px 0;color:var(--tx);font-size:15px;border-bottom:1px solid var(--line)}
 .check.sp-row:last-child{border-bottom:none}
 .check.sp-row input{margin-top:0}
+/* banner que se puede cerrar: el texto abre, la cruz cierra */
+.banner-x{position:relative;margin:12px 0 4px}
+.banner-x .banner{margin:0;padding-right:52px}
+.banner-x .icon-btn{position:absolute;top:50%;right:6px;transform:translateY(-50%);width:36px;height:36px;border:none;background:transparent;color:var(--banner-tx)}
+.banner-x .icon-btn:hover{background:var(--banner-bd)}
+.banner-x .icon-btn svg{width:16px;height:16px}

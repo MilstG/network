@@ -264,6 +264,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(fr.fams?.[0]?.name === 'Arte' && fr.fams[0].members.join() === 'Pintura,Música', 'Claude propone juntar rubros parecidos en uno más amplio');
       await p.evaluate(() => { window.RedApp.S.dirty = false; }); await p.reload(); await idle(); await p.goto(U + '#/red'); await idle();
       ok(/Pintura y Música.*Arte/.test(await p.locator('.banner[data-act=supopen]').innerText().catch(() => '')), 'el mapa sugiere juntarlos');
+      await p.click('[data-act=supmapno]'); await idle();
+      ok(await p.locator('.banner[data-act=supopen]').count() === 0 && (await data()).settings.superMapNo.includes('arte'), 'la idea se cierra en el mapa con la cruz');
+      await p.reload(); await idle(); await p.goto(U + '#/red'); await idle();
+      ok(await p.locator('.banner[data-act=supopen]').count() === 0, 'y no vuelve al mapa');
       await p.goto(U + '#/dinamicas'); await idle();
       ok(await p.locator('.sup-card:has-text("Expresiones artísticas")').count() === 1, 'Dinámicas muestra la sugerencia con el porqué');
       await p.click('.sup-card [data-act=supopen]'); await idle();
@@ -278,7 +282,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(rub('Gus Guitarra') === 'Músico/guitarrista' && rub('Pablo Pintor') === 'Pintura,Docencia', 'Deshacer lo deja como estaba');
       await p.click('.sup-card [data-act=superno]'); await idle();
       ok(await p.locator('.sup-card').count() === 0 && (await data()).settings.superNo.includes('arte'), '"Ahora no" la saca y no vuelve');
-      await api('PUT', '/api/settings', { superNo: [] });
+      await api('PUT', '/api/settings', { superNo: [], superMapNo: [] });
       for (const c of [...mus, ema, ...pin]) { await api('DELETE', '/api/contact/' + c.id); await api('DELETE', `/api/contact/${c.id}?hard=1`); } // queda como antes para el resto de la prueba
       await p.goto(U + '#/hoy'); await p.reload(); await idle(); }
 
@@ -1347,7 +1351,8 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(acc.status === 200 && nu && nu.contactId === nora.id && d.contacts.filter((c) => /Nora/.test(c.name)).length === 1 && d.contacts.find((c) => c.id === nora.id).memberId === nu.id && d.contacts.find((c) => c.id === nora.id).closeness === 4, 'al aceptarla queda atada a esa ficha, como Cercano, sin crear otra');
       // pantallas
       await p.goto(U + '#/admin'); await p.reload(); await idle();
-      ok(await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
+      // la lista de Administración puede llegar antes que la sincronización que trae su ficha: se espera a que esté
+      ok(await shows(p, '.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")', 5000) && await p.locator('.card:has-text("Nora Nueva"):has-text("su ficha: Nora N.")').count() === 1, 'Administración muestra la ficha de cada uno');
       ok(await p.inputValue('#hc-name') === 'Gus' && await p.inputValue('#hc-email') === 'gus@ejemplo.com', 'en Administración ves cómo te ven tus invitados');
       await p.click(`[data-act=xuser][data-id="${nu.id}"]`); await idle();
       ok(await p.locator('.cpick[data-cp="xu-c"] .cp-chip:has-text("Nora N.")').count() === 1 && await p.locator('#xu-merge').count() === 1 && await p.locator('[data-act=xulink]').count() === 1, 'en Opciones se elige su ficha');
