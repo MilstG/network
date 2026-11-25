@@ -625,23 +625,26 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
     d = await data(); const relx = (x, y) => d.relations.some((r) => [r.a, r.b].sort().join() === [x, y].sort().join());
     ok(relx(ana.id, caro.id) && relx(caro.id, edu.id) && relx(ana.id, edu.id), 'anota que se conocen entre sí');
 
-    console.log('Importar: el cargo sin empresa no se pierde');
+    console.log('Importar: el cargo sin empresa no se pierde, y el rubro sale del cargo');
     const imp = async (name, mimeType, text) => { await p.goto(U + '#/importar'); await p.reload(); await idle(); await p.setInputFiles('#imp-file', { name, mimeType, buffer: Buffer.from(text) }); await idle(); };
     await imp('lia.vcf', 'text/vcard', 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Lía Sola\r\nEMAIL:lia@sola-e2e.com\r\nTITLE:CFO\r\nEND:VCARD\r\n');
     ok(await p.locator('.imp-on').count() === 1 && await p.locator('.list-check:has-text("CFO")').count() === 1, 'vCard: la vista previa muestra el cargo');
     await p.click('[data-act=impsave]'); await idle();
     await imp('tito.csv', 'text/csv', 'First Name,Last Name,E-mail Address,Company,Job Title\nTito,Compras,tito@compras-e2e.com,,Jefe de compras\n');
     await p.click('[data-act=impsave]'); await idle();
-    d = await data(); const lia = d.contacts.find((c) => c.name === 'Lía Sola'), tito = d.contacts.find((c) => c.name === 'Tito Compras');
-    ok(lia && JSON.stringify(lia.rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'vCard: guarda el cargo como rol, sin rubro');
+    await imp('google.csv', 'text/csv', 'Name,Given Name,Family Name,E-mail 1 - Value,Organization Name,Organization Title\nVera Vino,Vera,Vino,vera@bodega-e2e.com,Bodega Sur,Enóloga\n');
+    await p.click('[data-act=impsave]'); await idle();
+    d = await data(); const lia = d.contacts.find((c) => c.name === 'Lía Sola'), tito = d.contacts.find((c) => c.name === 'Tito Compras'), vera = d.contacts.find((c) => c.name === 'Vera Vino');
+    ok(vera && vera.company === 'Bodega Sur' && JSON.stringify(vera.rubros) === JSON.stringify([{ name: 'Gastronomía', role: 'Enóloga' }]), `Google: la empresa queda como empresa y el rubro sale del cargo, en tus palabras (${JSON.stringify(vera && vera.rubros)})`);
+    ok(lia && JSON.stringify(lia.rubros) === JSON.stringify([{ name: 'Finanzas', role: 'CFO' }]), `vCard: guarda el cargo como rol y lo pone en tu rubro de Finanzas (${JSON.stringify(lia && lia.rubros)})`);
     ok(tito && JSON.stringify(tito.rubros) === JSON.stringify([{ name: '', role: 'Jefe de compras' }]) && tito.company === '', 'CSV: guarda el cargo aunque no haya empresa');
     await p.goto(U + '#/quien'); await idle(); await p.fill('#w-q', 'un cfo'); await p.press('#w-q', 'Enter'); await idle();
     ok(await p.locator('.card:has-text("Lía Sola")').count() >= 1, '¿Quién hace…? la encuentra por el cargo');
     await p.goto(U + '#/contacto/' + lia.id); await idle();
     ok(await p.locator('.tag:has-text("CFO")').count() === 1, 'la ficha muestra el cargo');
     await p.goto(U + '#/editar/' + lia.id); await idle(); await p.click('#fc button[type=submit]'); await idle();
-    d = await data(); ok(JSON.stringify(d.contacts.find((c) => c.id === lia.id).rubros) === JSON.stringify([{ name: '', role: 'CFO' }]), 'editar y guardar no le borra el cargo');
-    await api('DELETE', `/api/contact/${lia.id}?hard=1`); await api('DELETE', `/api/contact/${tito.id}?hard=1`); // no cambian las cuentas del resto de la prueba
+    d = await data(); ok(JSON.stringify(d.contacts.find((c) => c.id === lia.id).rubros) === JSON.stringify([{ name: 'Finanzas', role: 'CFO' }]), 'editar y guardar no le borra el cargo');
+    await api('DELETE', `/api/contact/${lia.id}?hard=1`); await api('DELETE', `/api/contact/${tito.id}?hard=1`); if (vera) await api('DELETE', `/api/contact/${vera.id}?hard=1`); // no cambian las cuentas del resto de la prueba
 
     console.log('Contacto automático y empresas');
     await api('PUT', '/api/contact/' + ana.id, { ...(await data()).contacts.find((c) => c.id === ana.id), methods: [{ type: 'whatsapp', value: '+54 9 11 5555 0001' }, { type: 'email', value: 'ana@abre.com' }] });

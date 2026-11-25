@@ -58,7 +58,7 @@ test('parseVcf: nombre, teléfonos, emails, redes, empresa, cumpleaños', () => 
   assert.equal(j.name, 'Juan Pérez');
   assert.deepEqual(j.methods.map((m) => m.type), ['phone', 'phone', 'email', 'linkedin']);
   assert.equal(j.methods[1].label, 'trabajo');
-  assert.deepEqual(j.rubros, [{ name: 'Bodega Sur', role: 'Enólogo' }]);
+  assert.deepEqual(j.rubros, [{ name: '', role: 'Enólogo' }]); assert.equal(j.company, 'Bodega Sur'); assert.equal(j.dept, 'Ventas'); // la empresa no es el rubro
   assert.equal(j.birthday, '1985-04-12');
   assert.equal(j.notes, 'Lo conocí, en Mendoza');
   assert.equal(a.name, 'Ana');
@@ -68,7 +68,7 @@ test('parseCsv: Google Contacts, Outlook y CSV con punto y coma', () => {
   const g = K.parseCsv('First Name,Middle Name,Last Name,Birthday,E-mail 1 - Label,E-mail 1 - Value,Phone 1 - Label,Phone 1 - Value,Organization Name,Organization Title\nAna,,Torres,1985-04-12,* Home,ana@x.com,Mobile,+54 9 11 1234 5678 ::: 4444 5555,Acme,CTO\n');
   assert.equal(g[0].name, 'Ana Torres');
   assert.deepEqual(g[0].methods.map((m) => m.value), ['+54 9 11 1234 5678', '4444 5555', 'ana@x.com']);
-  assert.deepEqual(g[0].rubros, [{ name: 'Acme', role: 'CTO' }]);
+  assert.deepEqual(g[0].rubros, [{ name: '', role: 'CTO' }]); assert.equal(g[0].company, 'Acme');
   const o = K.parseCsv('"First Name","Last Name","E-mail Address","Mobile Phone","Company","Job Title"\n"Diego","Paz","d@p.com","11 2222 3333","Paz SA","Dueño"\n');
   assert.equal(o[0].name, 'Diego Paz'); assert.equal(o[0].methods.length, 2);
   const s = K.parseCsv('nombre;telefono\n"Paz; Diego";11 2222 3333\n\n');
@@ -103,7 +103,7 @@ test('parseVcf: el cargo sin empresa no se pierde (y TITLE antes de ORG queda ju
   const [l, t, n] = K.parseVcf(v);
   assert.deepEqual(l.rubros, [{ name: '', role: 'CFO' }]);
   assert.equal(l.company, undefined);
-  assert.deepEqual(t.rubros, [{ name: 'Bodega Sur', role: 'Enólogo' }]); assert.equal(t.company, 'Bodega Sur');
+  assert.deepEqual(t.rubros, [{ name: '', role: 'Enólogo' }]); assert.equal(t.company, 'Bodega Sur');
   assert.deepEqual(n.rubros, []); // un TITLE vacío no deja un rubro vacío
   // lo que hace el alta en lote: el rol solo sobrevive, y la persona se puede encontrar por su cargo
   const lib = require('../lib.js');
@@ -123,7 +123,7 @@ test('parseVcf: el cargo sin empresa no se pierde (y TITLE antes de ORG queda ju
 test('parseCsv: el cargo sin empresa no se pierde', () => {
   const o = K.parseCsv('"First Name","Last Name","E-mail Address","Company","Job Title"\n"Lía","Sola","l@s.com","","CFO"\n"Tomás","Antes","t@a.com","Bodega Sur",""\n"Nadie","Nada","n@n.com","",""\n');
   assert.deepEqual(o[0].rubros, [{ name: '', role: 'CFO' }]); assert.equal(o[0].company, '');
-  assert.deepEqual(o[1].rubros, [{ name: 'Bodega Sur', role: '' }]);
+  assert.deepEqual(o[1].rubros, []); assert.equal(o[1].company, 'Bodega Sur'); // la empresa queda como empresa
   assert.deepEqual(o[2].rubros, []);
   const g = K.parseCsv('First Name,Last Name,Organization Name,Organization Title\nAna,Torres,,Directora de compras\n');
   assert.deepEqual(g[0].rubros, [{ name: '', role: 'Directora de compras' }]);

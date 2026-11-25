@@ -169,8 +169,10 @@
         const v = vUnesc(val); const t = /linkedin/i.test(v + params) ? 'linkedin' : /instagram/i.test(v + params) ? 'instagram' : /t\.me|telegram/i.test(v + params) ? 'telegram' : /twitter|x\.com/i.test(v + params) ? 'x' : 'web';
         cur.methods.push({ type: t, value: v });
       }
-      else if (key === 'ORG') { const o = vUnesc(val.split(';')[0]); if (o) { if (cur.rubros[0] && !cur.rubros[0].name) cur.rubros[0].name = o; else cur.rubros.push({ name: o, role: '' }); cur.company = o; } } // TITLE puede venir antes que ORG
-      else if (key === 'TITLE') { if (cur.rubros[0]) cur.rubros[0].role = vUnesc(val); else cur.rubros.push({ name: '', role: vUnesc(val) }); }
+      // La empresa es la empresa, no el rubro (el rubro lo pone la app con inferRubro, en tus palabras). ORG puede traer
+      // el área después de un ";" ("Acme;Ventas"): ayuda a saber el rubro.
+      else if (key === 'ORG') { const [o, dept] = val.split(';').map(vUnesc); if (o && !cur.company) cur.company = o; if (dept && !cur.dept) cur.dept = dept; }
+      else if (key === 'TITLE') { const t = vUnesc(val); if (t && !cur.rubros.length) cur.rubros.push({ name: '', role: t }); }
       else if (key === 'BDAY') cur.birthday = parseBirthday(val.replace(/T.*$/, '')) || '';
       else if (key === 'ADR' && !cur.city && !cur.country) { const a = val.split(';').map(vUnesc); cur.city = (a[3] || '').trim(); cur.country = (a[6] || '').trim(); }
       else if (key === 'NOTE') cur.notes = vUnesc(val);
@@ -246,7 +248,7 @@
       org: find(/^(organization( 1)? ?-? ?name|organization name|company|companies|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title|position)$/),
       bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url|sites|profiles)/),
       city: find(/^((address \d+|home|business|other) ?-? ?)?(city|ciudad|localidad)$/), country: find(/^((address \d+|home|business|other) ?-? ?)?(country|country\/region|pais)$/),
-      met: find(/^(connected on|conectado el|fecha de conexion)$/) };
+      met: find(/^(connected on|conectado el|fecha de conexion)$/), dept: find(/^((organization( 1)? ?-? ?)?department|departamento|area|sector)$/) };
     const linkedin = col.met.length > 0 || H.includes('profiles') && H.includes('source');
     const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
     const labels = H.findIndex((h) => /^(labels|group membership|etiquetas|grupos|categories|categorias)$/.test(h)); // find() descarta las que dicen "label"
@@ -260,10 +262,11 @@
       get(r, col.web).forEach((v) => many(v, /\s*(?::::|;)\s*|[\s,]+(?=https?:|www\.)/).forEach((w) => add(/linkedin\./i.test(w) ? 'linkedin' : 'web', w)));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
       const met = parseLooseDate(get(r, col.met)[0]);
-      // En LinkedIn la empresa es la empresa, no el rubro: el rubro lo pone la app (inferRubro), en tus palabras
-      const rubros = linkedin ? (title ? [{ name: '', role: title }] : []) : org || title ? [{ name: org || '', role: title || '' }] : [];
+      // La empresa es la empresa, no el rubro: el rubro lo pone la app (inferRubro), en tus palabras. Una columna de
+      // área ("Department", "Organization Department") ayuda a saberlo.
+      const rubros = title ? [{ name: '', role: title }] : []; const dept = get(r, col.dept)[0] || '';
       return { name: name || (!linkedin && methods[0] && methods[0].value) || '', methods, company: org || '', rubros, birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '',
-        ...(met ? { metAt: met } : {}), ...(linkedin ? { from: 'linkedin' } : {}), ...(labels >= 0 && STARRED.test(r[labels] || '') ? { starred: true } : {}) };
+        ...(met ? { metAt: met } : {}), ...(dept ? { dept } : {}), ...(linkedin ? { from: 'linkedin' } : {}), ...(labels >= 0 && STARRED.test(r[labels] || '') ? { starred: true } : {}) };
     }).filter((c) => c.name);
   }
   // ---------- archivos: texto en cualquier codificación y .zip (el export de LinkedIn llega en un .zip) ----------
@@ -922,7 +925,7 @@
     ['Telecomunicaciones', /\b(telecom)/],
     ['Automotor', /\b(automotive|automotr|car dealer|concesionari)/],
     ['Videojuegos', /\b(videojueg|video ?games?|gaming|game (designer|developer|studio))/],
-    ['Gastronomía', /\b(chef|cocin|restaurant|gastronom|sommelier|food|bodega|vinos?\b|wine|cervec|brewer)/],
+    ['Gastronomía', /\b(chef|cocin|restaurant|gastronom|sommelier|enolog|food|bodega|vinos?\b|wine|cervec|brewer|barista)/],
     ['Hotelería', /\b(hotel|hospitality|hoteler)/],
     ['Turismo', /\b(travel|turism|tourism|viajes)/],
     ['Eventos', /\b(event|evento)/],
@@ -951,12 +954,13 @@
     // un rubro genérico (de las reglas) → el tuyo que es lo mismo, si lo hay
     const yours = (g) => { const k = rubKey(g); const ex = list.find((x) => rubKey(x.name) === k); if (ex) return ex.name; const m = list.find((x) => rubroEquiv(g, x.name)); return m ? m.name : g; };
     // un rubro tuyo que aparece entero en el texto ("Fintech" en "Head of Fintech Partnerships")
-    const named = (txt) => { if (!txt) return ''; const T = phraseTokens(txt).all; const m = toks.find((x) => [...x.t].every((w) => T.has(w))); return m ? m.name : ''; };
+    // skip: un "rubro" que es el nombre mismo de la empresa (importaciones viejas guardaban la empresa como rubro) no se repite
+    const named = (txt, skip = '') => { if (!txt) return ''; const T = phraseTokens(txt).all; const sk = rubKey(skip); const m = toks.find((x) => rubKey(x.name) !== sk && [...x.t].every((w) => T.has(w))); return m ? m.name : ''; };
     const rule = (txt) => { const v = norm(txt); const r = v && RUBRO_RULES.find(([, re]) => re.test(v)); return r ? __(r[0]) : ''; };
     function infer(role, company) {
       const key = norm(role) + '|' + norm(company); if (memo.has(key)) return memo.get(key);
       let out = named(role); if (!out) { const g = rule(role); if (g) out = yours(g); }
-      if (!out) out = named(company); if (!out) { const g = rule(company); if (g) out = yours(g); }
+      if (!out) out = named(company, company); if (!out) { const g = rule(company); if (g) out = yours(g); }
       if (memo.size < 20000) memo.set(key, out); return out;
     }
     return { infer, yours };

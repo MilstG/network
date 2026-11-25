@@ -2244,8 +2244,9 @@ function vImport() {
 // cumpleaños, notas o más de un dato: K.agendaScore), al fondo lo que parece un servicio o un número suelto.
 const IMP_ALL_MAX = 25, IMP_PAGE = 200;
 function setImport(list, o = {}) {
-  // LinkedIn trae empresa y cargo, no rubro: se infiere del cargo (o la empresa) y va a uno de tus rubros si ya tenés uno parecido
-  if (o.linkedin) { const R = K.rubroIndex(rubroStats()); list = list.map((c) => { const role = c.rubros?.[0]?.role || ''; const n = R.infer(role, c.company); return n ? { ...c, rubros: [{ name: n, role }] } : c; }); }
+  // Las agendas (Google, iPhone, LinkedIn) traen empresa y cargo, no rubro: se infiere del cargo (o el área, o la empresa)
+  // y va a uno de tus rubros si es el mismo. Si no se puede saber, queda el cargo solo.
+  { const R = K.rubroIndex(rubroStats()); list = list.map((c) => { if ((c.rubros || []).some((r) => r && String(r.name || '').trim())) return c; const role = c.rubros?.[0]?.role || ''; const n = R.infer([role, c.dept].filter(Boolean).join(' | '), c.company); return n ? { ...c, rubros: [{ name: n, role }] } : c; }); }
   // Los que ya están en tu red: quedan sin marcar; si los marcás, se completa su ficha con lo que trae el archivo (no se duplican)
   const dup = new Map(); K.findDuplicates(S.data.contacts, list).forEach(([c, x, why]) => { if (!dup.has(c)) dup.set(c, { name: x.name, id: x.id, why }); }); // el primero es el más seguro (LinkedIn, mail, teléfono, nombre)
   const liKey = (c) => (c.methods || []).map((m) => m.type === 'linkedin' && K.linkedinKey(m.value)).find(Boolean) || '';
@@ -2297,7 +2298,7 @@ const IMP_CHUNK = 500;
 async function impSave() {
   if (S.impBusy) return; const L = S.importList || [];
   const close = +document.getElementById('imp-close').value || 2; const tag = document.getElementById('imp-tag').value.trim().toLowerCase();
-  const strip = ({ dup, dupId, dupWhy, rep, on, svc, sc, sug, ord, key, i, from, ...c }) => c;
+  const strip = ({ dup, dupId, dupWhy, rep, on, svc, sc, sug, ord, key, i, from, dept, done, ...c }) => c;
   const todo = L.filter((x) => x.on); const total = todo.length; let done = 0, made = 0, filled = 0;
   const bt = document.querySelector('[data-act=impsave]'); const show = () => { if (bt) { bt.disabled = true; bt.textContent = __('Importando {0} de {1}…', done, total); } };
   S.impBusy = true; show();
@@ -2305,7 +2306,7 @@ async function impSave() {
     for (let k = 0; k < todo.length; k += IMP_CHUNK) {
       const part = todo.slice(k, k + IMP_CHUNK);
       const contacts = part.filter((x) => !x.dupId).map((x) => ({ ...strip(x), closeness: close, tags: tag ? [tag] : [], metAt: x.metAt || today() }));
-      const updates = part.filter((x) => x.dupId).map((x) => ({ id: x.dupId, contact: { ...strip(x), tags: [] } }));
+      const updates = part.filter((x) => x.dupId).map((x) => ({ id: x.dupId, contact: { ...strip(x), tags: tag ? [tag] : [] } }));
       let r, err;
       for (let t = 0; t < 4; t++) { try { r = await api('POST', '/api/contacts/bulk', { contacts, updates }); break; } catch (e) { err = e; if (e.status && e.status < 500 && e.status !== 429) break; await new Promise((ok) => setTimeout(ok, 800 * 2 ** t)); } }
       if (!r) throw err;

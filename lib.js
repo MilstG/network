@@ -61,7 +61,7 @@ function cleanImported(c, today = localDate()) {
     name: String(c.name || '').trim().slice(0, 200), rubros: core.jobsOf(c).slice(0, 8).map((r) => ({ name: String(r.name || '').trim().slice(0, 80), role: String(r.role || '').trim().slice(0, 80) })), // un cargo sin empresa queda como rol solo
     methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
     city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
-    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: /^\d{4}-\d{2}-\d{2}$/.test(String(c.metAt || '')) && String(c.metAt) <= today ? String(c.metAt) : today, // una fecha rota o del futuro: hoy canHelp: '', seeks: '', interests: '', source: 'import',
+    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: /^\d{4}-\d{2}-\d{2}$/.test(String(c.metAt || '')) && String(c.metAt) <= today ? String(c.metAt) : today, canHelp: '', seeks: '', interests: '', source: 'import', // metAt roto o del futuro: hoy
     ...(c.starred ? { starred: true } : {}), // favorito en Google: sirve para ordenar a quién completar primero
     ...(c.importKey ? { importKey: String(c.importKey).slice(0, 80) } : {}), // si un lote se manda dos veces (se cortó la conexión), no se duplica
   };
@@ -78,6 +78,7 @@ function fillMissing(have, imp) {
   if (!String(have.notes || '').trim() && String(imp.notes || '').trim()) { out.notes = imp.notes; ch = true; }
   if (imp.metAt && (!have.metAt || imp.metAt < have.metAt)) { out.metAt = imp.metAt; ch = true; } // la conexión de LinkedIn es de antes: se conocen desde ahí
   if (imp.starred && !have.starred) { out.starred = true; ch = true; }
+  const tags = (imp.tags || []).filter((t) => t && !(have.tags || []).includes(t)); if (tags.length) { out.tags = [...(have.tags || []), ...tags].slice(0, 30); ch = true; } // entra también a la lista de la importación ("linkedin")
   return ch ? out : null;
 }
 

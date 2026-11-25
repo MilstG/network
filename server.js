@@ -2304,7 +2304,7 @@ app.post('/api/contacts/bulk', async (req, res, next) => {
     const want = new Map(ups.filter((u) => u && +u.id).map((u) => [+u.id, { ...cleanContact({ ...u.contact, name: 'x' }), metAtGiven: !!(u.contact && /^\d{4}-\d{2}-\d{2}$/.test(String(u.contact.metAt || '')) && String(u.contact.metAt) <= localDate()) }]));
     if (want.size) {
       const { rows } = await client.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt') FOR UPDATE`, [[...want.keys()]]);
-      const ch = rows.map((r) => { const imp = want.get(r.id); const { name, source, closeness, tags, canHelp, seeks, interests, importKey, metAt, ...fill } = imp; return [r.id, lib.fillMissing(r.data, { ...fill, metAt: imp.metAtGiven ? metAt : '' })]; }).filter((x) => x[1]);
+      const ch = rows.map((r) => { const imp = want.get(r.id); const { name, source, closeness, canHelp, seeks, interests, importKey, metAt, ...fill } = imp; return [r.id, lib.fillMissing(r.data, { ...fill, metAt: imp.metAtGiven ? metAt : '' })]; }).filter((x) => x[1]);
       if (ch.length) updated = (await client.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1], 'contact')))])).rows.map(row);
     }
     await client.query('COMMIT');

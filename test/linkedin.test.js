@@ -135,3 +135,31 @@ test('rubros "lo mismo" vs "parecido": una especialidad tuya no se traga al rubr
   assert.equal(K.inferRubro('Abogada', 'Estudio X', [['Derecho marítimo', 9]]), 'Legal'); // no van todos a "Derecho marítimo"
   assert.equal(K.inferRubro('Abogada especialista en derecho marítimo', '', [['Derecho marítimo', 9]]), 'Derecho marítimo'); // la que sí lo es, sí
 });
+
+test('lo importado queda marcado como importado (así se puede borrar todo junto) y sin fechas del futuro', () => {
+  const c = lib.cleanImported({ name: 'X', metAt: '2999-01-01', canHelp: 'no viaja' }, '2026-11-25');
+  assert.equal(c.source, 'import'); assert.equal(c.canHelp, ''); assert.equal(c.metAt, '2026-11-25');
+  assert.equal(lib.cleanImported({ name: 'X', metAt: '2020-02-03' }, '2026-11-25').metAt, '2020-02-03');
+  assert.equal(lib.cleanImported({ name: 'X', metAt: 'basura' }, '2026-11-25').metAt, '2026-11-25');
+});
+
+test('Google e iPhone: la empresa no es el rubro; el rubro sale del cargo, del área o de la empresa', () => {
+  const [g] = K.parseCsv('Name,Given Name,Family Name,E-mail 1 - Value,Organization Name,Organization Title,Organization Department\nVera Vino,Vera,Vino,v@b.com,Bodega Sur,Enóloga,\nLu Paz,Lu,Paz,l@p.com,Acme,Analista,Recursos Humanos\n');
+  assert.equal(g.company, 'Bodega Sur'); assert.deepEqual(g.rubros, [{ name: '', role: 'Enóloga' }]);
+  const [, lu] = K.parseCsv('Name,Given Name,Family Name,E-mail 1 - Value,Organization Name,Organization Title,Organization Department\nVera Vino,Vera,Vino,v@b.com,Bodega Sur,Enóloga,\nLu Paz,Lu,Paz,l@p.com,Acme,Analista,Recursos Humanos\n');
+  assert.equal(lu.dept, 'Recursos Humanos');
+  const R = K.rubroIndex([['Gastronomía', 3]]);
+  assert.equal(R.infer(g.rubros[0].role, g.company), 'Gastronomía');
+  assert.equal(R.infer([lu.rubros[0].role, lu.dept].join(' | '), lu.company), 'Recursos humanos'); // el área dice el rubro
+  const [v] = K.parseVcf('BEGIN:VCARD\r\nFN:Tomás Antes\r\nORG:Estudio Pérez;Legales\r\nTITLE:Socio\r\nEND:VCARD');
+  assert.equal(v.company, 'Estudio Pérez'); assert.deepEqual(v.rubros, [{ name: '', role: 'Socio' }]);
+  assert.equal(K.inferRubro([v.rubros[0].role, v.dept].join(' | '), v.company, [['Abogacía', 2]]), 'Abogacía');
+});
+
+test('una empresa guardada como rubro por una importación vieja no se repite como rubro', () => {
+  const R = K.rubroIndex([['Globant', 40], ['Banco', 3]]);
+  assert.equal(R.infer('', 'Globant'), ''); assert.equal(R.infer('Software Engineer', 'Globant'), 'Software');
+  assert.equal(R.infer('', 'Banco Galicia'), 'Banco'); // un rubro tuyo que está en el nombre de la empresa, sí
+  const out = lib.fillMissing({ name: 'A', tags: ['amigos'] }, { tags: ['linkedin'] }); assert.deepEqual(out.tags, ['amigos', 'linkedin']);
+  assert.equal(lib.fillMissing(out, { tags: ['linkedin'] }), null);
+});
