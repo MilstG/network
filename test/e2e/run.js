@@ -1505,14 +1505,15 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
         const cd = Buffer.concat(central); const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length / 2, 8); end.writeUInt16LE(central.length / 2, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
         return Buffer.concat([...parts, cd, end]); };
       const lina = await api('POST', '/api/contact', { name: 'Lina Previa', closeness: 4, methods: [{ type: 'linkedin', value: 'linkedin.com/in/lina-previa' }] });
+      const nora = await api('POST', '/api/contact', { name: 'Nora Homónima', closeness: 3, methods: [{ type: 'phone', value: '+54 9 11 7000 1234' }] }); // mismo nombre, nada más: puede ser otra persona
       const N = 1200, roles = ['Senior Software Engineer', 'Abogada', 'Sales Manager', 'Founder & CEO'];
       const rows = Array.from({ length: N }, (_, i) => `Conexión${i},"Apellido${i}, MBA",https://www.linkedin.com/in/conexion-${i},${i % 10 ? '' : `c${i}@li-e2e.com`},Empresa ${i % 40},${roles[i % 4]},${(i % 28) + 1} Mar ${2010 + (i % 15)}`);
       const csv = 'Notes:\n"When exporting your connection data, you may notice that some of the email addresses are missing. You can learn more here https://www.linkedin.com/help/linkedin/answer/261"\n\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\n'
-        + [...rows, 'Lina,Previa,https://www.linkedin.com/in/lina-previa/,,Kaszek,Partner,10 Oct 2015'].join('\n') + '\n';
+        + [...rows, 'Lina,Previa,https://www.linkedin.com/in/lina-previa/,,Kaszek,Partner,10 Oct 2015', 'Nora,Homónima,https://www.linkedin.com/in/nora-otra,,Otra SA,CEO,01 Jan 2020'].join('\n') + '\n';
       const before = (await data()).contacts.length;
       await p.goto(U + '#/importar'); await p.reload(); await idle();
       await p.setInputFiles('#imp-file', { name: 'Basic_LinkedInDataExport_11-25-2026.zip', mimeType: 'application/zip', buffer: zip({ 'messages.csv': 'CONVERSATION ID,FROM\n1,a\n', 'Connections.csv': csv }) }); await idle();
-      ok(new RegExp(`${N + 1} encontrados · 0 para importar`).test(await p.textContent('#imp-head')), 'lee el Connections.csv de adentro del .zip y arrancan sin marcar');
+      ok(new RegExp(`${N + 2} encontrados · 0 para importar`).test(await p.textContent('#imp-head')), 'lee el Connections.csv de adentro del .zip y arrancan sin marcar');
       ok(await p.inputValue('#imp-tag') === 'linkedin', 'quedan en la lista "linkedin"');
       const first = await p.locator('.list-check .check').first().innerText();
       ok(/^Conexión\d+ Apellido\d+ /.test(first) && !/MBA/.test(first) && /conectados en \d{4}/.test(first), 'el nombre sin el título y con el año en que se conectaron');
@@ -1525,7 +1526,7 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(/0 para importar/.test(await p.textContent('#imp-head')), '"Desmarcar los que se ven" los saca');
       await p.fill('#imp-q', ''); await idle();
       await p.click('[data-act=impsel][data-v=shown]'); await idle();
-      ok(await p.locator('[data-act=impsel][data-v=have]:has-text("(1)")').count() === 1, 'ofrece completar a la que ya tenés');
+      ok(await p.locator('[data-act=impsel][data-v=have]:has-text("(1)")').count() === 1, 'ofrece completar a la que ya tenés por su LinkedIn, no a la que solo se llama igual');
       await p.click('[data-act=impsel][data-v=have]'); await idle();
       ok(new RegExp(`Importar ${N} y completar 1`).test(await p.textContent('[data-act=impsave]')), 'el botón dice cuántos entran y cuántos se completan');
       // la primera respuesta se pierde (el servidor la guardó, la app no se entera): el reintento no duplica
@@ -1538,8 +1539,10 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       ok(law && /Abogac|Legal/.test(law.rubros[0].name) && fo && !fo.rubros[0].name && fo.rubros[0].role === 'Founder & CEO', `abogada va a tu rubro de abogacía (${law && law.rubros[0].name}); "Founder" queda sin rubro inventado`);
       ok(new Set(got.flatMap((c) => c.rubros.map((r) => r.name)).filter(Boolean)).size <= 4, 'mil conexiones no arman mil rubros');
       const l2 = d.contacts.find((c) => c.id === lina.id);
+      const n2 = d.contacts.find((c) => c.id === nora.id);
+      ok(n2 && !n2.company && !(n2.methods || []).some((m) => m.type === 'linkedin'), 'a la que solo se llama igual no se le toca nada');
       ok(l2 && l2.company === 'Kaszek' && l2.closeness === 4 && l2.metAt === '2015-10-10' && l2.methods.filter((m) => m.type === 'linkedin').length === 1 && !d.contacts.some((c) => c.id !== lina.id && c.name === 'Lina Previa'), 'la que ya tenías se completa (empresa, desde cuándo) sin duplicarla ni tocar su cercanía');
-      for (const c of [...got, l2]) await api('DELETE', `/api/contact/${c.id}?hard=1`);
+      for (const c of [...got, l2, n2].filter(Boolean)) await api('DELETE', `/api/contact/${c.id}?hard=1`);
       await p.goto(U + '#/hoy'); await p.reload(); await idle();
     }
 

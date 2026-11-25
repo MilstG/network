@@ -163,3 +163,38 @@ test('una empresa guardada como rubro por una importación vieja no se repite co
   const out = lib.fillMissing({ name: 'A', tags: ['amigos'] }, { tags: ['linkedin'] }); assert.deepEqual(out.tags, ['amigos', 'linkedin']);
   assert.equal(lib.fillMissing(out, { tags: ['linkedin'] }), null);
 });
+
+test('revisión: "Apellido Apellido, Nombre" no pierde el nombre; solo se sacan títulos conocidos', () => {
+  for (const [a, b] of [['García López, Ana', 'García López, Ana'], ['Ana María, Lu', 'Ana María, Lu'], ['Juan Pérez, Abogado', 'Juan Pérez, Abogado'], ['Juan Pérez, Jr.', 'Juan Pérez, Jr.'],
+    ['Lu Paz, Ph.D.', 'Lu Paz'], ['Juan Pérez, CEO', 'Juan Pérez'], ['María José García, CPA, CFA', 'María José García']]) assert.equal(K.cleanPersonName(a), b, a);
+});
+
+test('revisión: CSV de Excel en castellano con ";" y comas sueltas en las notas', () => {
+  const cs = K.parseCsv('Nombre;Email;Notas\nAna Paz;ana@x.com;Calle 1, piso 2, depto B, CABA, Argentina\nBeto Ruiz;beto@x.com;uno, dos, tres, cuatro\n');
+  assert.deepEqual(cs.map((c) => c.name), ['Ana Paz', 'Beto Ruiz']); assert.equal(cs[0].notes, 'Calle 1, piso 2, depto B, CABA, Argentina');
+});
+
+test('revisión: reglas de rubro que se pisaban', () => {
+  for (const [r, c, want] of [['Gerente de Desarrollo de Negocios', 'Acme', 'Ventas'], ['Desarrollador inmobiliario', '', 'Inmobiliario'], ['Desarrollo Organizacional', '', 'Recursos humanos'],
+    ['Desarrollo Comercial', '', 'Ventas'], ['Aseguramiento de Calidad', 'Acme', ''], ['Analista', 'OSDE Obra Social', 'Salud'], ['', 'Get It Done SA', ''], ['Gerente de IT', 'Acme', 'Tecnología'],
+    ['Desarrollador', '', 'Software'], ['Productor de seguros', '', 'Seguros'], ['Jefe de obra', 'Constructora', 'Construcción']]) assert.equal(K.inferRubro(r, c, []), want, `${r} @ ${c}`);
+});
+
+test('revisión: muchos rubros tuyos no traban la importación', () => {
+  const R = K.rubroIndex(Array.from({ length: 3000 }, (_, i) => [`Empresa${i} Holding`, 3000 - i]));
+  const t0 = Date.now(); for (let i = 0; i < 30000; i++) R.infer('Role ' + i, 'Company ' + i);
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  assert.equal(K.rubroIndex([['Fintech', 1], ['Fintech Pagos', 9]]).infer('Head of Fintech Pagos', ''), 'Fintech Pagos'); // entre los tuyos que aparecen, el más usado
+});
+
+test('revisión: perfiles /pub/ viejos y profile/view?id= no chocan entre sí', () => {
+  assert.notEqual(K.linkedinKey('https://www.linkedin.com/pub/juan-perez/1/23/456'), K.linkedinKey('https://www.linkedin.com/pub/juan-perez/7/89/abc'));
+  assert.equal(K.linkedinKey('https://www.linkedin.com/pub/juan-perez/1/23/456/'), K.linkedinKey('linkedin.com/pub/juan-perez/1/23/456'));
+  assert.equal(K.linkedinKey('https://www.linkedin.com/profile/view?trk=x&id=AB12'), 'li:id:ab12');
+  assert.equal(K.linkedinKey('https://ar.linkedin.com/in/Juan-Perez/es'), K.linkedinKey('linkedin.com/in/juan-perez'));
+  assert.equal(K.mergeMethods([{ type: 'linkedin', value: 'linkedin.com/pub/juan-perez/1/23/456' }], [{ type: 'linkedin', value: 'linkedin.com/pub/juan-perez/7/89/abc' }]).length, 2);
+});
+
+test('revisión: fechas imposibles, años de dos cifras y día primero', () => {
+  for (const [a, b] of [['31 Feb 2023', ''], ['29 Feb 2024', '2024-02-29'], ['15-mar-99', '1999-03-15'], ['15/03/2023', '2023-03-15'], ['03/15/2023', '2023-03-15']]) assert.equal(K.parseLooseDate(a), b, a);
+});

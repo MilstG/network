@@ -6,6 +6,7 @@
   else root.RedI18n.load('en', m);
 })(typeof self !== 'undefined' ? self : this, function () {
   return {
+  "Este navegador no abre ese .zip: descomprimilo y subí el Connections.csv de adentro": "This browser can't open that .zip: unzip it and upload the Connections.csv inside",
   "Elegir archivo .vcf, .csv o .zip": "Choose a .vcf, .csv or .zip file",
   "<b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>LinkedIn:</b> Configuración → Privacidad de datos → Obtener una copia de tus datos → <b>Contactos</b>. Te llega un mail con un .zip: subilo tal cual.<br><b>Outlook:</b> exportá a CSV.": "<b>Google:</b> contacts.google.com → Export → vCard or Google CSV.<br><b>iPhone:</b> icloud.com/contacts → select all → Export vCard.<br><b>LinkedIn:</b> Settings → Data privacy → Get a copy of your data → <b>Connections</b>. You'll get an email with a .zip: upload it as is.<br><b>Outlook:</b> export to CSV.",
   "En ese .zip no encontré contactos: buscá Connections.csv adentro": "No contacts in that .zip: look for Connections.csv inside",

@@ -116,6 +116,7 @@ async function migrate() {
     CREATE INDEX IF NOT EXISTS items_aicache_key ON items((data->>'key')) WHERE kind='aicache';
     CREATE INDEX IF NOT EXISTS items_token_hash ON items((data->>'hash')) WHERE kind IN ('apitoken','invite');
     CREATE INDEX IF NOT EXISTS items_owner ON items((data->>'owner')) WHERE kind IN ('tripshare','cred');
+    CREATE INDEX IF NOT EXISTS items_import_key ON items((data->>'importKey')) WHERE kind='contact';
   `);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
   await pool.query(`
@@ -2294,22 +2295,26 @@ app.post('/api/contacts/bulk', async (req, res, next) => {
     await client.query('BEGIN');
     await client.query(`SELECT pg_advisory_xact_lock(hashtext('import:' || current_schema()))`); // un reintento que llega mientras el lote anterior todavía se guarda, espera y lo ve
     const keys = list.map((c) => c.importKey).filter(Boolean); const had = new Map();
-    if (keys.length) (await client.query(`SELECT * FROM items WHERE kind='contact' AND data->>'importKey' = ANY($1)`, [keys])).rows.forEach((r) => had.set(r.data.importKey, row(r)));
+    if (keys.length) (await client.query(`SELECT * FROM items WHERE kind='contact' AND data->>'importKey' = ANY($1) AND NOT (data ? 'deletedAt')`, [keys])).rows.forEach((r) => had.set(r.data.importKey, row(r)));
     const fresh = list.filter((c) => !c.importKey || !had.has(c.importKey));
     const ins = fresh.length ? (await client.query(`INSERT INTO items(kind,data) SELECT 'contact', d FROM unnest($1::jsonb[]) WITH ORDINALITY AS t(d, n) ORDER BY n RETURNING *`, [fresh.map((c) => JSON.stringify(sealer.sealData(c, 'contact')))])).rows.map(row) : [];
     const byKey = new Map(ins.filter((c) => c.importKey).map((c) => [c.importKey, c]));
     const created = list.map((c) => (c.importKey ? had.get(c.importKey) || byKey.get(c.importKey) : null)).filter(Boolean);
     ins.filter((c) => !c.importKey).forEach((c) => created.push(c));
-    let updated = [];
-    const want = new Map(ups.filter((u) => u && +u.id).map((u) => [+u.id, { ...cleanContact({ ...u.contact, name: 'x' }), metAtGiven: !!(u.contact && /^\d{4}-\d{2}-\d{2}$/.test(String(u.contact.metAt || '')) && String(u.contact.metAt) <= localDate()) }]));
+    // Completar a los que ya estaban: si el mismo llega dos veces, se suma lo de las dos. Vuelven todos (cambien o no),
+    // así la app tiene la ficha al día aunque sea un reintento; filled: cuántos cambiaron.
+    let updated = [], filled = 0;
+    const want = new Map(); for (const u of ups) { if (!u || !+u.id) continue; const c = u.contact || {}; const metOk = /^\d{4}-\d{2}-\d{2}$/.test(String(c.metAt || '')) && String(c.metAt) <= localDate();
+      const { name, source, closeness, canHelp, seeks, interests, importKey, metAt, ...fill } = cleanContact({ ...c, name: 'x' }); (want.get(+u.id) || want.set(+u.id, []).get(+u.id)).push({ ...fill, metAt: metOk ? metAt : '' }); }
     if (want.size) {
       const { rows } = await client.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt') FOR UPDATE`, [[...want.keys()]]);
-      const ch = rows.map((r) => { const imp = want.get(r.id); const { name, source, closeness, canHelp, seeks, interests, importKey, metAt, ...fill } = imp; return [r.id, lib.fillMissing(r.data, { ...fill, metAt: imp.metAtGiven ? metAt : '' })]; }).filter((x) => x[1]);
-      if (ch.length) updated = (await client.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1], 'contact')))])).rows.map(row);
+      const ch = []; for (const r of rows) { let d = r.data, any = false; for (const f of want.get(r.id)) { const nd = lib.fillMissing(d, f); if (nd) { d = nd; any = true; } } if (any) ch.push([r.id, d]); else updated.push(row(r)); }
+      filled = ch.length;
+      if (ch.length) updated.push(...(await client.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1], 'contact')))])).rows.map(row));
     }
     await client.query('COMMIT');
-    if (ins.length || updated.length) scheduleTagging();
-    res.json({ created, updated });
+    if (ins.length || filled) scheduleTagging();
+    res.json({ created, updated, filled });
   } catch (e) { await client.query('ROLLBACK').catch(() => {}); next(e); } finally { client.release(); }
 });
 
