@@ -213,7 +213,7 @@
     const m = u.match(/linkedin\.com\/(?:mwlite\/)?(in|pub)\/+([^/?#\s][^?#\s]*)/i); if (!m) return '';
     let slug = m[1].toLowerCase() === 'pub' ? m[2] : m[2].split('/')[0]; // los /pub/ viejos llevan el id en el resto del camino: /pub/juan-perez/1/23/456
     try { slug = decodeURIComponent(slug); } catch (_) { /* queda como vino */ }
-    const k = norm(slug).replace(/\/+$/, ''); return k ? 'li:' + (m[1].toLowerCase() === 'pub' ? 'pub:' : '') + k : '';
+    const k = norm(slug).trim().replace(/\/+$/, ''); return k ? 'li:' + (m[1].toLowerCase() === 'pub' ? 'pub:' : '') + k : '';
   }
   // Nombres como vienen de LinkedIn: "Juan Pérez, MBA", "Ana Gómez 🚀", "Pau Ruiz (ella)". Queda la persona.
   // Solo títulos conocidos: "García López, Ana" o "Juan Pérez, Abogado" quedan como están.

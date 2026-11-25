@@ -203,5 +203,5 @@ test('revisión 2: nombres cortos no son títulos; reglas sin atajos; LinkedIn s
   for (const [a, b] of [['Ruiz Díaz, Ma.', 'Ruiz Díaz, Ma.'], ['Pérez Gómez, Pe', 'Pérez Gómez, Pe'], ['Ana Paz, CFO', 'Ana Paz']]) assert.equal(K.cleanPersonName(a), b, a);
   for (const [r, c, want] of [['Desarrolladora inmobiliaria', '', 'Inmobiliario'], ['Desarrolladores inmobiliarios', '', 'Inmobiliario'], ['Desarrolladora de negocios', '', 'Ventas'],
     ['Desarrollador de negocios', '', 'Ventas'], ['Desarrolladora web', '', 'Software'], ['', 'Obra Social Bancaria', 'Salud']]) assert.equal(K.inferRubro(r, c, []), want, `${r} @ ${c}`);
-  assert.equal(K.linkedinKey('linkedin.com/in/'), ''); assert.equal(K.linkedinKey('https://www.linkedin.com/in/?x=1'), '');
+  assert.equal(K.linkedinKey('linkedin.com/in/'), ''); assert.equal(K.linkedinKey('linkedin.com/in/%20'), ''); assert.equal(K.linkedinKey('https://www.linkedin.com/in/?x=1'), '');
 });
