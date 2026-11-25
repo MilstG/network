@@ -92,7 +92,7 @@
   const legacyFields = (methods) => ({ phone: firstOf({ methods }, ['whatsapp', 'phone']), email: firstOf({ methods }, ['email']) });
   function mergeMethods(a, b) {
     const seen = new Set(); const out = [];
-    [...a, ...b].forEach((m) => { const k = m.type + '|' + (m.type === 'phone' || m.type === 'whatsapp' ? digits(m.value).slice(-8) : norm(m.value).trim()); if (seen.has(k)) return; seen.add(k); out.push(m); });
+    [...a, ...b].forEach((m) => { const k = m.type + '|' + (m.type === 'phone' || m.type === 'whatsapp' ? digits(m.value).slice(-8) : (m.type === 'linkedin' && linkedinKey(m.value)) || norm(m.value).trim()); if (seen.has(k)) return; seen.add(k); out.push(m); });
     return out;
   }
 
@@ -178,9 +178,16 @@
     });
     return out.map((c) => ({ ...c, rubros: jobsOf(c) }));
   }
+  // Separador: el que más aparece (fuera de comillas) en las primeras líneas. No alcanza con mirar la primera: la de
+  // LinkedIn arranca con "Notes:" y un párrafo antes de los encabezados.
+  function csvSep(s) {
+    const cnt = { ',': 0, ';': 0, '\t': 0 }; let q = false, lines = 0;
+    for (let i = 0; i < s.length && lines < 12; i++) { const ch = s[i]; if (ch === '"') q = !q; else if (!q && ch in cnt) cnt[ch]++; else if (!q && ch === '\n') lines++; }
+    return cnt[';'] > cnt[','] && cnt[';'] >= cnt['\t'] ? ';' : cnt['\t'] > cnt[','] ? '\t' : ',';
+  }
   function csvRows(text) {
-    const rows = []; let row = [], f = '', q = false; const s = String(text || '').replace(/^\uFEFF/, '');
-    const first = s.split(/\r?\n/, 1)[0] || ''; const sep = !first.includes(',') && first.includes(';') ? ';' : ',';
+    const rows = []; let row = [], f = '', q = false; const s = String(text || '').replace(/^﻿/, '');
+    const sep = csvSep(s);
     for (let i = 0; i < s.length; i++) {
       const ch = s[i];
       if (q) { if (ch === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += ch; }
@@ -192,28 +199,125 @@
     if (f || row.length) { row.push(f); rows.push(row); }
     return rows.filter((r) => r.some((x) => String(x).trim()));
   }
-  // CSV de Google Contacts, Outlook o genérico (nombre, email, teléfono, empresa, cargo, cumpleaños, notas)
+  // El perfil de LinkedIn como clave: "https://www.linkedin.com/in/Juan-Perez-1a2b/?x" y "linkedin.com/in/juan-perez-1a2b" son el mismo
+  function linkedinKey(v) {
+    const m = String(v || '').match(/linkedin\.com\/(?:mwlite\/)?(in|pub|profile\/view\?id=)\/?([^/?#&\s]+)/i); if (!m) return '';
+    let slug = m[2]; try { slug = decodeURIComponent(slug); } catch (_) { /* queda como vino */ }
+    return 'li:' + norm(slug).replace(/\/+$/, '');
+  }
+  // Nombres como vienen de LinkedIn: "Juan Pérez, MBA", "Ana Gómez 🚀", "Pau Ruiz (ella)". Queda la persona.
+  const CRED = /^(?:(?=[A-Za-z.]*[A-Z][A-Za-z.]*[A-Z])[A-Za-z.]{2,9}|ph\.?d\.?|m\.?sc\.?|esq\.?|lic\.?|ing\.?|dr\.?|dra\.?|cpa|mba)$/i;
+  function cleanPersonName(s) {
+    let v = String(s || '').replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}\u{2122}\u{00AE}\u{00A9}]/gu, ' ');
+    v = v.replace(/\((?:\s*(?:he|him|his|she|her|hers|they|them|el|él|ella|elle|ellos|ellas)\s*\/?\s*)+\)/gi, ' '); // pronombres
+    v = v.replace(/[|•·]+.*$/, ' ').replace(/\s+/g, ' ').trim().replace(/^[\s,.\-–—]+|[\s,\-–—]+$/g, '');
+    const parts = v.split(/\s*,\s*/);
+    if (parts.length > 1) {
+      let k = parts.length; while (k > 1 && CRED.test(parts[k - 1].replace(/\s+/g, ''))) k--;
+      if (k < parts.length && parts.slice(0, k).join(', ').split(' ').length >= 2) v = parts.slice(0, k).join(', ');
+    }
+    return v;
+  }
+  // "15 Mar 2023", "Mar 15, 2023", "15-mar-23", "2023-03-15", "03/15/2023" (LinkedIn y Outlook van mes primero) → YYYY-MM-DD
+  const MONTHS = { jan: 1, ene: 1, feb: 2, mar: 3, apr: 4, abr: 4, may: 5, jun: 6, jul: 7, aug: 8, ago: 8, sep: 9, set: 9, oct: 10, nov: 11, dec: 12, dic: 12 };
+  function parseLooseDate(s, monthFirst = true) {
+    const v = norm(s).trim(); if (!v) return '';
+    let m = v.match(/^(\d{1,2})[\s.\-/]+([a-z]{3})[a-z]*\.?[\s.\-/,]+(\d{2,4})/) || null; let d, mo, y;
+    if (m) { d = +m[1]; mo = MONTHS[m[2]]; y = +m[3]; }
+    else if ((m = v.match(/^([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})/))) { mo = MONTHS[m[1]]; d = +m[2]; y = +m[3]; }
+    else { const b = parseBirthday(v.split(/[\sT,]/)[0], monthFirst); return b && /^\d{4}/.test(b) ? b : ''; }
+    if (!mo || !d || d > 31) return '';
+    if (y < 100) y += 2000;
+    return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  // Encabezados que reconocemos: sirven para encontrar la fila de encabezados aunque haya texto antes
+  const HEAD_RE = /^(first ?name|given name|nombre|last ?name|family name|surname|apellido|name|full ?name|display name|nombre completo|e-?mail( address)?|email address|emails|correo|phone|phone numbers?|mobile phone|telefono|celular|company|companies|empresa|organization( 1)? ?-? ?name|position|job title|title|cargo|puesto|url|profile url|connected on)$/;
+  // CSV de Google Contacts, Outlook, LinkedIn (Connections.csv y Contacts.csv) o genérico (nombre, email, teléfono,
+  // empresa, cargo, cumpleaños, notas)
   function parseCsv(text) {
-    const rows = csvRows(text); if (rows.length < 2) return [];
+    const all = csvRows(text);
+    let hi = 0; for (let i = 0; i < Math.min(all.length, 20); i++) if (all[i].filter((h) => HEAD_RE.test(norm(h).trim())).length >= 2) { hi = i; break; }
+    const rows = all.slice(hi); if (rows.length < 2) return [];
     const H = rows[0].map((h) => norm(h).trim());
     const find = (re) => H.map((h, i) => (re.test(h) && !/(label|type|tipo|display|phonetic|fonetic|yomi)/.test(h) ? i : -1)).filter((i) => i >= 0);
     const outlook = H.includes('e-mail address');
-    const col = { first: find(/^(first name|given name|nombre)$/), middle: find(/^(middle name|additional name)$/), last: find(/^(last name|family name|apellido)$/), full: find(/^(name|full name|display name|nombre completo|contacto)$/),
+    const col = { first: find(/^(first ?name|given name|nombre)$/), middle: find(/^(middle ?name|additional name)$/), last: find(/^(last ?name|family name|surname|apellido)$/), full: find(/^(name|full ?name|display name|nombre completo|contacto)$/),
       email: find(/(e-?mail|correo)/), phone: find(/(phone|tel|celular|movil|mobile|whatsapp)/).filter((i) => !/fax|pager/.test(H[i])),
-      org: find(/^(organization( 1)? ?-? ?name|organization name|company|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title)$/),
-      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url)/),
-      city: find(/^((address \d+|home|business|other) ?-? ?)?(city|ciudad|localidad)$/), country: find(/^((address \d+|home|business|other) ?-? ?)?(country|country\/region|pais)$/) };
+      org: find(/^(organization( 1)? ?-? ?name|organization name|company|companies|empresa|organizacion)$/), title: find(/^(organization( 1)? ?-? ?title|organization title|job title|cargo|puesto|title|position)$/),
+      bday: find(/^(birthday|cumpleanos|fecha de nacimiento)$/), notes: find(/^(notes|notas)$/), web: find(/(website|web|url|sites|profiles)/),
+      city: find(/^((address \d+|home|business|other) ?-? ?)?(city|ciudad|localidad)$/), country: find(/^((address \d+|home|business|other) ?-? ?)?(country|country\/region|pais)$/),
+      met: find(/^(connected on|conectado el|fecha de conexion)$/) };
+    const linkedin = col.met.length > 0 || H.includes('profiles') && H.includes('source');
     const get = (r, is) => is.map((i) => String(r[i] || '').trim()).filter(Boolean);
     const labels = H.findIndex((h) => /^(labels|group membership|etiquetas|grupos|categories|categorias)$/.test(h)); // find() descarta las que dicen "label"
+    const many = (v, re) => v.split(re).map((x) => x.trim()).filter(Boolean);
     return rows.slice(1).map((r) => {
-      const name = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
-      const methods = [];
-      get(r, col.phone).forEach((v) => v.split(/\s*:::\s*/).forEach((p) => p && methods.push({ type: 'phone', value: p })));
-      get(r, col.email).forEach((v) => v.split(/\s*:::\s*/).forEach((e) => e && methods.push({ type: 'email', value: e })));
-      get(r, col.web).forEach((v) => methods.push({ type: /linkedin/i.test(v) ? 'linkedin' : 'web', value: v }));
+      const raw = get(r, col.full)[0] || [get(r, col.first)[0], get(r, col.middle)[0], get(r, col.last)[0]].filter(Boolean).join(' ');
+      const name = cleanPersonName(raw) || raw.trim();
+      const methods = []; const seenM = new Set(); const add = (type, value) => { const k = type + '|' + (type === 'linkedin' ? linkedinKey(value) || norm(value) : type === 'phone' ? digits(value) : norm(value)); if (!value || seenM.has(k)) return; seenM.add(k); methods.push({ type, value }); };
+      get(r, col.phone).forEach((v) => many(v, /\s*(?::::|;|,)\s*/).forEach((p) => digits(p) && add('phone', p.replace(/\s*\((mobile|home|work|other|cell|celular|casa|trabajo)\)\s*$/i, ''))));
+      get(r, col.email).forEach((v) => many(v, /\s*(?::::|;|,|\s)\s*/).forEach((e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e.replace(/^mailto:/i, '')) && add('email', e.replace(/^mailto:/i, ''))));
+      get(r, col.web).forEach((v) => many(v, /\s*(?::::|;)\s*|[\s,]+(?=https?:|www\.)/).forEach((w) => add(/linkedin\./i.test(w) ? 'linkedin' : 'web', w)));
       const org = get(r, col.org)[0], title = get(r, col.title)[0];
-      return { name: name || (methods[0] && methods[0].value) || '', methods, company: org || '', rubros: org || title ? [{ name: org || '', role: title || '' }] : [], birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '' , ...(labels >= 0 && STARRED.test(r[labels] || '') ? { starred: true } : {}) };
+      const met = parseLooseDate(get(r, col.met)[0]);
+      // En LinkedIn la empresa es la empresa, no el rubro: el rubro lo pone la app (inferRubro), en tus palabras
+      const rubros = linkedin ? (title ? [{ name: '', role: title }] : []) : org || title ? [{ name: org || '', role: title || '' }] : [];
+      return { name: name || (!linkedin && methods[0] && methods[0].value) || '', methods, company: org || '', rubros, birthday: parseBirthday(get(r, col.bday)[0], outlook) || '', notes: get(r, col.notes)[0] || '', city: get(r, col.city)[0] || '', country: get(r, col.country)[0] || '',
+        ...(met ? { metAt: met } : {}), ...(linkedin ? { from: 'linkedin' } : {}), ...(labels >= 0 && STARRED.test(r[labels] || '') ? { starred: true } : {}) };
     }).filter((c) => c.name);
+  }
+  // ---------- archivos: texto en cualquier codificación y .zip (el export de LinkedIn llega en un .zip) ----------
+  // UTF-8 si lo es; si no, Windows-1252 (los CSV de Outlook y de Excel en Windows)
+  function decodeText(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(u8); } catch (_) { /* no es UTF-8 */ }
+    if (u8[0] === 0xFF && u8[1] === 0xFE) return new TextDecoder('utf-16le').decode(u8);
+    try { return new TextDecoder('windows-1252').decode(u8); } catch (_) { return new TextDecoder('utf-8').decode(u8); }
+  }
+  const isZip = (bytes) => { const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes); return u8[0] === 0x50 && u8[1] === 0x4B && (u8[2] === 3 || u8[2] === 5) ; };
+  // Los archivos de un .zip: [{ name, size, bytes() }]. Lee el índice del final y descomprime solo lo que se pide.
+  function zipEntries(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes); const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    let e = -1; for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { e = i; break; }
+    if (e < 0) throw new Error('zip');
+    let n = dv.getUint16(e + 10, true), off = dv.getUint32(e + 16, true);
+    if (off === 0xFFFFFFFF || n === 0xFFFF) { const l = e - 20; if (l >= 0 && dv.getUint32(l, true) === 0x07064b50) { const z = Number(dv.getBigUint64(l + 8, true)); if (dv.getUint32(z, true) === 0x06064b50) { n = Number(dv.getBigUint64(z + 32, true)); off = Number(dv.getBigUint64(z + 48, true)); } } }
+    const out = [];
+    for (let i = 0, p = off; i < n && p + 46 <= u8.length && dv.getUint32(p, true) === 0x02014b50; i++) {
+      const flags = dv.getUint16(p + 8, true), method = dv.getUint16(p + 10, true); let csize = dv.getUint32(p + 20, true), size = dv.getUint32(p + 24, true);
+      const nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true); let lho = dv.getUint32(p + 42, true);
+      const name = new TextDecoder(flags & 0x800 ? 'utf-8' : 'utf-8').decode(u8.subarray(p + 46, p + 46 + nl));
+      for (let x = p + 46 + nl, end = x + xl; x + 4 <= end;) { const id = dv.getUint16(x, true), len = dv.getUint16(x + 2, true); if (id === 1) { let q = x + 4; if (size === 0xFFFFFFFF) { size = Number(dv.getBigUint64(q, true)); q += 8; } if (csize === 0xFFFFFFFF) { csize = Number(dv.getBigUint64(q, true)); q += 8; } if (lho === 0xFFFFFFFF) lho = Number(dv.getBigUint64(q, true)); } x += 4 + len; }
+      p += 46 + nl + xl + cl;
+      if (name.endsWith('/')) continue;
+      const at = lho;
+      out.push({ name, size, async bytes() {
+        if (dv.getUint32(at, true) !== 0x04034b50) throw new Error('zip');
+        const start = at + 30 + dv.getUint16(at + 26, true) + dv.getUint16(at + 28, true); const raw = u8.subarray(start, start + csize);
+        if (method === 0) return raw;
+        if (method !== 8 || typeof DecompressionStream === 'undefined') throw new Error('zip-method');
+        const ds = new DecompressionStream('deflate-raw'); const w = ds.writable.getWriter(); w.write(raw).catch(() => {}); w.close().catch(() => {});
+        return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      } });
+    }
+    return out;
+  }
+  // De un export (LinkedIn u otro .zip), qué archivo traer: Connections.csv primero (tus contactos de LinkedIn); si
+  // no, el .vcf o .csv más grande. Los de mensajes, invitaciones y demás de LinkedIn no son contactos.
+  function pickContactsFile(entries) {
+    const base = (e) => e.name.split('/').pop().toLowerCase();
+    const conn = entries.find((e) => base(e) === 'connections.csv'); if (conn) return conn;
+    const ok = entries.filter((e) => /\.(vcf|vcard|csv)$/i.test(e.name) && !/^(__macosx\/|\.)/i.test(e.name) && !/^(messages|invitations|reactions|comments|shares|ad_targeting|inferences|learning|job applications|saved_jobs|skills|positions|education|endorsement|recommendations|rich_media|registration|email addresses|phonenumbers|profile|languages|certifications|courses|projects|member_follows|company follows|events|votes|logins|security challenges|receipts|search queries|savedjobalerts|guide_messages)/i.test(base(e)));
+    return ok.find((e) => base(e) === 'contacts.csv') || ok.sort((a, b) => b.size - a.size)[0] || null;
+  }
+  // Un archivo elegido por el usuario → contactos. name: el nombre del archivo; bytes: su contenido.
+  async function parseContactsFile(name, bytes) {
+    let u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes); let fname = String(name || '');
+    if (isZip(u8)) { const f = pickContactsFile(zipEntries(u8)); if (!f) return { contacts: [], file: '', zip: true }; u8 = await f.bytes(); fname = f.name; }
+    const text = decodeText(u8);
+    const vcf = /^\s*BEGIN:VCARD/i.test(text) || /\.(vcf|vcard)$/i.test(fname);
+    const contacts = vcf ? parseVcf(text) : parseCsv(text);
+    return { contacts, file: fname.split('/').pop(), linkedin: contacts.some((c) => c.from === 'linkedin') };
   }
 
   // ---------- quién parece cercano en una agenda recién importada ----------
@@ -305,11 +409,19 @@
   // completo si es un apodo). near(nombre) devuelve los que comparten esos comienzos: todos, si los dos tienen 2+ palabras.
   function nameIndex(list, nameOf = (x) => x.name) {
     const blocksOf = (parts) => [...new Set(parts.flatMap((w) => [w, ...nickOf(w)]).map((w) => w.slice(0, 3)))];
-    const idx = new Map(); const meta = new Map();
-    list.forEach((it) => { const parts = nameParts(nameOf(it)); if (!parts.length) return; meta.set(it, parts); blocksOf(parts).forEach((b) => (idx.get(b) || idx.set(b, []).get(b)).push(it)); });
+    const idx = new Map(); const one = new Map(); const meta = new Map(); const sets = new Map();
+    list.forEach((it) => { const parts = nameParts(nameOf(it)); if (!parts.length) return; meta.set(it, parts); blocksOf(parts).forEach((b) => { (idx.get(b) || idx.set(b, []).get(b)).push(it); if (parts.length === 1) (one.get(b) || one.set(b, []).get(b)).push(it); }); });
+    const setOf = (b) => { let x = sets.get(b); if (!x) { x = new Set(idx.get(b) || []); sets.set(b, x); } return x; };
     const near = (name) => {
-      const parts = nameParts(name); const cnt = new Map();
-      blocksOf(parts).forEach((b) => (idx.get(b) || []).forEach((it) => cnt.set(it, (cnt.get(it) || 0) + 1)));
+      const parts = nameParts(name); const cnt = new Map(); const bs = blocksOf(parts);
+      if (parts.length >= 2 && bs.length >= 2) {
+        // Con 2+ palabras, a cada uno le hacen falta 2 comienzos en común (1 si su nombre es de una palabra). El bloque más
+        // grande ("jua" de todos los Juan) no se recorre: solo se mira si ya está en otro. En una red de 30.000, de 8 s a <1 s.
+        const big = bs.reduce((m, b) => ((idx.get(b) || []).length > (idx.get(m) || []).length ? b : m), bs[0]);
+        bs.forEach((b) => { if (b !== big) (idx.get(b) || []).forEach((it) => cnt.set(it, (cnt.get(it) || 0) + 1)); });
+        const S = setOf(big); cnt.forEach((n, it) => { if (S.has(it)) cnt.set(it, n + 1); });
+        (one.get(big) || []).forEach((it) => { if (!cnt.has(it)) cnt.set(it, 1); });
+      } else bs.forEach((b) => (idx.get(b) || []).forEach((it) => cnt.set(it, (cnt.get(it) || 0) + 1)));
       const out = [];
       cnt.forEach((n, it) => { const need = Math.min(2, parts.length, meta.get(it).length); if (n >= need) out.push([it, meta.get(it)]); });
       return { parts, list: out };
@@ -329,31 +441,36 @@
   function findDuplicates(contacts, candidates, { fuzzy = false } = {}) {
     const pool = candidates || contacts; const out = []; const seen = new Set();
     const keyName = (c) => norm(c.name).replace(/[^a-z0-9ñ ]/g, '').replace(/\s+/g, ' ').trim();
-    const idx = { name: new Map(), phone: new Map(), email: new Map() };
+    const idx = { name: new Map(), phone: new Map(), email: new Map(), li: new Map() };
+    const liMemo = new Map(); const lisOf = (c) => { let v = liMemo.get(c); if (!v) { v = methodsOf(c).filter((m) => m.type === 'linkedin').map((m) => linkedinKey(m.value)).filter(Boolean); liMemo.set(c, v); } return v; };
     contacts.forEach((c) => {
       const n = keyName(c); if (n.length > 2) (idx.name.get(n) || idx.name.set(n, []).get(n)).push(c);
+      lisOf(c).forEach((k) => (idx.li.get(k) || idx.li.set(k, []).get(k)).push(c));
       phonesOf(c).forEach((p) => { if (p.length >= 8) { const k = p.slice(-8); (idx.phone.get(k) || idx.phone.set(k, []).get(k)).push(c); } });
       emailsOf(c).forEach((e) => (idx.email.get(e) || idx.email.set(e, []).get(e)).push(c));
     });
-    pool.forEach((c) => {
+    // dos perfiles de LinkedIn distintos son dos personas, aunque se llamen igual
+    const otherLi = (c, x) => { const a = lisOf(c); if (!a.length) return false; const b = lisOf(x); return b.length > 0 && !a.some((k) => b.includes(k)); };
+    pool.forEach((c, ci) => {
       const hits = [];
-      (idx.name.get(keyName(c)) || []).forEach((x) => hits.push([x, __('mismo nombre')]));
-      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, __('mismo teléfono')])));
+      lisOf(c).forEach((k) => (idx.li.get(k) || []).forEach((x) => hits.push([x, __('mismo LinkedIn')]))); // lo más seguro primero: el primero de cada uno es el que vale
       emailsOf(c).forEach((e) => (idx.email.get(e) || []).forEach((x) => hits.push([x, __('mismo email')])));
+      phonesOf(c).forEach((p) => p.length >= 8 && (idx.phone.get(p.slice(-8)) || []).forEach((x) => hits.push([x, __('mismo teléfono')])));
+      (idx.name.get(keyName(c)) || []).forEach((x) => { if (!otherLi(c, x)) hits.push([x, __('mismo nombre')]); });
       hits.forEach(([x, why]) => {
         if (x === c || (x.id != null && x.id === c.id)) return;
-        const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
+        const k = candidates ? (ci + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-'); // por candidato: dos "Juan Pérez" del archivo se miran los dos
         if (seen.has(k)) return; seen.add(k); out.push([c, x, why]);
       });
     });
     if (fuzzy) {
       const ni = nameIndex(contacts); const fld = (c) => ({ name: c.name, company: c.company, city: c.city, rubro: (c.rubros || []).map((r) => r && r.name).join(' ') });
-      pool.forEach((c) => {
+      pool.forEach((c, ci) => {
         const { parts, list } = ni.near(c.name);
         list.forEach(([x, p2]) => {
           if (x === c || (x.id != null && x.id === c.id)) return;
-          const k = candidates ? (c.name + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
-          if (seen.has(k)) return;
+          const k = candidates ? (ci + '|' + x.id) : [x.id, c.id].sort((p, q) => p - q).join('-');
+          if (seen.has(k) || otherLi(c, x)) return;
           const sim = nameSim(parts, p2); if (sim < 0.8) return;
           seen.add(k); out.push([c, x, __('nombre parecido · {0}%', samePct(fld(c), fld(x), sim))]);
         });
@@ -691,6 +808,16 @@
     for (const g of A.c.keys()) if (B.c.has(g)) return true;
     return false;
   }
+  // ¿Es el mismo rubro, no solo parecido? sameRubro sirve para buscar ("Derecho marítimo" aparece si buscás "legal");
+  // para decidir dónde va alguien hace falta más: cada palabra de b tiene que ser de a o un sinónimo de a. "Abogacía" es
+  // "Legal"; "Derecho marítimo" es una especialidad (marítimo no es legal): no se traga a todos los abogados.
+  function rubroEquiv(a, b) {
+    if (rubKey(a) === rubKey(b)) return true;
+    const A = rubroTok(a), B = rubroTok(b); if (!A.set.size || !B.set.size) return false;
+    const covered = new Set([...B.set].filter((t) => A.set.has(t)));
+    A.c.forEach((_, g) => (B.c.get(g) || []).forEach((t) => covered.add(t)));
+    return [...B.set].every((t) => covered.has(t)) && (covered.size > 0);
+  }
   // ---------- nombres de rubro: el mismo rubro escrito distinto ----------
   // Clave de un rubro: sin tildes, mayúsculas, signos ni espacios de más. "Música", "musica" y " MÚSICA." son el mismo.
   const rubKey = (s) => norm(s).replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 80);
@@ -759,6 +886,83 @@
     const v = String(name || '').trim(); const k = rubKey(v); if (!k) return v;
     return (alias && alias[k]) || (spell && spell.get(k)) || v;
   }
+  // ---------- el rubro de alguien a partir de su cargo y su empresa (LinkedIn) ----------
+  // LinkedIn dice dónde trabaja y qué hace ("Globant", "Head of Sales"), no el rubro. La empresa no es un rubro: 30.000
+  // contactos serían miles de "rubros". El rubro sale del cargo (y si no alcanza, de la empresa), en tus palabras: si ya
+  // usás "Abogacía", una "Lawyer" va ahí y no a un "Legal" nuevo. Si no se puede saber ("Founder" en "Acme"), queda sin
+  // rubro, con su rol: lo completa el etiquetado (Claude) o vos.
+  const RUBRO_RULES = [
+    ['Software', /\b(software|developer|desarroll|programad|devops|front ?end|back ?end|full ?stack|data (scien|engineer)|machine learning|\bml\b|inteligencia artificial|\bai engineer|qa (engineer|analyst)|\bsre\b|\bcto\b|(solutions?|cloud|data|enterprise|software) architect|ingenier[oa] de software|android|\bios\b|mobile engineer)/],
+    ['Legal', /\b(abogad|lawyer|attorney|legal|counsel|jurid|paralegal|law firm|estudio juridico)/],
+    ['Contabilidad', /\b(contador|accountant|accounting|contab|auditor|audit|\btax\b|impuest|bookkeep)/],
+    ['Inversiones', /\b(investor|inversor|inversion|venture|private equity|\bvc\b|asset management|portfolio manager|fund manager|family office|capital partners)/],
+    ['Banca', /\b(bank|banco|banca|banking)/],
+    ['Seguros', /\b(insurance|seguro|asegura|reinsur)/],
+    ['Finanzas', /\b(\bcfo\b|financ|finanz|treasur|tesorer|controller|fp&a|trader|trading|fintech|credit analyst|riesgo crediticio)/],
+    ['Recursos humanos', /\b(recruit|talent|human resources|\bhr\b|\bhrbp\b|rrhh|recursos humanos|people (ops|operations|partner|manager|lead)|headhunt|seleccion de personal|capital humano)/],
+    ['Marketing', /\b(marketing|growth|brand|\bseo\b|\bsem\b|community manager|social media|mercadotecnia|\bcmo\b)/],
+    ['Publicidad', /\b(advertising|publicidad|publicista|creative director|director creativ|copywriter|redactor creativ)/],
+    ['Comunicación', /\b(communications|comunicacion|public relations|relaciones publicas|\bpr (manager|lead|specialist)|vocero|spokes)/],
+    ['Ventas', /\b(sales|ventas|vendedor|account executive|account manager|business development|\bbdr\b|\bsdr\b|comercial|key account|desarrollo de negocios)/],
+    ['Diseño', /\b(design|disen|\bux\b|\bui\b|graphic|grafic|ilustrad|illustrat)/],
+    ['Psicología', /\b(psicolog|psycholog|therap|terapeut|psicoanal)/],
+    ['Farmacéutica', /\b(pharma|farmac|laboratorio farmac)/],
+    ['Salud', /\b(doctor|medic|physician|nurse|enfermer|salud|health|hospital|clinic|dentist|odontolog|kinesiol|nutricion|cirujan|surgeon|pediatr|cardiolog)/],
+    ['Educación', /\b(teacher|profesor|docente|educa|universi|professor|lecturer|school|escuela|colegio|tutor|maestr[oa]\b|rector|decano)/],
+    ['Ciencia e investigación', /\b(research|investigador|scientist|cientific|postdoc|conicet|laborator)/],
+    ['Inmobiliario', /\b(real estate|inmobiliari|realtor|corredor inmobiliario|propiedades|bienes raices|desarrollador inmobiliario)/],
+    ['Arquitectura', /\b(architect|arquitect)/],
+    ['Construcción', /\b(construc|\bobras?\b|civil engineer|ingenier[oa] civil)/],
+    ['Logística', /\b(logist|supply chain|cadena de suministro|warehouse|deposito|shipping|freight|comercio exterior|import|export|aduan)/],
+    ['Transporte', /\b(transport|airline|aerolinea|aviation|aviacion|piloto|pilot\b)/],
+    ['Energía', /\b(energy|energia|\boil\b|petrol|\bgas\b|solar|renewable|renovable|electric)/],
+    ['Minería', /\b(mining|mineria|minera)/],
+    ['Agro', /\b(agro|agri|farm|ganad|campo|cosecha|semillas)/],
+    ['Industria', /\b(manufactur|industri|plant manager|jefe de planta|fabrica|factory|produccion industrial)/],
+    ['Telecomunicaciones', /\b(telecom)/],
+    ['Automotor', /\b(automotive|automotr|car dealer|concesionari)/],
+    ['Videojuegos', /\b(videojueg|video ?games?|gaming|game (designer|developer|studio))/],
+    ['Gastronomía', /\b(chef|cocin|restaurant|gastronom|sommelier|food|bodega|vinos?\b|wine|cervec|brewer)/],
+    ['Hotelería', /\b(hotel|hospitality|hoteler)/],
+    ['Turismo', /\b(travel|turism|tourism|viajes)/],
+    ['Eventos', /\b(event|evento)/],
+    ['Medios y periodismo', /\b(journalist|periodist|reporter|newsroom|\bmedia\b|medios|noticias|news\b|editor)/],
+    ['Editorial', /\b(publishing|editorial|libros|books)/],
+    ['Cine y audiovisual', /\b(film|cine|audiovisual|filmmak|cineasta)/],
+    ['Música', /\b(music|musica|musico|\bdj\b)/],
+    ['Fotografía', /\b(photograph|fotograf)/],
+    ['Arte', /\b(artist|artista|galeria|gallery|curador|curator)/],
+    ['Moda', /\b(fashion|moda|textil|apparel|indumentaria)/],
+    ['Belleza y bienestar', /\b(beauty|belleza|\bspa\b|estetica|wellness|bienestar|yoga|cosmet)/],
+    ['Deportes', /\b(sport|deport|athlete|atleta|fitness|personal trainer|entrenador)/],
+    ['Gobierno', /\b(government|gobierno|ministerio|ministry|municipal|municipio|public sector|sector publico|secretari[oa] de|senado|congreso|legislatura|diputad|senador)/],
+    ['ONG', /\b(\bngo\b|\bong\b|non-?profit|sin fines de lucro|fundacion|foundation|united nations|naciones unidas|unicef)/],
+    ['Consultoría', /\b(consult|advisory|asesor)/],
+    ['Comercio', /\b(retail|e-?commerce|comercio|tienda|store manager|supermercad)/],
+    ['Tecnología', /\b(tech|tecnolog|\bit\b|sistemas|informatic|cloud|cyber|ciberseg|\bdata\b|product manager|product owner|producto digital|saas)/],
+    ['Ingeniería', /\b(engineer|ingenier)/],
+  ];
+  const RUBRO_GEN = new Map(RUBRO_SUGGESTIONS.map((g) => [rubKey(g), g]));
+  // mine: los rubros que ya usás ([nombre] o [[nombre, cantidad]], ya en su forma canónica). Devuelve un nombre o ''.
+  function rubroIndex(mine = []) {
+    const list = mine.map((x) => (Array.isArray(x) ? x : [x, 1])).map(([n, c]) => ({ name: String(n || '').trim(), n: +c || 1 })).filter((x) => x.name).sort((a, b) => b.n - a.n);
+    const toks = list.map((x) => ({ ...x, t: phraseTokens(x.name).all })).filter((x) => x.t.size);
+    const memo = new Map();
+    // un rubro genérico (de las reglas) → el tuyo que es lo mismo, si lo hay
+    const yours = (g) => { const k = rubKey(g); const ex = list.find((x) => rubKey(x.name) === k); if (ex) return ex.name; const m = list.find((x) => rubroEquiv(g, x.name)); return m ? m.name : g; };
+    // un rubro tuyo que aparece entero en el texto ("Fintech" en "Head of Fintech Partnerships")
+    const named = (txt) => { if (!txt) return ''; const T = phraseTokens(txt).all; const m = toks.find((x) => [...x.t].every((w) => T.has(w))); return m ? m.name : ''; };
+    const rule = (txt) => { const v = norm(txt); const r = v && RUBRO_RULES.find(([, re]) => re.test(v)); return r ? __(r[0]) : ''; };
+    function infer(role, company) {
+      const key = norm(role) + '|' + norm(company); if (memo.has(key)) return memo.get(key);
+      let out = named(role); if (!out) { const g = rule(role); if (g) out = yours(g); }
+      if (!out) out = named(company); if (!out) { const g = rule(company); if (g) out = yours(g); }
+      if (memo.size < 20000) memo.set(key, out); return out;
+    }
+    return { infer, yours };
+  }
+  const inferRubro = (role, company, mine) => rubroIndex(mine).infer(role, company);
+
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
   // modularidad y después agrupa; determinista). ids: [id], edges: [[a, b]] → Map id → índice de círculo
@@ -1477,5 +1681,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroFamiliesClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroFamiliesClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, linkedinKey, cleanPersonName, parseLooseDate, decodeText, isZip, zipEntries, pickContactsFile, parseContactsFile, inferRubro, rubroIndex, rubroEquiv, RUBRO_RULES, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });

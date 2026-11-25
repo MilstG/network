@@ -1492,6 +1492,54 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.goto(U + '#/hoy'); await p.reload(); await idle(); // Ajustes guarda el estado de las conexiones hasta recargar
     }
 
+    console.log('Importar la red de LinkedIn (el .zip tal como llega)');
+    { const zlib = require('zlib');
+      const zip = (files) => { const parts = [], central = []; let off = 0;
+        for (const [name, text] of Object.entries(files)) { const raw = Buffer.from(text, 'utf8'), dd = zlib.deflateRawSync(raw), nm = Buffer.from(name);
+          const lh = Buffer.alloc(30); lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4); lh.writeUInt16LE(8, 8); lh.writeUInt32LE(dd.length, 18); lh.writeUInt32LE(raw.length, 22); lh.writeUInt16LE(nm.length, 26);
+          const ch = Buffer.alloc(46); ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(8, 10); ch.writeUInt32LE(dd.length, 20); ch.writeUInt32LE(raw.length, 24); ch.writeUInt16LE(nm.length, 28); ch.writeUInt32LE(off, 42);
+          parts.push(lh, nm, dd); central.push(ch, nm); off += 30 + nm.length + dd.length; }
+        const cd = Buffer.concat(central); const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(central.length / 2, 8); end.writeUInt16LE(central.length / 2, 10); end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
+        return Buffer.concat([...parts, cd, end]); };
+      const lina = await api('POST', '/api/contact', { name: 'Lina Previa', closeness: 4, methods: [{ type: 'linkedin', value: 'linkedin.com/in/lina-previa' }] });
+      const N = 1200, roles = ['Senior Software Engineer', 'Abogada', 'Sales Manager', 'Founder & CEO'];
+      const rows = Array.from({ length: N }, (_, i) => `Conexión${i},"Apellido${i}, MBA",https://www.linkedin.com/in/conexion-${i},${i % 10 ? '' : `c${i}@li-e2e.com`},Empresa ${i % 40},${roles[i % 4]},${(i % 28) + 1} Mar ${2010 + (i % 15)}`);
+      const csv = 'Notes:\n"When exporting your connection data, you may notice that some of the email addresses are missing. You can learn more here https://www.linkedin.com/help/linkedin/answer/261"\n\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\n'
+        + [...rows, 'Lina,Previa,https://www.linkedin.com/in/lina-previa/,,Kaszek,Partner,10 Oct 2015'].join('\n') + '\n';
+      const before = (await data()).contacts.length;
+      await p.goto(U + '#/importar'); await p.reload(); await idle();
+      await p.setInputFiles('#imp-file', { name: 'Basic_LinkedInDataExport_11-25-2026.zip', mimeType: 'application/zip', buffer: zip({ 'messages.csv': 'CONVERSATION ID,FROM\n1,a\n', 'Connections.csv': csv }) }); await idle();
+      ok(new RegExp(`${N + 1} encontrados · 0 para importar`).test(await p.textContent('#imp-head')), 'lee el Connections.csv de adentro del .zip y arrancan sin marcar');
+      ok(await p.inputValue('#imp-tag') === 'linkedin', 'quedan en la lista "linkedin"');
+      const first = await p.locator('.list-check .check').first().innerText();
+      ok(/^Conexión\d+ Apellido\d+ /.test(first) && !/MBA/.test(first) && /conectados en \d{4}/.test(first), 'el nombre sin el título y con el año en que se conectaron');
+      await p.fill('#imp-q', 'lina'); await idle();
+      ok(await p.locator('.list-check .check:has-text("Ya está: Lina Previa · mismo LinkedIn")').count() === 1 && await p.locator('.imp-on:checked').count() === 0, 'la que ya está aparece por su LinkedIn, sin marcar');
+      await p.fill('#imp-q', 'abogada'); await idle();
+      ok(await p.locator(`[data-act=impsel][data-v=shown]:has-text("(${N / 4})")`).count() === 1, 'buscar por cargo: "Marcar los que se ven" dice cuántos');
+      await p.click('[data-act=impsel][data-v=shown]'); await idle();
+      await p.click('[data-act=impsel][data-v=unshown]'); await idle();
+      ok(/0 para importar/.test(await p.textContent('#imp-head')), '"Desmarcar los que se ven" los saca');
+      await p.fill('#imp-q', ''); await idle();
+      await p.click('[data-act=impsel][data-v=shown]'); await idle();
+      ok(await p.locator('[data-act=impsel][data-v=have]:has-text("(1)")').count() === 1, 'ofrece completar a la que ya tenés');
+      await p.click('[data-act=impsel][data-v=have]'); await idle();
+      ok(new RegExp(`Importar ${N} y completar 1`).test(await p.textContent('[data-act=impsave]')), 'el botón dice cuántos entran y cuántos se completan');
+      // la primera respuesta se pierde (el servidor la guardó, la app no se entera): el reintento no duplica
+      let cut = 0; await p.route('**/api/contacts/bulk', async (route) => { if (cut++) return route.continue(); await route.fetch(); await route.abort('connectionreset'); });
+      await p.click('[data-act=impsave]'); await idle(); await p.unroute('**/api/contacts/bulk');
+      const d = await data(); const got = d.contacts.filter((c) => /^Conexión\d+ Apellido\d+$/.test(c.name));
+      ok(got.length === N && new Set(got.map((c) => c.name)).size === N && d.contacts.length === before + N, `entran los ${N}, de a lotes, sin duplicar aunque se corte una respuesta`);
+      const sw = got.find((c) => c.name === 'Conexión0 Apellido0'), law = got.find((c) => c.name === 'Conexión1 Apellido1'), fo = got.find((c) => c.name === 'Conexión3 Apellido3');
+      ok(sw && sw.company === 'Empresa 0' && sw.rubros[0].role === 'Senior Software Engineer' && sw.rubros[0].name && sw.rubros[0].name !== 'Empresa 0' && sw.metAt === '2010-03-01' && sw.tags.includes('linkedin') && sw.email === 'c0@li-e2e.com', 'la empresa queda como empresa, el cargo como rol, el rubro sale del cargo y "lo conociste" es cuando se conectaron');
+      ok(law && /Abogac|Legal/.test(law.rubros[0].name) && fo && !fo.rubros[0].name && fo.rubros[0].role === 'Founder & CEO', `abogada va a tu rubro de abogacía (${law && law.rubros[0].name}); "Founder" queda sin rubro inventado`);
+      ok(new Set(got.flatMap((c) => c.rubros.map((r) => r.name)).filter(Boolean)).size <= 4, 'mil conexiones no arman mil rubros');
+      const l2 = d.contacts.find((c) => c.id === lina.id);
+      ok(l2 && l2.company === 'Kaszek' && l2.closeness === 4 && l2.metAt === '2015-10-10' && l2.methods.filter((m) => m.type === 'linkedin').length === 1 && !d.contacts.some((c) => c.id !== lina.id && c.name === 'Lina Previa'), 'la que ya tenías se completa (empresa, desde cuándo) sin duplicarla ni tocar su cercanía');
+      for (const c of [...got, l2]) await api('DELETE', `/api/contact/${c.id}?hard=1`);
+      await p.goto(U + '#/hoy'); await p.reload(); await idle();
+    }
+
     console.log('Idioma');
     { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await settle(q); return q; };
       const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);

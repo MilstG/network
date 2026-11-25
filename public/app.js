@@ -2222,18 +2222,18 @@ async function consumePrefill() { const id = S.prefill?.inboxId; S.prefill = nul
 function vImport() {
   const L = S.importList; const picker = 'contacts' in navigator && 'select' in navigator.contacts;
   let b = header(__('Importar contactos')) + `<p class="sub">${__('Traé tu agenda y después completá a los importantes. Los que parezcan repetidos quedan destildados.')}</p>
-  <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">${__('Elegir archivo .vcf o .csv')}<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,text/vcard,text/x-vcard,text/csv" class="hidden"></label>
+  <div class="card col"><label class="btn primary full" style="margin:0;color:var(--on-tx)">${__('Elegir archivo .vcf, .csv o .zip')}<input id="imp-file" type="file" accept=".vcf,.vcard,.csv,.zip,text/vcard,text/x-vcard,text/csv,application/zip,application/x-zip-compressed" class="hidden"></label>
   ${picker ? `<button class="btn full" data-act="imppick">${__('Elegir de la agenda del teléfono')}</button>` : ''}
-  <div class="tiny muted" style="line-height:1.5">${__('<b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>Outlook / LinkedIn:</b> exportá a CSV.')}</div></div>`;
+  <div class="tiny muted" style="line-height:1.5">${__('<b>Google:</b> contacts.google.com → Exportar → vCard o CSV de Google.<br><b>iPhone:</b> icloud.com/contacts → seleccioná todos → Exportar vCard.<br><b>LinkedIn:</b> Configuración → Privacidad de datos → Obtener una copia de tus datos → <b>Contactos</b>. Te llega un mail con un .zip: subilo tal cual.<br><b>Outlook:</b> exportá a CSV.')}</div></div>`;
   if (L) {
-    const n = L.filter((x) => x.on).length, sug = L.filter((x) => x.sug && !x.dup).length;
+    const { n: n0, u: u0 } = impCount(L); const n = n0 + u0, sug = L.filter((x) => x.sug && !x.dup).length;
     b += `<div class="section" id="imp-head">${__('{0} encontrados · {1} para importar', L.length, n)}</div>`;
     if (L.length > IMP_ALL_MAX) b += `<div class="card small" style="line-height:1.45;border-color:var(--teal)">${__('Arrancan todos sin marcar: elegí solo a quienes querés en tu red. El resto no se importa (podés volver a subir el archivo cuando quieras).')}${sug ? ' ' + __('<b>Sugeridos</b> son los que tienen favorito, cumpleaños, notas o más de un dato, y no parecen un servicio.') : ''}</div>`;
     b += `<input id="imp-q" type="search" placeholder="${__('Buscar por nombre, empresa, mail o teléfono')}" aria-label="${__('Buscar en la agenda')}" autocomplete="off" value="${esc(S.impQ || '')}">
-    <div class="chips" style="flex-wrap:wrap;padding-top:8px">${sug ? `<button class="chip" data-act="impsel" data-v="sug">${__('Marcar sugeridos ({0})', sug)}</button>` : ''}<button class="chip" data-act="impsel" data-v="shown">${__('Marcar los que se ven')}</button><button class="chip" data-act="impsel" data-v="none">${__('Desmarcar todos')}</button></div>
-    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="importados"></div></div></div>
+    <div class="chips" id="imp-chips" style="flex-wrap:wrap;padding-top:8px">${impChips()}</div>
+    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i === 1 ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="${esc(S.impTag || 'importados')}"></div></div></div>
     <div id="imp-list">${impListHtml()}</div>
-    <div class="imp-bar"><button class="btn primary full" data-act="impsave" ${n ? '' : 'disabled'}>${impBtnText(n)}</button></div>`;
+    <div class="imp-bar"><button class="btn primary full" data-act="impsave" ${n && !S.impBusy ? '' : 'disabled'}>${impBtnText(L)}</button></div>`;
   }
   b += `<div class="section">${__('Chats de WhatsApp')}</div><div class="card col"><div class="small" style="line-height:1.45">${__('<b>Chat con una persona:</b> queda anotado cuándo hablaron por última vez (así "se enfría" es real). <b>Grupo:</b> los de tu red quedan como que se conocen entre sí. En WhatsApp: el chat → Más → <b>Exportar chat</b> → <b>Sin archivos</b>. Podés subir varios a la vez.')}</div>
   <label class="btn full" style="margin:0">${__('Elegir uno o varios .txt')}<input id="wa-file" type="file" accept=".txt,text/plain" multiple class="hidden"></label>
@@ -2243,39 +2243,102 @@ function vImport() {
 // Una agenda grande arranca sin marcar: se elige a quién traer. Arriba los que parecen gente de verdad (favoritos, con
 // cumpleaños, notas o más de un dato: K.agendaScore), al fondo lo que parece un servicio o un número suelto.
 const IMP_ALL_MAX = 25, IMP_PAGE = 200;
-const impBtnText = (n) => (n ? __('Importar {0} contacto{1}', n, n === 1 ? '' : 's') : __('Marcá a quién importar'));
 function setImport(list, o = {}) {
-  const dup = new Map(K.findDuplicates(S.data.contacts, list).map(([c, x]) => [c, x.name]));
+  // LinkedIn trae empresa y cargo, no rubro: se infiere del cargo (o la empresa) y va a uno de tus rubros si ya tenés uno parecido
+  if (o.linkedin) { const R = K.rubroIndex(rubroStats()); list = list.map((c) => { const role = c.rubros?.[0]?.role || ''; const n = R.infer(role, c.company); return n ? { ...c, rubros: [{ name: n, role }] } : c; }); }
+  // Los que ya están en tu red: quedan sin marcar; si los marcás, se completa su ficha con lo que trae el archivo (no se duplican)
+  const dup = new Map(); K.findDuplicates(S.data.contacts, list).forEach(([c, x, why]) => { if (!dup.has(c)) dup.set(c, { name: x.name, id: x.id, why }); }); // el primero es el más seguro (LinkedIn, mail, teléfono, nombre)
+  const liKey = (c) => (c.methods || []).map((m) => m.type === 'linkedin' && K.linkedinKey(m.value)).find(Boolean) || '';
   const seen = new Set(); const all = o.picked || list.length <= IMP_ALL_MAX; // los elegiste en el teléfono, o son pocos: van marcados
-  S.importList = list.filter((c) => c.name).map((c, i) => { const k = norm(c.name); const rep = seen.has(k); seen.add(k); const d = dup.get(c) || (rep ? __('repetido en el archivo') : null); const svc = K.serviceName(c.name); const sc = K.agendaScore(c);
-    return { ...c, dup: d, svc, sc, sug: sc > 0 && !svc, ord: i, on: all && !d, key: norm([c.name, c.company, ...(c.methods || []).map((m) => m.value), ...(c.rubros || []).map((r) => r.name + ' ' + r.role)].join(' ')) + ' ' + (c.methods || []).map((m) => String(m.value).replace(/\D/g, '')).join(' ') }; })
-    .sort((x, y) => (!!x.dup - !!y.dup) || (x.svc - y.svc) || (y.sc - x.sc) || x.name.localeCompare(y.name));
-  S.impQ = ''; S.impShow = IMP_PAGE;
-  if (!S.importList.length) toast(__('No encontré contactos en ese archivo'));
+  const batch = Date.now().toString(36) + Math.random().toString(36).slice(2, 7); // así un lote reenviado no se duplica
+  S.importList = list.filter((c) => c.name).map((c, i) => {
+    const k = liKey(c) || norm(c.name); const rep = seen.has(k); seen.add(k); // en LinkedIn dos "Juan Pérez" con otro perfil son dos personas
+    const dx = dup.get(c); const d = dx ? dx.name : rep ? __('repetido en el archivo') : null; const svc = K.serviceName(c.name); const sc = K.agendaScore(c);
+    return { ...c, dup: d, dupId: dx ? dx.id : null, dupWhy: dx ? dx.why : '', rep, svc, sc, sug: sc > 0 && !svc, ord: i, importKey: batch + ':' + i, on: all && !d,
+      key: norm([c.name, c.company, ...(c.methods || []).map((m) => m.value), ...(c.rubros || []).map((r) => r.name + ' ' + r.role), c.city, c.country, String(c.metAt || '').slice(0, 4)].join(' ')) + ' ' + (c.methods || []).map((m) => String(m.value).replace(/\D/g, '')).join(' ') }; })
+    .sort((x, y) => (!!x.dup - !!y.dup) || (x.svc - y.svc) || (y.sc - x.sc) || (o.linkedin ? String(y.metAt || '').localeCompare(String(x.metAt || '')) : 0) || x.name.localeCompare(y.name));
+  S.importList.forEach((x, i) => (x.i = i));
+  S.impQ = ''; S.impShow = IMP_PAGE; S.impTag = o.linkedin ? 'linkedin' : 'importados'; S.impFrom = o.linkedin ? 'linkedin' : '';
+  if (!S.importList.length) toast(o.zip ? __('En ese .zip no encontré contactos: buscá Connections.csv adentro') : __('No encontré contactos en ese archivo'));
   render(); setTimeout(() => document.getElementById('imp-head')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
 }
 const impShown = () => { const q = norm(S.impQ || '').trim(); const L = S.importList || []; return q ? L.filter((x) => q.split(/\s+/).every((w) => x.key.includes(w))) : L; };
+// a quién marcar de una: los sugeridos, todos los que se ven (con lo que buscaste: "globant", "ceo", "2024"), ninguno, o los que ya tenés para completarlos
+function impChips() {
+  const L = S.importList || []; const q = (S.impQ || '').trim(); const shown = impShown();
+  const sug = L.filter((x) => x.sug && !x.dup).length, add = shown.filter((x) => !x.dup).length, have = L.filter((x) => x.dupId).length;
+  return [sug && !q ? `<button class="chip" data-act="impsel" data-v="sug">${__('Marcar sugeridos ({0})', sug)}</button>` : '',
+    add ? `<button class="chip" data-act="impsel" data-v="shown">${q ? __('Marcar los que se ven ({0})', add) : __('Marcar todos ({0})', add)}</button>` : '',
+    q && shown.some((x) => x.on) ? `<button class="chip" data-act="impsel" data-v="unshown">${__('Desmarcar los que se ven')}</button>` : '',
+    `<button class="chip" data-act="impsel" data-v="none">${__('Desmarcar todos')}</button>`,
+    have && !q ? `<button class="chip" data-act="impsel" data-v="have">${__('Completar los que ya tenés ({0})', have)}</button>` : ''].join('');
+}
 function impListHtml() {
   const L = S.importList || []; const shown = impShown(); const page = shown.slice(0, S.impShow || IMP_PAGE);
-  const tagOf = (x) => x.dup ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}</span>` : x.svc ? `<br><span class="tiny muted">${__('Parece un servicio o un número suelto')}</span>` : x.sug ? `<br><span class="tiny" style="color:var(--teal)">${[x.starred ? __('favorito') : '', x.birthday ? __('con cumpleaños') : '', String(x.notes || '').trim() ? __('con notas') : ''].filter(Boolean).join(' · ') || __('sugerido')}</span>` : '';
+  const tagOf = (x) => x.dupId ? `<br><span class="tiny" style="color:var(--amber)">${__('Ya está: {0}', esc(x.dup))}${x.dupWhy ? ' · ' + esc(x.dupWhy) : ''}${x.on ? ' · ' + __('se completa su ficha') : ''}</span>` : x.dup ? `<br><span class="tiny" style="color:var(--amber)">${esc(x.dup)}</span>` : x.svc ? `<br><span class="tiny muted">${__('Parece un servicio o un número suelto')}</span>` : x.sug ? `<br><span class="tiny" style="color:var(--teal)">${[x.starred ? __('favorito') : '', x.birthday ? __('con cumpleaños') : '', String(x.notes || '').trim() ? __('con notas') : ''].filter(Boolean).join(' · ') || __('sugerido')}</span>` : '';
   if (!shown.length) return `<div class="empty">${__('Nadie con "{0}".', esc(S.impQ))}</div>`;
-  return `<div class="list-check" style="max-height:none">${page.map((x) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${L.indexOf(x)}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc([x.rubros?.[0] ? K.jobLabel(x.rubros[0]) : '', x.methods.slice(0, 2).map((m) => m.value).join(' · ')].filter(Boolean).join(' · '))}</span>${tagOf(x)}</span></label>`).join('')}</div>
+  const sub = (x) => [x.rubros?.[0] ? K.jobLabel(x.rubros[0]) : '', x.company && norm(x.company) !== norm(x.rubros?.[0]?.name || '') ? x.company : '', x.methods.filter((m) => m.type !== 'linkedin').slice(0, 2).map((m) => m.value).join(' · '), x.from === 'linkedin' && x.metAt ? __('conectados en {0}', x.metAt.slice(0, 4)) : ''].filter(Boolean).join(' · ');
+  return `<div class="list-check" style="max-height:none">${page.map((x) => `<label class="check"><input type="checkbox" class="imp-on" data-i="${x.i}" ${x.on ? 'checked' : ''}><span class="grow">${esc(x.name)}<span class="tiny muted"> ${esc(sub(x))}</span>${tagOf(x)}</span></label>`).join('')}</div>
   ${shown.length > page.length ? `<button class="btn full" style="margin-top:8px" data-act="impmore">${__('Mostrar más ({0} más)', shown.length - page.length)}</button>` : ''}`;
 }
+const impCount = (L) => { let n = 0, u = 0; L.forEach((x) => { if (x.on) { if (x.dupId) u++; else n++; } }); return { n, u }; };
+const impBtnText = (L) => { const { n, u } = impCount(L); return n && u ? __('Importar {0} y completar {1}', n, u) : n ? __('Importar {0} contacto{1}', n, n === 1 ? '' : 's') : u ? __('Completar {0} ficha{1}', u, u === 1 ? '' : 's') : __('Marcá a quién importar'); };
 // cambia solo la lista y la cuenta (así no se pierde lo que estás escribiendo en el buscador)
 function impRefresh(list = true) {
-  const L = S.importList || []; const n = L.filter((x) => x.on).length;
+  const L = S.importList || []; const { n, u } = impCount(L);
   if (list) { const el = document.getElementById('imp-list'); if (el) el.innerHTML = impListHtml(); }
-  const h = document.getElementById('imp-head'); if (h) h.textContent = __('{0} encontrados · {1} para importar', L.length, n);
-  const bt = document.querySelector('[data-act=impsave]'); if (bt) { bt.textContent = impBtnText(n); bt.disabled = !n; }
+  const h = document.getElementById('imp-head'); if (h) h.textContent = __('{0} encontrados · {1} para importar', L.length, n + u);
+  const ch = document.getElementById('imp-chips'); if (ch) ch.innerHTML = impChips();
+  const bt = document.querySelector('[data-act=impsave]'); if (bt && !S.impBusy) { bt.textContent = impBtnText(L); bt.disabled = !(n + u); }
+}
+// Manda lo marcado de a IMP_CHUNK (una red de LinkedIn puede ser de 30.000). Cada lote se reintenta: lo que ya entró no
+// se duplica (importKey). Si igual se corta, lo importado sale de la lista y lo que falta queda marcado para seguir.
+const IMP_CHUNK = 500;
+async function impSave() {
+  if (S.impBusy) return; const L = S.importList || [];
+  const close = +document.getElementById('imp-close').value || 2; const tag = document.getElementById('imp-tag').value.trim().toLowerCase();
+  const strip = ({ dup, dupId, dupWhy, rep, on, svc, sc, sug, ord, key, i, from, ...c }) => c;
+  const todo = L.filter((x) => x.on); const total = todo.length; let done = 0, made = 0, filled = 0;
+  const bt = document.querySelector('[data-act=impsave]'); const show = () => { if (bt) { bt.disabled = true; bt.textContent = __('Importando {0} de {1}…', done, total); } };
+  S.impBusy = true; show();
+  try {
+    for (let k = 0; k < todo.length; k += IMP_CHUNK) {
+      const part = todo.slice(k, k + IMP_CHUNK);
+      const contacts = part.filter((x) => !x.dupId).map((x) => ({ ...strip(x), closeness: close, tags: tag ? [tag] : [], metAt: x.metAt || today() }));
+      const updates = part.filter((x) => x.dupId).map((x) => ({ id: x.dupId, contact: { ...strip(x), tags: [] } }));
+      let r, err;
+      for (let t = 0; t < 4; t++) { try { r = await api('POST', '/api/contacts/bulk', { contacts, updates }); break; } catch (e) { err = e; if (e.status && e.status < 500 && e.status !== 429) break; await new Promise((ok) => setTimeout(ok, 800 * 2 ** t)); } }
+      if (!r) throw err;
+      r.created.forEach((c) => S.data.contacts.push(c));
+      (r.updated || []).forEach((c) => { const j = S.data.contacts.findIndex((y) => y.id === c.id); if (j >= 0) S.data.contacts[j] = c; });
+      part.forEach((x) => { x.on = false; x.done = true; }); done += part.length; made += r.created.length; filled += (r.updated || []).length; show();
+    }
+  } catch (e) {
+    S.impBusy = false; S.importList = L.filter((x) => !x.done); S.importList.forEach((x, i) => (x.i = i)); invalidate(); render();
+    toast(done ? __('Se cortó: entraron {0} de {1}. Los que faltan siguen marcados: tocá Importar para seguir.', done, total) : (e.message || __('No pude importar')));
+    return;
+  }
+  S.impBusy = false; S.importList = null; invalidate();
+  toast(filled ? __('{0} contactos importados · {1} completados', made, filled) : __('{0} contactos importados', made));
+  if (focus() || (!obState().steps.cercanos && !LS.get('red.ob.off', false))) { S.cercOpen = null; go('cercanos'); return; } // primeros pasos: elegir a los más cercanos
+  S.searchQ = ''; S.searchF = tag && made ? 'tag:' + tag : 'todos'; go('buscar');
 }
 
 // ---------------- DUPLICADOS ----------------
 // Con nombres parecidos además de iguales (y el % de certeza). Se guarda mientras no cambien los contactos: Ajustes lo cuenta en cada dibujo.
+const dupKey = () => S.data.contacts.map((c) => c.id + '|' + c.name + '|' + (c.methods || []).length + '|' + (c.updatedAt || '')).join(';');
 const dupPairs = () => { const no = new Set(S.data.settings?.notDup || []);
-  const key = S.data.contacts.map((c) => c.id + '|' + c.name + '|' + (c.methods || []).length + '|' + (c.updatedAt || '')).join(';');
+  const key = dupKey();
   if (S.dupCache?.key !== key) S.dupCache = { key, pairs: K.findDuplicates(S.data.contacts, null, { fuzzy: true }) };
   return S.dupCache.pairs.filter(([a, b]) => !no.has(pairKey(a.id, b.id))); };
+// Para el número de Ajustes: en una red grande (una de LinkedIn de 30.000) buscarlos tarda un par de segundos, así que
+// la pantalla se dibuja sin el número y se cuenta después; mientras no cambien los contactos, queda guardado.
+const DUP_SYNC_MAX = 3000;
+function dupCount() {
+  if (S.data.contacts.length <= DUP_SYNC_MAX || S.dupCache?.key === dupKey()) return dupPairs().length;
+  if (!S.dupLater) S.dupLater = setTimeout(() => { S.dupLater = null; dupPairs(); if (/^#\/ajustes/.test(location.hash) && !S.dirty) render(); }, 60);
+  return 0;
+}
 function vDupes() {
   const P = dupPairs();
   let b = header(__('Posibles duplicados')) + `<p class="sub">${__('Al unir, se suman rubros, medios de contacto, notas, vínculos, encuentros, favores e intros en el que elijas.')}</p>`;
@@ -2309,7 +2372,7 @@ function vAjustes(g) {
   if (!g || !AJUSTES[g] || (g === 'ia' && !S.ai)) {
     const tag = (ok, yes, no) => `<span class="tag" style="${ok ? 'background:var(--tg-bg);color:var(--tg)' : 'background:var(--ta-bg);color:var(--ta)'}">${ok ? yes : no}</span>`;
     const row = (k, sub, right = '<span class="muted">›</span>') => `<button class="srow clickable" data-go="ajustes/${k}"><span class="grow"><span class="b small">${AJUSTES[k]}</span><br><span class="tiny muted">${sub}</span></span>${right}</button>`;
-    const dupes = dupPairs().length;
+    const dupes = dupCount();
     let b = header(__('Ajustes'));
     b += `<div class="section">${__('Para empezar')}</div><div class="card slist">${row('avisos', __('Lo del día a la mañana y el resumen del lunes'), tag(pushGranted(), __('Activos'), __('Activar')))}${row('calendario', __('Después de cada reunión te pregunto cómo fue'), tag(!!(st.icsUrl || st.icsEnv), __('Conectado'), __('Conectar')))}</div>`;
     b += installCard();
@@ -2335,7 +2398,7 @@ function vAjustes(g) {
     b += `<div class="section">${__('Sesión')}</div><button class="btn full" data-act="logout">${__('Cerrar sesión')}</button>`;
   }
   if (g === 'datos') {
-  const dupes = dupPairs().length;
+  const dupes = dupCount();
   b += `<div class="section">${__('Tus datos')}</div><div class="card col"><button class="btn" data-go="importar">${__('Importar contactos (vCard, CSV{0})', 'contacts' in navigator ? __(', agenda') : '')}</button><button class="btn" data-go="duplicados">${__('Revisar duplicados{0}', dupes ? ` · ${dupes}` : '')}</button><button class="btn" data-go="papelera">${__('Papelera{0}', (S.data.trash || []).length ? ` · ${S.data.trash.length}` : '')}</button>${S.data.contacts.some((c) => c.source === 'import' && !c.host) ? `<button class="btn danger" data-act="wipe">${__('Borrar contactos importados…')}</button>` : ''}<a class="btn" href="/api/export" download>${__('Descargar backup (JSON)')}</a><div class="tiny muted">${__('El backup incluye contactos, vínculos, encuentros, pedidos, ideas, intros y favores.')}</div></div>`;
     b += adminCards('backups');
   }
@@ -2414,11 +2477,13 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   if (e.target.classList.contains('sp-m')) return superSum();
   if (e.target.matches('.rb-n, #pf-rub')) { rubroSameHint(e.target); return; }
-  if (e.target.classList.contains('imp-on')) { S.importList[+e.target.dataset.i].on = e.target.checked; impRefresh(false); return; }
+  if (e.target.classList.contains('imp-on')) { if (S.impBusy) { e.target.checked = !e.target.checked; return; } S.importList[+e.target.dataset.i].on = e.target.checked; impRefresh(false); return; }
   if (e.target.id === 'peer-file' && e.target.files[0]) { e.target.files[0].text().then(importPeer).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.id === 'wa-file' && e.target.files.length) { Promise.all([...e.target.files].map((f) => f.text().then((t) => ({ t, name: f.name })))).then((fs) => fs.forEach((f) => waRead(f.t, f.name))).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.classList.contains('wa-on') && S.wa) { const x = S.wa.list.find((y) => y.id === +e.target.dataset.id); if (x) x.on = e.target.checked; const el = document.getElementById('wa-res'); if (el) el.innerHTML = waResult(); return; }
-  if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; f.text().then((t) => setImport(/^\s*BEGIN:VCARD/i.test(t) || /\.vcf$|\.vcard$/i.test(f.name) ? K.parseVcf(t) : K.parseCsv(t))).catch(() => toast(__('No pude leer el archivo'))); return; }
+  if (e.target.id === 'imp-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; // así se puede volver a elegir el mismo archivo
+    if (S.impBusy) return toast(__('Esperá a que termine la importación'));
+    f.arrayBuffer().then((buf) => K.parseContactsFile(f.name, buf)).then((r) => setImport(r.contacts, { linkedin: r.linkedin, zip: r.zip })).catch(() => toast(__('No pude leer el archivo'))); return; }
   if (e.target.classList.contains('photo-in') || e.target.id === 'photo-in') { const f = e.target.files[0]; e.target.value = ''; closeSheet(); processPhoto(f); return; }
   if (e.target.id === 'restore-file' && e.target.files[0]) { const f = e.target.files[0]; e.target.value = ''; f.text().then((t) => doRestore(JSON.parse(t), __('del archivo'))).catch((err) => toast(err instanceof SyntaxError ? __('Ese archivo no es un backup válido') : err.message)); return; }
   if (e.target.id === 'so') { S.searchO = e.target.value; drawResults(); }
@@ -3896,7 +3961,9 @@ document.addEventListener('click', async (e) => {
     case 'back': if (S.dirty && !confirm(__('Tenés cambios sin guardar. ¿Salir igual?'))) return; S.dirty = false; return history.length > 1 ? history.back() : go('red');
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
     case 's-encuentro': closeSheet(); S.prefill = null; return go('encuentro');
-    case 'impsel': { const L = S.importList || []; if (d.v === 'none') L.forEach((x) => (x.on = false)); else if (d.v === 'sug') L.forEach((x) => { if (x.sug && !x.dup) x.on = true; }); else impShown().forEach((x) => { if (!x.dup) x.on = true; }); return impRefresh(); }
+    case 'impsel': { const L = S.importList || []; if (S.impBusy) return;
+      if (d.v === 'none') L.forEach((x) => (x.on = false)); else if (d.v === 'sug') L.forEach((x) => { if (x.sug && !x.dup) x.on = true; }); else if (d.v === 'have') L.forEach((x) => { if (x.dupId) x.on = true; }); else if (d.v === 'unshown') impShown().forEach((x) => (x.on = false)); else impShown().forEach((x) => { if (!x.dup) x.on = true; });
+      return impRefresh(); }
     case 'wipe': return sheetWipe();
     case 'wipepick': { const g = wipeGroups().find((x) => x.k === d.v); if (g && g.ids.length) sheetWipeConfirm(g); return; }
     case 'impmore': S.impShow = (S.impShow || IMP_PAGE) + IMP_PAGE; return impRefresh();
@@ -4198,14 +4265,7 @@ document.addEventListener('click', async (e) => {
         break;
       case 'parse': { const t = document.getElementById('voice').value.trim(); if (!t) return toast(__('Escribí o dictá algo primero')); S.voiceText = t; await aiJob('parse', '/api/ai/parse', { text: t }, { t }, { btn: '[data-act="parse"]' }); break; }
       case 'parsecancel': S.parsed = null; render(); break;
-      case 'impsave': {
-        const close = +document.getElementById('imp-close').value || 2; const tag = document.getElementById('imp-tag').value.trim().toLowerCase();
-        const list = S.importList.filter((x) => x.on).map(({ dup, on, svc, sc, sug, ord, key, ...c }) => ({ ...c, closeness: close, tags: tag ? [tag] : [], metAt: today() }));
-        const r = await api('POST', '/api/contacts/bulk', { contacts: list }); S.data.contacts.push(...r.created); S.importList = null; invalidate();
-        toast(__('{0} contactos importados', r.created.length));
-        if (focus() || (!obState().steps.cercanos && !LS.get('red.ob.off', false))) { S.cercOpen = null; go('cercanos'); break; } // primeros pasos: elegir a los más cercanos
-        S.searchQ = ''; S.searchF = tag ? 'tag:' + tag : 'todos'; go('buscar'); break;
-      }
+      case 'impsave': await impSave(); break;
       case 'imppick': {
         const got = await navigator.contacts.select(['name', 'email', 'tel'], { multiple: true });
         setImport(got.map((x) => ({ name: (x.name || [])[0] || '', methods: [...(x.tel || []).map((v) => ({ type: 'phone', value: v })), ...(x.email || []).map((v) => ({ type: 'email', value: v }))], rubros: [], notes: '', birthday: '' })), { picked: true }); break;

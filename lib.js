@@ -61,9 +61,24 @@ function cleanImported(c, today = localDate()) {
     name: String(c.name || '').trim().slice(0, 200), rubros: core.jobsOf(c).slice(0, 8).map((r) => ({ name: String(r.name || '').trim().slice(0, 80), role: String(r.role || '').trim().slice(0, 80) })), // un cargo sin empresa queda como rol solo
     methods, ...core.legacyFields(methods), closeness: Math.min(5, Math.max(1, +c.closeness || 2)), birthday: core.parseBirthday(c.birthday) || '',
     city: String(c.city || '').trim().slice(0, 80), country: String(c.country || '').trim().slice(0, 80), company: String(c.company || '').trim().slice(0, 120),
-    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: String(c.metAt || today).slice(0, 10), canHelp: '', seeks: '', interests: '', source: 'import',
+    notes: String(c.notes || '').slice(0, 4000), tags: (c.tags || []).map(String).slice(0, 20), metAt: /^\d{4}-\d{2}-\d{2}$/.test(String(c.metAt || '')) && String(c.metAt) <= today ? String(c.metAt) : today, // una fecha rota o del futuro: hoy canHelp: '', seeks: '', interests: '', source: 'import',
     ...(c.starred ? { starred: true } : {}), // favorito en Google: sirve para ordenar a quién completar primero
+    ...(c.importKey ? { importKey: String(c.importKey).slice(0, 80) } : {}), // si un lote se manda dos veces (se cortó la conexión), no se duplica
   };
+}
+// Al importar a alguien que ya está en tu red: se completa lo que le falta, sin pisar nada de lo que cargaste.
+// Devuelve el data nuevo, o null si no suma nada.
+function fillMissing(have, imp) {
+  const out = { ...have }; let ch = false;
+  const mine = core.methodsOf(have); const methods = core.mergeMethods(mine, core.methodsOf(imp));
+  if (methods.length > mine.length) { out.methods = methods; Object.assign(out, core.legacyFields(methods)); ch = true; }
+  if (!core.jobsOf(have).length && core.jobsOf(imp).length) { out.rubros = core.jobsOf(imp).slice(0, 8); ch = true; }
+  for (const k of ['company', 'birthday']) if (!String(have[k] || '').trim() && String(imp[k] || '').trim()) { out[k] = imp[k]; ch = true; }
+  if (!have.city && !have.country && (imp.city || imp.country)) { out.city = imp.city || ''; out.country = imp.country || ''; ch = true; }
+  if (!String(have.notes || '').trim() && String(imp.notes || '').trim()) { out.notes = imp.notes; ch = true; }
+  if (imp.metAt && (!have.metAt || imp.metAt < have.metAt)) { out.metAt = imp.metAt; ch = true; } // la conexión de LinkedIn es de antes: se conocen desde ahí
+  if (imp.starred && !have.starred) { out.starred = true; ch = true; }
+  return ch ? out : null;
 }
 
 // Une dos contactos: `keep` gana en lo simple, se suman listas y textos distintos.
@@ -406,4 +421,4 @@ function mcpSummary(people, now = Date.now()) {
   return { people: people.length, connected: rows.length, active7: rows.filter((r) => within(r.lastUsed, 7)).length, active30: rows.filter((r) => within(r.lastUsed, 30)).length, calls: rows.reduce((a, r) => a + r.calls, 0), rows };
 }
 
-module.exports = { mcpClientLabel, mcpSummary, weekOf, cameBack, retention, signAct, readAct, makeLock, cleanImported, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
+module.exports = { mcpClientLabel, mcpSummary, weekOf, cameBack, retention, signAct, readAct, makeLock, cleanImported, fillMissing, styleScrub, SELF_FIELDS, cleanSelf, applySelf, forgetSelf, selfValue, selfDiffers, makeSealer, isPlainObject, SEAL_KEYS, SEAL_BY_KIND, SECRET_SETTINGS, SEAL_KINDS, tokenHash, emailPeople, bccLog, hideContacts, matchEventContacts, remapAll, emailToText, APP_TZ, tzParts, tzOffsetMs, localDate, localClock, parseIcsDate, parseIcs, mergeContactData, remapRefs, core };
