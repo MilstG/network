@@ -116,6 +116,7 @@ async function migrate() {
     CREATE INDEX IF NOT EXISTS items_aicache_key ON items((data->>'key')) WHERE kind='aicache';
     CREATE INDEX IF NOT EXISTS items_token_hash ON items((data->>'hash')) WHERE kind IN ('apitoken','invite');
     CREATE INDEX IF NOT EXISTS items_owner ON items((data->>'owner')) WHERE kind IN ('tripshare','cred');
+    CREATE INDEX IF NOT EXISTS items_import_key ON items((data->>'importKey')) WHERE kind='contact';
   `);
   // quien te presentó a alguien lo conoce: completar el vínculo para los contactos cargados antes de que esto fuera automático
   await pool.query(`
@@ -2280,17 +2281,41 @@ app.put('/api/settings', async (req, res, next) => {
 
 // ---------- importar, unir duplicados, vínculos en lote, backup ----------
 const cleanContact = (c) => lib.cleanImported(c, localDate());
+// Una agenda grande (una red de LinkedIn puede tener 30.000) llega de a lotes: la app manda IMPORT_MAX por pedido.
+// Más que eso se rechaza entero en vez de cortarlo callado. Cada contacto trae su importKey: si un lote se reenvía
+// porque se cortó la conexión, los que ya entraron no se duplican (vuelven como creados). updates: los que ya estaban
+// en tu red y elegiste completar con lo que trae el archivo.
+const IMPORT_MAX = 2000;
 app.post('/api/contacts/bulk', async (req, res, next) => {
-  const list = (req.body.contacts || []).slice(0, 3000).map(cleanContact).filter((c) => c.name);
+  const raw = Array.isArray(req.body.contacts) ? req.body.contacts : []; const ups = Array.isArray(req.body.updates) ? req.body.updates : [];
+  if (raw.length + ups.length > IMPORT_MAX) return res.status(413).json({ error: `Mandá de a ${IMPORT_MAX} contactos por vez`, max: IMPORT_MAX });
+  const list = raw.map(cleanContact).filter((c) => c.name);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    const out = [];
-    for (const c of list) { const { rows } = await client.query('INSERT INTO items(kind,data) VALUES ($1,$2) RETURNING *', ['contact', c]); out.push(row(rows[0])); }
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('import:' || current_schema()))`); // un reintento que llega mientras el lote anterior todavía se guarda, espera y lo ve
+    const keys = list.map((c) => c.importKey).filter(Boolean); const had = new Map();
+    if (keys.length) (await client.query(`SELECT * FROM items WHERE kind='contact' AND data->>'importKey' = ANY($1) AND NOT (data ? 'deletedAt')`, [keys])).rows.forEach((r) => had.set(r.data.importKey, row(r)));
+    const fresh = list.filter((c) => !c.importKey || !had.has(c.importKey));
+    const ins = fresh.length ? (await client.query(`INSERT INTO items(kind,data) SELECT 'contact', d FROM unnest($1::jsonb[]) WITH ORDINALITY AS t(d, n) ORDER BY n RETURNING *`, [fresh.map((c) => JSON.stringify(sealer.sealData(c, 'contact')))])).rows.map(row) : [];
+    const byKey = new Map(ins.filter((c) => c.importKey).map((c) => [c.importKey, c]));
+    const created = list.map((c) => (c.importKey ? had.get(c.importKey) || byKey.get(c.importKey) : null)).filter(Boolean);
+    ins.filter((c) => !c.importKey).forEach((c) => created.push(c));
+    // Completar a los que ya estaban: si el mismo llega dos veces, se suma lo de las dos. Vuelven todos (cambien o no),
+    // así la app tiene la ficha al día aunque sea un reintento; filled: cuántos cambiaron.
+    let updated = [], filled = 0;
+    const want = new Map(); for (const u of ups) { if (!u || !+u.id) continue; const c = u.contact || {}; const metOk = /^\d{4}-\d{2}-\d{2}$/.test(String(c.metAt || '')) && String(c.metAt) <= localDate();
+      const { name, source, closeness, canHelp, seeks, interests, importKey, metAt, ...fill } = cleanContact({ ...c, name: 'x' }); (want.get(+u.id) || want.set(+u.id, []).get(+u.id)).push({ ...fill, metAt: metOk ? metAt : '' }); }
+    if (want.size) {
+      const { rows } = await client.query(`SELECT * FROM items WHERE kind='contact' AND id = ANY($1) AND NOT (data ? 'deletedAt') FOR UPDATE`, [[...want.keys()]]);
+      const ch = []; for (const r of rows) { let d = r.data, any = false; for (const f of want.get(r.id)) { const nd = lib.fillMissing(d, f); if (nd) { d = nd; any = true; } } if (any) ch.push([r.id, d]); else updated.push(row(r)); }
+      filled = ch.length;
+      if (ch.length) updated.push(...(await client.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id RETURNING items.*`, [ch.map((x) => x[0]), ch.map((x) => JSON.stringify(sealer.sealData(x[1], 'contact')))])).rows.map(row));
+    }
     await client.query('COMMIT');
-    scheduleTagging();
-    res.json({ created: out });
-  } catch (e) { await client.query('ROLLBACK'); next(e); } finally { client.release(); }
+    if (ins.length || filled) scheduleTagging();
+    res.json({ created, updated, filled });
+  } catch (e) { await client.query('ROLLBACK').catch(() => {}); next(e); } finally { client.release(); }
 });
 
 // Une dos contactos de la red actual: keep se queda con lo de los dos y todo lo que nombraba a drop pasa a nombrarlo.
@@ -2675,7 +2700,7 @@ const hashContact = (c) => crypto.createHash('md5').update(JSON.stringify([c.nam
 function scheduleTagging() { if (!ANTHROPIC_API_KEY) return; const t = tstate(); clearTimeout(t.tagTimer); t.tagTimer = setTimeout(() => { tagContacts().catch((e) => console.error('tag', e.message)); unifyRubros().then(() => unifyExtRubros()).catch((e) => console.error('rubros', e.message)); }, 4000); }
 // bg: tarea automática (al guardar un contacto, al arrancar): no cuenta para el tope del invitado. Pedida a mano, sí.
 const TAG_SYS = SYS_BASE + ' Tu tarea: normalizar perfiles para poder cruzarlos.';
-const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ' (' + r.role + ')' : '') : r.role)).join(', ')} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
+const tagPrompt = (batch) => { const list = batch.map((c) => `#${c.id} ${c.name} · rubros: ${core.jobsOf(c).map((r) => (r.name ? r.name + (r.role ? ' (' + r.role + ')' : '') : r.role)).join(', ')}${c.company ? ' · empresa: ' + c.company : ''} · puede ayudar con: ${c.canHelp || '-'} · busca: ${c.seeks || '-'} · le interesa: ${c.interests || '-'} · notas: ${String(c.notes || '-').slice(0, 300)}`).join('\n'); return `Para cada contacto devolvé etiquetas cortas (1-3 palabras, minúscula, en español, términos genéricos y canónicos para que coincidan entre personas: por ej. "inversión" para capital/fondos/inversor, "local comercial" para local/planta baja comercial, "pediatría" para pediatra). Inferí lo razonable del rubro y rol, sin inventar datos personales.
 ${list}
 
 Formato: {"<id>": {"offers": [...], "seeks": [...], "interests": [...], "sectors": [...]}}  (máx. 6 por lista)`; };
