@@ -2318,6 +2318,32 @@ app.post('/api/contacts/bulk', async (req, res, next) => {
   } catch (e) { await client.query('ROLLBACK').catch(() => {}); next(e); } finally { client.release(); }
 });
 
+// Ordenar los rubros viejos (core.companyRubroFixes): antes, importar guardaba la empresa como rubro. Corre una vez por
+// red al arrancar (setting companyRubroFix) y se puede volver a pedir. Antes de cambiar nada guarda un backup (se
+// restaura desde Ajustes → Backups). Las etiquetas de Claude siguen valiendo (son del mismo cargo y empresa): se les
+// actualiza la huella para no volver a etiquetar toda la red. updated_at cambia, así la app trae las fichas nuevas.
+async function cleanCompanyRubros() {
+  const { rows } = await pool.query(`SELECT * FROM items WHERE kind='contact'`);
+  const fixes = core.companyRubroFixes(rows.map((r) => ({ id: r.id, ...r.data })));
+  if (!fixes.length) return { changed: 0 };
+  const backup = await snapshot('antes de ordenar los rubros importados');
+  const byId = new Map(rows.map((r) => [r.id, r.data]));
+  const ch = fixes.map((f) => { const d = { ...byId.get(f.id) }; const was = hashContact(d); d.rubros = f.rubros; if (d.ai && d.ai.hash === was) d.ai = { ...d.ai, hash: hashContact(d) }; return [f.id, d]; });
+  for (let i = 0; i < ch.length; i += 1000) { const part = ch.slice(i, i + 1000);
+    await pool.query(`UPDATE items SET data = v.d, updated_at = now() FROM (SELECT unnest($1::int[]) AS id, unnest($2::jsonb[]) AS d) v WHERE items.id = v.id AND items.kind = 'contact'`, [part.map((x) => x[0]), part.map((x) => JSON.stringify(sealer.sealData(x[1], 'contact')))]); }
+  return { changed: ch.length, backupId: backup.id };
+}
+async function cleanCompanyRubrosOnce() {
+  if (await getSetting('companyRubroFix')) return null;
+  const r = await cleanCompanyRubros();
+  await setSetting('companyRubroFix', { v: 1, at: new Date().toISOString(), changed: r.changed, backupId: r.backupId || null });
+  if (r.changed) { console.log(`rubros: ${r.changed} contactos importados ya no tienen la empresa como rubro (red ${uidNow()}, backup ${r.backupId})`); unifyRubros().catch(() => {}); }
+  return r;
+}
+app.post('/api/maintenance/company-rubros', async (req, res, next) => {
+  try { const r = await cleanCompanyRubros(); await setSetting('companyRubroFix', { v: 1, at: new Date().toISOString(), changed: r.changed, backupId: r.backupId || null }); if (r.changed) unifyRubros().catch(() => {}); res.json(r); } catch (e) { next(e); }
+});
+
 // Une dos contactos de la red actual: keep se queda con lo de los dos y todo lo que nombraba a drop pasa a nombrarlo.
 // Devuelve la fila que queda, o null si alguno no existe. member: con qué cuenta queda atado (si no, el de alguno de los dos).
 async function mergeContacts(keepId, dropId, { member = null } = {}) {
@@ -3830,4 +3856,5 @@ migrate().then(async () => {
   app.listen(PORT, () => console.log('Red escuchando en :' + PORT));
   setInterval(tickAll, 10 * 60e3); setTimeout(tickAll, 20e3);
   for (const uid of await tenantIds()) runAs(uid, scheduleTagging);
+  (async () => { for (const uid of await tenantIds()) await runAs(uid, cleanCompanyRubrosOnce).catch((e) => console.error('rubros viejos', uid, e.message)); })(); // de a una red, sin frenar el arranque
 }).catch((e) => { console.error('Error migrando DB', e); process.exit(1); });

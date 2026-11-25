@@ -205,3 +205,30 @@ test('revisión 2: nombres cortos no son títulos; reglas sin atajos; LinkedIn s
     ['Desarrollador de negocios', '', 'Ventas'], ['Desarrolladora web', '', 'Software'], ['', 'Obra Social Bancaria', 'Salud']]) assert.equal(K.inferRubro(r, c, []), want, `${r} @ ${c}`);
   assert.equal(K.linkedinKey('linkedin.com/in/'), ''); assert.equal(K.linkedinKey('linkedin.com/in/%20'), ''); assert.equal(K.linkedinKey('https://www.linkedin.com/in/?x=1'), '');
 });
+
+test('ordenar rubros viejos: la empresa guardada como rubro pasa a rubro de verdad, sin tocar lo tuyo', () => {
+  const cs = [
+    { id: 1, source: 'import', company: 'Globant', rubros: [{ name: 'Globant', role: 'Senior Developer' }] },
+    { id: 2, source: 'import', company: 'Estudio Pérez', rubros: [{ name: 'Estudio Pérez', role: 'Socia' }] },
+    { id: 3, source: 'import', company: 'Acme', rubros: [{ name: 'Acme', role: '' }] },
+    { id: 4, company: 'Kaszek', rubros: [{ name: 'Kaszek', role: 'Partner' }] }, // cargado a mano: lo usás como rubro
+    { id: 5, source: 'import', company: 'Kaszek', rubros: [{ name: 'Kaszek', role: 'Analyst' }] },
+    { id: 6, source: 'import', company: 'Legal', rubros: [{ name: 'Legal', role: '' }] }, // un rubro genérico
+    { id: 7, rubros: [{ name: 'Abogacía', role: 'abogada' }, { name: 'Software', role: 'dev' }] },
+    { id: 8, source: 'import', company: 'Mercado Libre', pastCompanies: 'Globant', rubros: [{ name: 'Globant', role: 'Dev' }, { name: 'Software', role: 'Dev' }] },
+    { id: 9, source: 'import', company: 'Bodega Sur', rubros: [{ name: 'Bodega Sur', role: 'Enóloga' }, { name: 'Gastronomía', role: '' }] },
+    { id: 10, source: 'import', company: 'Baker McKenzie', rubros: [{ name: 'Baker McKenzie', role: 'Lawyer' }] },
+    { id: 11, source: 'import', company: 'Acme', rubros: [{ name: 'Ventas', role: 'Account Executive' }] }, // ya estaba bien
+  ];
+  const fx = new Map(K.companyRubroFixes(cs).map((x) => [x.id, x.rubros]));
+  assert.deepEqual(fx.get(1), [{ name: 'Software', role: 'Senior Developer' }]); // en tus palabras
+  assert.deepEqual(fx.get(2), [{ name: '', role: 'Socia' }]); // no se sabe: queda el cargo
+  assert.deepEqual(fx.get(3), []); // la empresa sigue en company
+  assert.ok(!fx.has(4) && !fx.has(5) && !fx.has(6) && !fx.has(7) && !fx.has(11)); // lo tuyo, lo genérico y lo que ya estaba bien no se toca
+  assert.deepEqual(fx.get(8), [{ name: 'Software', role: 'Dev' }]); // el cargo ya estaba con su rubro
+  assert.deepEqual(fx.get(9), [{ name: 'Gastronomía', role: 'Enóloga' }]);
+  assert.deepEqual(fx.get(10), [{ name: 'Abogacía', role: 'Lawyer' }]);
+  // una segunda pasada no cambia nada
+  const after = cs.map((c) => (fx.has(c.id) ? { ...c, rubros: fx.get(c.id) } : c));
+  assert.deepEqual(K.companyRubroFixes(after), []);
+});
