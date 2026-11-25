@@ -1546,6 +1546,25 @@ const days = (n) => { const d = new Date(Date.now() + n * 864e5); d.setMinutes(d
       await p.goto(U + '#/hoy'); await p.reload(); await idle();
     }
 
+    console.log('Ordenar rubros viejos: la empresa guardada como rubro');
+    { const old = await api('POST', '/api/contacts/bulk', { contacts: [
+        { name: 'Vieja Globant', company: 'Globant', rubros: [{ name: 'Globant', role: 'Senior Developer' }] },
+        { name: 'Vieja Sin Cargo', company: 'Acme Viejo', rubros: [{ name: 'Acme Viejo', role: '' }] },
+        { name: 'Vieja Bien', company: 'Otra SA', rubros: [{ name: 'Logística', role: 'jefa de depósito' }] }] });
+      const mine = await api('POST', '/api/contact', { name: 'Mía Kaszek', company: 'Kaszek Viejo', rubros: [{ name: 'Kaszek Viejo', role: 'Partner' }], closeness: 3 }); // cargado a mano: es tu rubro
+      const imp2 = await api('POST', '/api/contacts/bulk', { contacts: [{ name: 'Vieja Kaszek', company: 'Kaszek Viejo', rubros: [{ name: 'Kaszek Viejo', role: 'Analyst' }] }] });
+      const backupsBefore = (await api('GET', '/api/backups')).list.length;
+      const r = await api('POST', '/api/maintenance/company-rubros');
+      const d = await data(); const by = (n) => d.contacts.find((c) => c.name === n);
+      const vg = by('Vieja Globant').rubros;
+      ok(r.changed === 2 && vg.length === 1 && vg[0].role === 'Senior Developer' && vg[0].name && vg[0].name !== 'Globant' && by('Vieja Globant').company === 'Globant', `la empresa deja de ser rubro y el rubro sale del cargo (${JSON.stringify(by('Vieja Globant').rubros)}, ${r.changed})`);
+      ok(JSON.stringify(by('Vieja Sin Cargo').rubros) === '[]' && by('Vieja Sin Cargo').company === 'Acme Viejo', 'sin cargo: queda solo la empresa');
+      ok(JSON.stringify(by('Vieja Bien').rubros) === JSON.stringify([{ name: 'Logística', role: 'jefa de depósito' }]) && by('Mía Kaszek').rubros[0].name === 'Kaszek Viejo' && by('Vieja Kaszek').rubros[0].name === 'Kaszek Viejo', 'no toca lo que ya estaba bien ni un nombre que usás como rubro');
+      ok((await api('GET', '/api/backups')).list.length === Math.min(8, backupsBefore + 1) && r.backupId, 'antes de cambiar nada guarda un backup');
+      ok((await api('POST', '/api/maintenance/company-rubros')).changed === 0, 'una segunda vez no cambia nada');
+      for (const c of [...old.created, ...imp2.created, mine]) await api('DELETE', `/api/contact/${c.id}?hard=1`);
+    }
+
     console.log('Idioma');
     { const open = async (locale) => { const c = await browser.newContext({ locale, viewport: { width: 402, height: 874 } }); const q = await c.newPage(); q.on('pageerror', (e) => errs.push(locale + ': ' + e.message)); await q.goto(U); await settle(q); return q; };
       const text = (q) => q.evaluate(() => document.body.innerText); const html = (q) => q.evaluate(() => document.body.innerHTML);

@@ -993,6 +993,39 @@
     return { infer, yours };
   }
   const inferRubro = (role, company, mine) => rubroIndex(mine).infer(role, company);
+  // ---------- ordenar rubros viejos: la empresa guardada como rubro ----------
+  // Antes, importar una agenda guardaba la empresa como rubro ("Globant" como si fuera un sector). Esto arma, de una vez,
+  // el arreglo: solo a los importados (source 'import') y solo el rubro que es el nombre de su propia empresa (o de una
+  // anterior). No se toca un nombre que usás como rubro de verdad en otra ficha (donde no es su empresa, o en una cargada a
+  // mano), ni uno genérico ("Legal"). El rubro nuevo sale del cargo o la empresa, en tus palabras (rubroIndex); si no se
+  // sabe, queda el cargo solo. Devuelve [{ id, rubros }] con lo que cambia.
+  function companyRubroFixes(contacts) {
+    const cos = (c) => new Set([c.company, ...String(c.pastCompanies || '').split(/\s*[,;]\s*/)].map(rubKey).filter(Boolean));
+    const gen = new Set(RUBRO_SUGGESTIONS.map(rubKey));
+    const real = new Map(); // rubros que usás como rubro de verdad: clave → cantidad
+    const legacy = (c, r) => c.source === 'import' && !!r && !!rubKey(r.name) && cos(c).has(rubKey(r.name));
+    contacts.forEach((c) => (Array.isArray(c.rubros) ? c.rubros : []).forEach((r) => { const k = r && rubKey(r.name); if (k && !legacy(c, r)) real.set(k, (real.get(k) || 0) + 1); }));
+    const names = new Map(); contacts.forEach((c) => (Array.isArray(c.rubros) ? c.rubros : []).forEach((r) => { const k = r && rubKey(r.name); if (k && real.has(k) && !names.has(k)) names.set(k, String(r.name).trim()); }));
+    const R = rubroIndex([...real.entries()].map(([k, n]) => [names.get(k) || k, n]));
+    const out = [];
+    contacts.forEach((c) => {
+      const rs = Array.isArray(c.rubros) ? c.rubros : []; if (!rs.some((r) => legacy(c, r) && !real.has(rubKey(r.name)) && !gen.has(rubKey(r.name)))) return;
+      const next = []; const seen = new Set();
+      rs.forEach((r) => {
+        if (!r) return;
+        let x = { name: String(r.name || '').trim(), role: String(r.role || '').trim() };
+        if (legacy(c, r) && !real.has(rubKey(x.name)) && !gen.has(rubKey(x.name))) {
+          x = { name: R.infer(x.role, x.name), role: x.role }; // x.name es la empresa (la actual o una anterior)
+          if (!x.name && rs.some((y) => y && y !== r && rubKey(y.name) && norm(y.role).trim() === norm(x.role).trim())) return; // ese cargo ya está con su rubro
+        }
+        if (!x.name && !x.role) return;
+        const k = rubKey(x.name) + '|' + norm(x.role); if (seen.has(k) || (x.name && !x.role && next.some((y) => rubKey(y.name) === rubKey(x.name)))) return;
+        seen.add(k); next.push(x);
+      });
+      out.push({ id: c.id, rubros: next.slice(0, 8) });
+    });
+    return out;
+  }
 
   // ---------- grafo: círculos reales, dibujo estable, contornos y vínculos que faltan ----------
   // Círculos por quién conoce a quién (Louvain: mueve cada nodo a la comunidad vecina que más sube la
@@ -1712,5 +1745,5 @@
     return out.sort((a, b) => b.to - a.to || b.pts - a.pts || (b.last > a.last ? 1 : b.last < a.last ? -1 : 0) || a.id - b.id);
   }
 
-  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroFamiliesClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, linkedinKey, cleanPersonName, parseLooseDate, decodeText, isZip, zipEntries, pickContactsFile, parseContactsFile, inferRubro, rubroIndex, rubroEquiv, RUBRO_RULES, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
+  return { PREF_OPTIONS, prefType, prefMethod, hintsOf, sameRubro, rubKey, RUBRO_SUGGESTIONS, rubroSuggest, rubroAliasClean, rubroFamiliesClean, rubroCanon, rubroSpell, SAMPLE_TAG, isSample, offerable, knowsWhat, agentReadiness, closenessSuggestions, CLOSE_REVIEW_DAYS, serviceName, agendaScore, voiceContact, mergeVoice, whoQuery, whoDoes, jobsOf, jobLabel, placeOf, samePlace, matchTokens, matchOk, profileKey, learnedWeights, diversify, conceptsOf, canon, seeksFactor, fruitModel, fruitLabel, fruitVector, fruitBand, FRUIT_FEATS, ACCEPT_FEATS, acceptModel, acceptLabel, acceptStats, acceptRate, acceptBand, valueWeight, calibration, pickExplore, rubroKey, collectiveKey, collectiveCounts, collectiveMerge, collectiveRate, warmPaths, warmTree, pathIn, askCost, askCosts, startCost, decay, buildVcard, phraseTokens, stem, SUG_LEVELS, tokenWeights, matchPair, candidatePairs, quad, relaxPolar, communities, forceStep, hull, likelyPairs, outcomeBoost, ledger, nameSim, samePct, nameIndex, bestSame, SAME_HIGH, SAME_MID, peerMatches, linkCost, chatParticipants, chatSummary, matchNames, staleSeeks, annular, placeLabels, bubbleRing, cumulative, norm, tokens, overlap, digits, METHODS, methodsOf, methodHref, emailsOf, phonesOf, legacyFields, mergeMethods, parseBirthday, fmtBirthday, upcomingBirthdays, parseVcf, parseCsv, csvRows, linkedinKey, cleanPersonName, parseLooseDate, decodeText, isZip, zipEntries, pickContactsFile, parseContactsFile, inferRubro, rubroIndex, rubroEquiv, companyRubroFixes, RUBRO_RULES, findDuplicates, betweenness, warmPath, vigencia, vigenciaCost, vigenciaNotes, VIG_LEVELS, VIG_LINK_LABEL, DEFAULT_CADENCE, CADENCE_PRESETS, cadenceDays, cadenceDefaults, cadenceOf, cadenceLabel, suggestCadence };
 });
