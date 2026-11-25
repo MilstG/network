@@ -210,16 +210,16 @@
   // El perfil de LinkedIn como clave: "https://www.linkedin.com/in/Juan-Perez-1a2b/?x" y "linkedin.com/in/juan-perez-1a2b" son el mismo
   function linkedinKey(v) {
     const u = String(v || ''); const id = u.match(/linkedin\.com\/profile\/view\?(?:[^#\s]*&)?id=([^&#\s]+)/i); if (id) return 'li:id:' + norm(id[1]);
-    const m = u.match(/linkedin\.com\/(?:mwlite\/)?(in|pub)\/([^?#\s]+)/i); if (!m) return '';
+    const m = u.match(/linkedin\.com\/(?:mwlite\/)?(in|pub)\/+([^/?#\s][^?#\s]*)/i); if (!m) return '';
     let slug = m[1].toLowerCase() === 'pub' ? m[2] : m[2].split('/')[0]; // los /pub/ viejos llevan el id en el resto del camino: /pub/juan-perez/1/23/456
     try { slug = decodeURIComponent(slug); } catch (_) { /* queda como vino */ }
-    return 'li:' + (m[1].toLowerCase() === 'pub' ? 'pub:' : '') + norm(slug).replace(/\/+$/, '');
+    const k = norm(slug).replace(/\/+$/, ''); return k ? 'li:' + (m[1].toLowerCase() === 'pub' ? 'pub:' : '') + k : '';
   }
   // Nombres como vienen de LinkedIn: "Juan Pérez, MBA", "Ana Gómez 🚀", "Pau Ruiz (ella)". Queda la persona.
   // Solo títulos conocidos: "García López, Ana" o "Juan Pérez, Abogado" quedan como están.
   const CRED_SET = new Set(('mba emba cpa cfa cfp caia frm pmp pmi-acp capm phr sphr shrm shrm-cp shrm-scp cissp cisa cism ceh oscp ccna ccnp itil csm cspo psm safe '
-    + 'phd md dds dmd dvm rn np pa-c pe jd llm lld esq msc ms ma mfa mph mpa med edd bsc bs ba bba llb acca cima icf acc pcc mcc cpc ceo cto cfo '
-    + 'mrics fcca aca cga cma cia crisc gphr chrp cphr pmp® aws').split(' '));
+    + 'phd dds dmd dvm pa-c jd llm lld esq msc mfa mph mpa edd bsc bba llb acca cima icf pcc mcc cpc ceo cto cfo coo cmo '
+    + 'mrics fcca cga crisc gphr chrp cphr').split(' ')); // sin los cortos que también son nombres (Ma., Pe, Md, Ba)
   const isCred = (x) => { const k = String(x || '').replace(/[.\s]/g, '').toLowerCase(); return CRED_SET.has(k); };
   function cleanPersonName(s) {
     let v = String(s || '').replace(/[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}\u{20E3}\u{2122}\u{00AE}\u{00A9}]/gu, ' ');
@@ -916,7 +916,8 @@
   // usás "Abogacía", una "Lawyer" va ahí y no a un "Legal" nuevo. Si no se puede saber ("Founder" en "Acme"), queda sin
   // rubro, con su rol: lo completa el etiquetado (Claude) o vos.
   const RUBRO_RULES = [
-    ['Software', /\b(software|developer|desarrollador(?:a)?(?! inmobiliari)(?! de negocios)|desarrollo (?:de )?(?:software|web|apps?|aplicaciones|mobile|sistemas)|programad|devops|front ?end|back ?end|full ?stack|data (scien|engineer)|machine learning|\bml\b|inteligencia artificial|\bai engineer|qa (engineer|analyst)|\bsre\b|\bcto\b|(solutions?|cloud|data|enterprise|software) architect|ingenier[oa] de software|android|\bios\b|mobile engineer)/],
+    ['Salud', /\b(obras? social(?:es)?|prepaga)/], // antes que Banca: "Obra Social Bancaria" es salud
+    ['Software', /\b(software|developer|desarrollador(?:a|es|as)?\b(?! inmobiliari| de negocios| comercial)|desarrollo (?:de )?(?:software|web|apps?|aplicaciones|mobile|sistemas)|programad|devops|front ?end|back ?end|full ?stack|data (scien|engineer)|machine learning|\bml\b|inteligencia artificial|\bai engineer|qa (engineer|analyst)|\bsre\b|\bcto\b|(solutions?|cloud|data|enterprise|software) architect|ingenier[oa] de software|android|\bios\b|mobile engineer)/],
     ['Legal', /\b(abogad|lawyer|attorney|legal|counsel|jurid|paralegal|law firm|estudio juridico)/],
     ['Contabilidad', /\b(contador|accountant|accounting|contab|auditor|audit|\btax\b|impuest|bookkeep)/],
     ['Inversiones', /\b(investor|inversor|inversion|venture|private equity|\bvc\b|asset management|portfolio manager|fund manager|family office|capital partners)/],
@@ -927,7 +928,7 @@
     ['Marketing', /\b(marketing|growth|brand|\bseo\b|\bsem\b|community manager|social media|mercadotecnia|\bcmo\b)/],
     ['Publicidad', /\b(advertising|publicidad|publicista|creative director|director creativ|copywriter|redactor creativ)/],
     ['Comunicación', /\b(communications|comunicacion|public relations|relaciones publicas|\bpr (manager|lead|specialist)|vocero|spokes)/],
-    ['Ventas', /\b(sales|ventas|desarrollo de negocios|desarrollo comercial|vendedor|account executive|account manager|business development|\bbdr\b|\bsdr\b|comercial|key account|desarrollo de negocios)/],
+    ['Ventas', /\b(sales|ventas|desarrollo de negocios|desarrollador(?:a|es|as)? de negocios|desarrollo comercial|vendedor|account executive|account manager|business development|\bbdr\b|\bsdr\b|comercial|key account|desarrollo de negocios)/],
     ['Diseño', /\b(design|disen|\bux\b|\bui\b|graphic|grafic|ilustrad|illustrat)/],
     ['Psicología', /\b(psicolog|psycholog|therap|terapeut|psicoanal)/],
     ['Farmacéutica', /\b(pharma|farmac|laboratorio farmac)/],

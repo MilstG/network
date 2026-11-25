@@ -198,3 +198,10 @@ test('revisión: perfiles /pub/ viejos y profile/view?id= no chocan entre sí', 
 test('revisión: fechas imposibles, años de dos cifras y día primero', () => {
   for (const [a, b] of [['31 Feb 2023', ''], ['29 Feb 2024', '2024-02-29'], ['15-mar-99', '1999-03-15'], ['15/03/2023', '2023-03-15'], ['03/15/2023', '2023-03-15']]) assert.equal(K.parseLooseDate(a), b, a);
 });
+
+test('revisión 2: nombres cortos no son títulos; reglas sin atajos; LinkedIn sin perfil', () => {
+  for (const [a, b] of [['Ruiz Díaz, Ma.', 'Ruiz Díaz, Ma.'], ['Pérez Gómez, Pe', 'Pérez Gómez, Pe'], ['Ana Paz, CFO', 'Ana Paz']]) assert.equal(K.cleanPersonName(a), b, a);
+  for (const [r, c, want] of [['Desarrolladora inmobiliaria', '', 'Inmobiliario'], ['Desarrolladores inmobiliarios', '', 'Inmobiliario'], ['Desarrolladora de negocios', '', 'Ventas'],
+    ['Desarrollador de negocios', '', 'Ventas'], ['Desarrolladora web', '', 'Software'], ['', 'Obra Social Bancaria', 'Salud']]) assert.equal(K.inferRubro(r, c, []), want, `${r} @ ${c}`);
+  assert.equal(K.linkedinKey('linkedin.com/in/'), ''); assert.equal(K.linkedinKey('https://www.linkedin.com/in/?x=1'), '');
+});

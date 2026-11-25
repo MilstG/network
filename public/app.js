@@ -2231,7 +2231,7 @@ function vImport() {
     if (L.length > IMP_ALL_MAX) b += `<div class="card small" style="line-height:1.45;border-color:var(--teal)">${__('Arrancan todos sin marcar: elegí solo a quienes querés en tu red. El resto no se importa (podés volver a subir el archivo cuando quieras).')}${sug ? ' ' + __('<b>Sugeridos</b> son los que tienen favorito, cumpleaños, notas o más de un dato, y no parecen un servicio.') : ''}</div>`;
     b += `<input id="imp-q" type="search" placeholder="${__('Buscar por nombre, empresa, mail o teléfono')}" aria-label="${__('Buscar en la agenda')}" autocomplete="off" value="${esc(S.impQ || '')}">
     <div class="chips" id="imp-chips" style="flex-wrap:wrap;padding-top:8px">${impChips()}</div>
-    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i + 1 === (S.impClose || 2) ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="${esc(S.impTag || 'importados')}"></div></div></div>
+    <div class="card"><div class="grid2"><div><label for="imp-close" style="margin-top:0">${__('Cercanía')}</label><select id="imp-close">${CLOSE.map((l, i) => `<option value="${i + 1}" ${i + 1 === (S.impClose || 2) ? 'selected' : ''}>${l}</option>`).join('')}</select></div><div><label for="imp-tag" style="margin-top:0">${__('Agregar a la lista')}</label><input id="imp-tag" placeholder="${__('importados')}" value="${esc(S.impTag == null ? 'importados' : S.impTag)}"></div></div></div>
     <div id="imp-list">${impListHtml()}</div>
     <div class="imp-bar"><button class="btn primary full" data-act="impsave" ${n && !S.impBusy ? '' : 'disabled'}>${impBtnText(L)}</button></div>`;
   }
@@ -2319,8 +2319,9 @@ async function impSave() {
       part.forEach((x) => { x.on = false; x.done = true; }); done += part.length; made += r.created.length; filled += r.filled ?? (r.updated || []).length; show();
     }
   } catch (e) {
-    S.impBusy = false; if (e.status === 401) return; // se venció la sesión: queda la pantalla de entrar
-    S.importList = L.filter((x) => !x.done); S.importList.forEach((x, i) => (x.i = i)); invalidate(); render();
+    S.impBusy = false; S.importList = L.filter((x) => !x.done); S.importList.forEach((x, i) => (x.i = i)); invalidate();
+    if (e.status === 401) return; // se venció la sesión: queda la pantalla de entrar (lo que ya entró no se vuelve a ofrecer)
+    render();
     toast(done ? __('Se cortó: entraron {0} de {1}. Los que faltan siguen marcados: tocá Importar para seguir.', done, total) : (e.message || __('No pude importar')));
     return;
   }
@@ -3968,7 +3969,7 @@ document.addEventListener('click', async (e) => {
     case 's-newcontact': closeSheet(); return go('editar/nuevo');
     case 's-encuentro': closeSheet(); S.prefill = null; return go('encuentro');
     case 'impsel': { const L = S.importList || []; if (S.impBusy) return;
-      if (d.v === 'none') L.forEach((x) => (x.on = false)); else if (d.v === 'sug') L.forEach((x) => { if (x.sug && !x.dup) x.on = true; }); else if (d.v === 'have') L.forEach((x) => { if (x.dupId && x.strong) x.on = true; }); // solo los seguros (LinkedIn, mail, teléfono): por el nombre, uno por uno else if (d.v === 'unshown') impShown().forEach((x) => (x.on = false)); else impShown().forEach((x) => { if (!x.dup) x.on = true; });
+      if (d.v === 'none') L.forEach((x) => (x.on = false)); else if (d.v === 'sug') L.forEach((x) => { if (x.sug && !x.dup) x.on = true; }); else if (d.v === 'have') L.forEach((x) => { if (x.dupId && x.strong) x.on = true; }); /* solo los seguros (LinkedIn, mail, teléfono): por el nombre, uno por uno */ else if (d.v === 'unshown') impShown().forEach((x) => (x.on = false)); else impShown().forEach((x) => { if (!x.dup) x.on = true; });
       return impRefresh(); }
     case 'wipe': return sheetWipe();
     case 'wipepick': { const g = wipeGroups().find((x) => x.k === d.v); if (g && g.ids.length) sheetWipeConfirm(g); return; }
