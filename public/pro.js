@@ -249,6 +249,7 @@
     b += `<div class="tiny muted" style="line-height:1.45">${__('Ofrece a quien tiene historia con vos: un encuentro, un mail (si conectaste el mail) o cercanía de colega para arriba.')}</div><div class="row" style="flex-wrap:wrap">`;
     if (sug) b += `<button class="btn sm primary" data-act="closereview">${sug === 1 ? __('Revisar 1 que parece cercano') : __('Revisar {0} que parecen cercanos', sug)}</button>`;
     if (R.noWhat || low) b += `<button class="btn sm" data-go="cercanos">${__('Contar qué hacen')}</button>`;
+    if (R.noWhat || low) b += `<button class="btn sm" data-act="pf-enrich">${__('Completar con notas y reuniones')}</button>`;
     if (low) b += `<button class="btn sm" data-go="ajustes/conexiones">${__('Conectar mail')}</button>`;
     return b + '</div></div>';
   }
