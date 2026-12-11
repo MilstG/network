@@ -353,6 +353,7 @@ app.post('/api/public/slack/interactions', (req, res) => (integrations ? integra
 app.post('/api/public/stripe/webhook', (req, res) => (platform ? platform.stripeWebhookHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
 app.get('/api/public/brand', (req, res, next) => (platform ? platform.brandHandler(req, res, next) : res.json(makePlatform.DEFAULT_BRAND)));
 app.get('/wpp/v1.jsonld', (req, res) => res.type('application/ld+json').sendFile(path.join(__dirname, 'wpp', 'context-v1.jsonld')));
+app.get(['/comunidades', '/communities'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'comunidades.html')));
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
