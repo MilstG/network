@@ -126,6 +126,43 @@ function bestMatch(me, members, skip = new Set()) {
   return { other, reason, score: m.score };
 }
 
+// ---------- Slack: piezas puras ----------
+// Firma de Slack (HMAC-SHA256) sobre "v0:<timestamp>:<rawBody>" con ventana de 5 minutos contra replay
+function verifySlack(signingSecret, timestamp, signature, rawBody, nowSec = Math.floor(Date.now() / 1000)) {
+  try {
+    const secret = String(signingSecret || ''), ts = Number(timestamp), sig = String(signature || '');
+    if (!secret || !Number.isFinite(ts) || Math.abs(nowSec - ts) > 300 || !/^v0=[0-9a-f]{64}$/i.test(sig)) return false;
+    const body = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody || '');
+    const expected = 'v0=' + crypto.createHmac('sha256', secret).update(`v0:${timestamp}:${body}`).digest('hex');
+    const a = Buffer.from(sig.toLowerCase(), 'utf8'), b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch (_) { return false; }
+}
+// Parsea "/red perfil ofrezco: ... | busco: ... | intereses: ...", "/red match", "/red baja", "/red ayuda"
+function parseSlackCommand(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return { sub: 'ayuda', fields: {} };
+  const m = raw.match(/^([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+  const cmd = (m ? m[1] : 'ayuda').toLowerCase();
+  const rest = (m && m[2] ? m[2] : '').trim();
+  const alias = { help: 'ayuda', profile: 'perfil', delete: 'baja', remove: 'baja', leave: 'baja' };
+  const sub = alias[cmd] || cmd;
+  if (sub !== 'perfil') return { sub, rest, fields: {} };
+  const fields = {};
+  const map = { ofrezco: 'canHelp', ofrece: 'canHelp', offer: 'canHelp', help: 'canHelp', busco: 'seeks', busca: 'seeks', seek: 'seeks', seeks: 'seeks', looking: 'seeks', intereses: 'interests', interes: 'interests', interests: 'interests' };
+  for (const part of rest.split(/[|\n]+/).map((s) => s.trim()).filter(Boolean)) {
+    const kv = part.match(/^([a-zA-Záéíóúñ]+)\s*[:=]\s*([\s\S]+)$/i);
+    if (!kv) continue;
+    const key = map[kv[1].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')];
+    if (key) fields[key] = kv[2].trim().slice(0, 300);
+  }
+  return { sub, rest, fields };
+}
+const slackMsg = (text, actions) => ({
+  response_type: 'ephemeral', text,
+  ...(actions && actions.length ? { blocks: [{ type: 'section', text: { type: 'mrkdwn', text } }, { type: 'actions', elements: actions.map(([label, value, style]) => ({ type: 'button', text: { type: 'plain_text', text: label }, action_id: value, value, ...(style ? { style } : {}) })) }] } : {}),
+});
+
 // ---------- motor ----------
 module.exports = function makeIntegrations(d) {
   const { app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate, tenantIds, origin, pushAll } = d;
@@ -306,6 +343,127 @@ module.exports = function makeIntegrations(d) {
     } catch (e) { next(e); }
   });
 
-  return { mailTick, mailSync, interaction, discordHandler };
+  // ===== Slack =====
+  const SL = { secret: () => env('SLACK_SIGNING_SECRET'), token: () => env('SLACK_BOT_TOKEN'), api: () => env('SLACK_API_BASE', 'https://slack.com/api'), teams: () => env('SLACK_TEAM_IDS').split(',').map((x) => x.trim()).filter(Boolean) };
+  const slackOn = () => !!(SL.secret() && SL.token());
+  const sapi = async (method, body) => {
+    const r = await jfetch(`${SL.api()}/${method}`, { method: 'POST', headers: { authorization: 'Bearer ' + SL.token(), 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(body || {}) });
+    if (r && r.ok === false) throw fail('slack: ' + (r.error || 'error'), 502);
+    return r;
+  };
+  const sdm = async (userId, text, actions) => {
+    const ch = await sapi('conversations.open', { users: String(userId) });
+    const msg = slackMsg(text, actions);
+    return sapi('chat.postMessage', { channel: ch.channel.id, text: msg.text, ...(msg.blocks ? { blocks: msg.blocks } : {}) });
+  };
+  const slackMembers = async (team) => (await loadAll()).contact.filter((c) => c.slackId && (!team || c.slackTeam === team));
+
+  async function slackPropose(me, team, seen, __) {
+    const done = await introPairs(); const all = await slackMembers(team);
+    const skip = new Set([...seen, ...all.filter((c) => done.has([me.id, c.id].sort((p, q) => p - q).join('-'))).map((c) => c.id)]);
+    const m = bestMatch(me, all, skip);
+    if (!m) return slackMsg(all.length < 2 ? __('Todavía sos la única persona con perfil. Invitá a otros a usar `/red perfil`.') : __('Por ahora no encuentro a nadie que encaje con lo que cargaste. Sumá detalle con `/red perfil` o probá más adelante.'));
+    const next = [...seen, m.other.id].slice(-8).join('.');
+    return slackMsg(__('Hay alguien acá que {0}. ¿Le pregunto si quiere que los presente? No ve tu nombre hasta que diga que sí.', __(REASON[m.reason[0]], m.reason[1])), [[__('Sí, preguntale'), `red:ask:${me.id}:${m.other.id}`, 'primary'], [__('Otra persona'), `red:next:${me.id}:${next}`]]);
+  }
+
+  async function slackCommand(p) {
+    const __ = i18n.to(i18n.fromLocale(p.locale || 'es'));
+    const uid = String(p.user_id || ''); const team = String(p.team_id || '');
+    if (!uid) return slackMsg(__('No pude saber quién sos.'));
+    const allowed = SL.teams(); if (team && allowed.length && !allowed.includes(team)) return slackMsg(__('Este servidor no está habilitado.'));
+    const mine = async () => (await slackMembers()).find((c) => c.slackId === uid) || null;
+    const parsed = parseSlackCommand(p.text);
+    if (parsed.sub === 'ayuda') return slackMsg(__('Usá `/red perfil ofrezco: … | busco: … | intereses: …` para cargar tu perfil, `/red match` para pedir una presentación con doble opt-in, y `/red baja` para borrar tu perfil.'));
+    if (parsed.sub === 'perfil') {
+      const f = parsed.fields; const me = await mine();
+      if (!f.canHelp && !f.seeks && !f.interests) return slackMsg(me ? __('Tu perfil: ofrecés «{0}», buscás «{1}», te interesa «{2}». Para cambiarlo, completá alguna opción del comando.', me.canHelp || '—', me.seeks || '—', me.interests || '—') : __('Completá al menos una opción: qué ofrecés, qué buscás o qué te interesa.'));
+      const name = String(p.user_name || 'Slack').slice(0, 80); const today = localDate();
+      if (me) await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1`, [me.id, { ...f, ...(f.seeks ? { seeksAt: today } : {}), slackTeam: team }]);
+      else await insert('contact', { name, canHelp: f.canHelp || '', seeks: f.seeks || '', interests: f.interests || '', ...(f.seeks ? { seeksAt: today } : {}), closeness: 1, tags: ['slack'], metAt: today, slackId: uid, slackTeam: team, methods: [{ type: 'other', value: 'Slack: @' + name }] });
+      return slackMsg(__('Listo, guardé tu perfil. Probá `/red match` para que te sugiera a alguien.'));
+    }
+    if (parsed.sub === 'baja') {
+      const me = await mine(); if (!me) return slackMsg(__('No tenías un perfil cargado.'));
+      await pool.query(`UPDATE items SET data = data || jsonb_build_object('deletedAt', $2::text), updated_at=now() WHERE id=$1`, [me.id, new Date().toISOString()]);
+      return slackMsg(__('Borré tu perfil. Ya no te voy a proponer a nadie.'));
+    }
+    if (parsed.sub === 'match') {
+      const me = await mine(); if (!me) return slackMsg(__('Primero contame qué ofrecés y qué buscás con `/red perfil`.'));
+      return slackPropose(me, team, new Set(), __);
+    }
+    return slackMsg(__('No conozco ese comando.'));
+  }
+
+  async function slackAction(payload) {
+    const __ = i18n.to(i18n.fromLocale((payload.user && payload.user.locale) || 'es'));
+    const uid = String((payload.user && payload.user.id) || '');
+    const actObj = (payload.actions || [])[0] || {};
+    const cid = String(actObj.value || actObj.action_id || '');
+    if (!uid || !/^red:/.test(cid)) return { replace_original: false, text: __('No entendí ese pedido.') };
+    const [, act, x, y] = cid.split(':');
+    if (act === 'next') {
+      const me = await byId(x); if (!me || me.slackId !== uid) return { replace_original: false, text: __('Este botón no es tuyo.') };
+      const msg = await slackPropose(me, me.slackTeam, new Set(String(y || '').split('.').filter(Boolean).map(Number)), __);
+      return { replace_original: true, ...msg };
+    }
+    if (act === 'ask') {
+      const me = await byId(x), other = await byId(y);
+      if (!me || me.slackId !== uid) return { replace_original: false, text: __('Este botón no es tuyo.') };
+      if (!other || !other.slackId) return { replace_original: true, text: __('Esa persona ya no está disponible. Probá de nuevo con `/red match`.') };
+      if ((await introPairs()).has([me.id, other.id].sort((p, q) => p - q).join('-'))) return { replace_original: true, text: __('Ya le pregunté a esa persona.') };
+      const m = bestMatch(me, [other]); const why = m ? i18n.fill(i18n.to('es')(REASON[m.reason[0]]), [m.reason[1]]) : '';
+      const it = await insert('intro', { a: me.id, b: other.id, type: m && m.reason[0] === 'comparten' ? 'afinidad' : 'negocio', reason: `Slack: ${other.name} ${why}`.trim(), date: localDate(), status: 'consultando', askedAt: localDate(), aAsked: true, aOk: true, bAsked: true, source: 'slack' });
+      try { await sdm(other.slackId, __('Alguien de la comunidad {0}. ¿Querés que los presente? Si decís que no, no le paso tu nombre.', m ? __(REASON_OTHER[m.reason[0]], m.reason[1]) : __('quiere conocerte')), [[__('Sí, presentanos'), `red:yes:${it.id}`, 'primary'], [__('Ahora no'), `red:no:${it.id}`]]); }
+      catch (_) { await pool.query(`UPDATE items SET data = data || '{"status":"descartada","why":"sin-dm"}'::jsonb WHERE id=$1`, [it.id]); return { replace_original: true, text: __('No pude escribirle: tiene los mensajes privados cerrados. Probá con otra persona con `/red match`.') }; }
+      return { replace_original: true, text: __('Listo, le pregunté. Si dice que sí, les escribo a los dos por privado.') };
+    }
+    if (act === 'yes' || act === 'no') {
+      const row = (await pool.query(`SELECT id, data FROM items WHERE kind='intro' AND id=$1`, [+x])).rows[0];
+      if (!row || row.data.source !== 'slack') return { replace_original: true, text: __('Esta presentación ya no existe.') };
+      const it = row.data; const me = await byId(it.a), other = await byId(it.b);
+      if (!other || other.slackId !== uid) return { replace_original: false, text: __('Este botón no es tuyo.') };
+      if (it.status !== 'consultando') return { replace_original: true, text: __('Ya habías contestado.') };
+      if (act === 'no' || !me) {
+        await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1`, [row.id, { status: 'descartada', bOk: false }]);
+        if (me) sdm(me.slackId, __('Esta vez no se dio la presentación que pediste. Probá con otra persona con `/red match`.')).catch(() => {});
+        return { replace_original: true, text: __('Entendido. No le paso tu nombre.') };
+      }
+      await pool.query(`UPDATE items SET data = data || $2::jsonb, updated_at=now() WHERE id=$1`, [row.id, { status: 'hecha', bOk: true, date: localDate() }]);
+      const line = (b) => __('Te presento a <@{0}>. {1}', b.slackId, [b.canHelp && __('Ofrece: {0}.', b.canHelp), b.seeks && __('Busca: {0}.', b.seeks)].filter(Boolean).join(' '));
+      sdm(me.slackId, line(other)).catch((e) => console.error('slack dm', e.message));
+      if (pushAll) pushAll({ title: 'Slack', body: `${me.name} × ${other.name}`, url: '/#/conectar' }).catch(() => {});
+      return { replace_original: true, text: line(me) };
+    }
+    return { replace_original: false, text: __('No entendí ese pedido.') };
+  }
+
+  const slackCommandHandler = (req, res) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+    if (!slackOn() || !verifySlack(SL.secret(), req.get('x-slack-request-timestamp'), req.get('x-slack-signature'), raw)) return res.status(401).json({ error: 'invalid slack signature' });
+    const params = Object.fromEntries(new URLSearchParams(raw.toString('utf8')));
+    runAs(0, () => slackCommand(params)).then((out) => res.json(out)).catch((e) => { console.error('slack cmd', e.message); res.json(slackMsg('Algo falló. Probá de nuevo en un rato.')); });
+  };
+  const slackInteractionHandler = (req, res) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+    if (!slackOn() || !verifySlack(SL.secret(), req.get('x-slack-request-timestamp'), req.get('x-slack-signature'), raw)) return res.status(401).json({ error: 'invalid slack signature' });
+    const params = new URLSearchParams(raw.toString('utf8'));
+    let payload; try { payload = JSON.parse(params.get('payload') || '{}'); } catch (_) { return res.status(400).json({ error: 'bad payload' }); }
+    runAs(0, () => slackAction(payload)).then(async (out) => {
+      if (payload.response_url && /^https:\/\/hooks\.slack\.com\//.test(payload.response_url)) {
+        await fetch(payload.response_url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(out) }).catch(() => {});
+        return res.status(200).send('');
+      }
+      res.json(out);
+    }).catch((e) => { console.error('slack act', e.message); res.status(200).json({ text: 'Algo falló. Probá de nuevo en un rato.' }); });
+  };
+  app.get('/api/slack', async (req, res, next) => {
+    try {
+      if (!isAdmin()) return res.json({ admin: false });
+      res.json({ admin: true, configured: slackOn(), commandUrl: origin(req) + '/api/public/slack/commands', interactiveUrl: origin(req) + '/api/public/slack/interactions', members: slackOn() ? (await slackMembers()).length : 0 });
+    } catch (e) { next(e); }
+  });
+
+  return { mailTick, mailSync, interaction, discordHandler, slackCommand, slackAction, slackCommandHandler, slackInteractionHandler };
 };
-Object.assign(module.exports, { parseAddrs, mailTouches, verifyDiscord, bestMatch, DISCORD_COMMANDS, PROVIDERS, providerOn, MAX_RECIPIENTS });
+Object.assign(module.exports, { parseAddrs, mailTouches, verifyDiscord, verifySlack, parseSlackCommand, slackMsg, bestMatch, DISCORD_COMMANDS, PROVIDERS, providerOn, MAX_RECIPIENTS });

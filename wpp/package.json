@@ -15,6 +15,7 @@
     "mcp.js",
     "schemas.json",
     "vectors.json",
+    "context-v1.jsonld",
     "server.json",
     "bin",
     "tools",

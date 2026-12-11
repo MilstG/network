@@ -1,0 +1,32 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@protected": true,
+    "wpp": "https://warmpathprotocol.org/ns/v1#",
+    "xsd": "http://www.w3.org/2001/XMLSchema#",
+
+    "WppIntroReceipt": "wpp:WppIntroReceipt",
+    "WppIntroCredential": "wpp:WppIntroCredential",
+    "WppReference": "wpp:WppReference",
+
+    "seeker": "wpp:seeker",
+    "seekerOrigin": { "@id": "wpp:seekerOrigin", "@type": "@id" },
+    "seekerKey": "wpp:seekerKey",
+    "connector": "wpp:connector",
+    "voucher": "wpp:voucher",
+    "targetKey": "wpp:targetKey",
+    "targetOwnKey": "wpp:targetOwnKey",
+    "topic": "wpp:topic",
+    "need": "wpp:need",
+    "role": "wpp:role",
+    "month": "wpp:month",
+    "date": { "@id": "wpp:date", "@type": "xsd:date" },
+    "confirmedOn": { "@id": "wpp:confirmedOn", "@type": "xsd:date" },
+    "validUntil": { "@id": "wpp:validUntil", "@type": "xsd:date" },
+    "hops": { "@id": "wpp:hops", "@type": "xsd:integer" },
+    "from": "wpp:from",
+    "for": "wpp:for",
+    "to": "wpp:to",
+    "note": "wpp:note"
+  }
+}
