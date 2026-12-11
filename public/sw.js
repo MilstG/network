@@ -1,6 +1,6 @@
 /* Red — service worker: app instalable, funciona sin conexión, recibe chats compartidos y notificaciones. */
-const VERSION = 'red-v44';
-const SHELL = ['/', '/i18n.js', '/en.js', '/app.js', '/core.js', '/ext.js', '/pro.js', '/tour.js', '/qr.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
+const VERSION = 'red-v45';
+const SHELL = ['/', '/i18n.js', '/en.js', '/app.js', '/core.js', '/ext.js', '/pro.js', '/platform-ui.js', '/tour.js', '/qr.js', '/styles.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/apple-touch-icon.png'];
 const FONTS = 'red-fonts';
 const SHARE = 'red-share';
 

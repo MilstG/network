@@ -115,15 +115,30 @@ button:disabled{opacity:.6}
     html += '<div class="card"><div class="who">' + esc(d.other.name) + '</div>' + (d.other.what || d.other.place ? '<div class="what">' + esc([d.other.what, d.other.place].filter(Boolean).join(' · ')) + '</div>' : '') + (d.why ? '<div class="why">' + esc(d.why) + '</div>' : '') + '</div>';
     var post = function (body) { return fetch('/api/public/optin/' + encodeURIComponent(token), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || __('No se pudo enviar')); }); }); };
     if (d.agents) html += `<p class="prev">${__('Te llega porque alguien buscaba a una persona como vos y')} ` + (d.from ? from : __('quien te escribe')) + ` ${__('pensó en vos. Todavía no se compartió tu nombre ni ningún dato tuyo: eso pasa solo si decís que sí.')}</p>`;
+    function loadIntroCard() {
+      var box = document.getElementById('intro-card'); if (!box) return;
+      fetch('/api/public/optin/' + encodeURIComponent(token) + '/card').then(function (r) { return r.ok ? r.json() : null; }).then(function (c) {
+        if (!c || !c.ready || !c.person || !c.person.actions || !c.person.actions.length) return;
+        var p = c.person;
+        var pref = p.prefer ? `<div class="what">${__('Prefiere que le escriban por: {0}', esc(p.prefer))}</div>` : '';
+        var btns = p.actions.map(function (a, idx) {
+          var cls = idx === 0 ? 'yes' : 'no';
+          return `<a class="${cls}" href="${esc(a.href)}" target="_blank" rel="noopener" style="display:flex;align-items:center;justify-content:center;text-decoration:none;height:46px;border-radius:10px;font-weight:600;font-size:15px">${esc(a.type.toUpperCase())} · ${esc(a.label)}</a>`;
+        }).join('');
+        box.innerHTML = `<div class="card"><div class="who" style="font-size:17px">${__('Cómo escribirle a {0}', esc(p.name))}</div>${pref}<div class="btns" style="margin-top:12px">${btns}</div></div>`;
+      }).catch(function () {});
+    }
     if (!d.open && d.done && d.agents) { // ya los presentaron: ¿sirvió?
+      html += '<div id="intro-card"></div>';
       // dio fruto: la persona presentada también tiene su copia del recibo
       if (d.receipt) html += `<div class="card"><div class="who" style="font-size:17px">${__('Tu recibo de esta presentación')}</div><div class="why">${__('Prueba firmada de que esta presentación dio fruto. Solo la tienen quienes participaron; cualquiera la puede comprobar en {0}/recibo.', esc(location.origin))}</div><textarea readonly aria-label="${__('Recibo')}" style="min-height:70px;font-size:12px">${esc(d.receipt)}</textarea></div>`;
-      if (d.outcome) { m.innerHTML = html + `<p>${__('Ya nos contaste cómo te fue. Gracias.')}</p>`; if (d.sign) signReceipt(d.receipt); return; }
+      if (d.outcome) { m.innerHTML = html + `<p>${__('Ya nos contaste cómo te fue. Gracias.')}</p>`; loadIntroCard(); if (d.sign) signReceipt(d.receipt); return; }
       m.innerHTML = html + `<p>${__('<b>¿Te sirvió esta presentación?</b> Tu respuesta ayuda a que solo te lleguen las que valen la pena.')}</p><div class="btns"><button class="yes" data-o="si">${__('Sí, sirvió')}</button><button class="no" data-o="no">${__('No mucho')}</button></div><div id="msg" role="status" aria-live="polite"></div>`;
+      loadIntroCard();
       m.querySelectorAll('button[data-o]').forEach(function (b) { b.addEventListener('click', function () { m.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); post({ outcome: b.getAttribute('data-o') }).then(function () { m.innerHTML = `<div class="done"><h1>${__('Gracias')}</h1><p>${__('Anotado.')}</p></div>`; if (b.getAttribute('data-o') === 'si') fetch('/api/public/optin/' + encodeURIComponent(token)).then(function (r) { return r.json(); }).then(function (x) { if (x && x.sign) return signReceipt(x.receipt); }).catch(function () {}); }).catch(function (err) { document.getElementById('msg').textContent = err.message; m.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); }); }); });
       return;
     }
-    if (!d.open) { m.innerHTML = html + `<p>${__('Esta intro ya está cerrada.')}</p>`; return; }
+    if (!d.open) { m.innerHTML = html + (d.done ? '<div id="intro-card"></div>' : '') + `<p>${__('Esta intro ya está cerrada.')}</p>`; if (d.done) loadIntroCard(); return; }
     if (d.answer) html += `<p class="prev">${__('Ya respondiste que <b>')}` + (d.answer === 'si' ? __('sí') : 'no') + `${__('</b>. Si cambiaste de idea, elegí de nuevo.')}</p>`;
     html += `<label for="note">${__('¿Algo que quieras agregar? (opcional)')}</label><textarea id="note" placeholder="${__('Ej: buenísimo, pero mejor la semana que viene')}"></textarea>`;
     if (d.agents) html += `<label style="display:flex;gap:10px;align-items:flex-start;margin:14px 0 4px;font-size:14px"><input type="checkbox" id="never" style="width:20px;height:20px;flex:none;margin-top:1px"><span>${__('No quiero que me propongan más presentaciones por esta vía')}</span></label>`;

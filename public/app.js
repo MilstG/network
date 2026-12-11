@@ -3614,8 +3614,8 @@ async function loginPasskey() {
 
 // ---------------- ajustes que viven en el servidor (tokens, passkeys, backups) ----------------
 async function loadAdmin() {
-  const [tokens, keys, backups, mail, discord] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] })), api('GET', '/api/mail').catch(() => null), api('GET', '/api/discord').catch(() => null)]);
-  S.admin = { tokens, keys, backups: backups.list || [], email: backups.email, mail, discord };
+  const [tokens, keys, backups, mail, discord, slack] = await Promise.all([api('GET', '/api/tokens').catch(() => []), api('GET', '/api/passkeys').catch(() => []), api('GET', '/api/backups').catch(() => ({ list: [] })), api('GET', '/api/mail').catch(() => null), api('GET', '/api/discord').catch(() => null), api('GET', '/api/slack').catch(() => null)]);
+  S.admin = { tokens, keys, backups: backups.list || [], email: backups.email, mail, discord, slack };
 }
 // Lo que aprendió de tus descartes y de las intros que dieron fruto (con la palabra legible, no la raíz)
 function stemWord(t) {
@@ -3680,6 +3680,15 @@ function adminCards(which) {
         <div class="row"><button class="btn sm grow" data-act="discordreg">${D.registeredAt ? __('Volver a registrar los comandos') : __('Registrar los comandos')}</button><a class="btn sm grow" href="${esc(D.invite)}" target="_blank" rel="noopener">${__('Sumar el bot a un servidor')}</a></div>
         <div class="tiny muted">${D.registeredAt ? __('Comandos registrados el {0}.', fmtDate(D.registeredAt.slice(0, 10))) + ' ' : ''}${__('{0} {1} con perfil.', D.members, D.members === 1 ? __('miembro') : __('miembros'))}</div>`;
       else b += `<div class="tiny muted" style="line-height:1.45">${__('Para usarlo hay que crear una aplicación en Discord y cargar sus datos en el servidor (está en el README).')}</div>`;
+      b += '</div>';
+    }
+    const SL = A.slack;
+    if (SL && SL.admin) {
+      b += `<div class="section">Slack</div><div class="card col"><div class="small" style="line-height:1.45">${__('Un bot para comunidades en Slack. Los miembros cargan su perfil con <code>/red perfil ofrezco: … | busco: …</code> y piden intros con doble opt-in usando <code>/red match</code>.')}</div>`;
+      if (SL.configured) b += `<div class="tiny muted">${__('Slash Command URL (/red):')}</div><div class="row"><code class="grow tiny" style="word-break:break-all">${esc(SL.commandUrl)}</code><button class="btn sm" data-act="copy" data-v="${esc(SL.commandUrl)}">${__('Copiar')}</button></div>
+        <div class="tiny muted">${__('Interactivity Request URL:')}</div><div class="row"><code class="grow tiny" style="word-break:break-all">${esc(SL.interactiveUrl)}</code><button class="btn sm" data-act="copy" data-v="${esc(SL.interactiveUrl)}">${__('Copiar')}</button></div>
+        <div class="tiny muted">${__('{0} {1} con perfil.', SL.members, SL.members === 1 ? __('miembro') : __('miembros'))}</div>`;
+      else b += `<div class="tiny muted" style="line-height:1.45">${__('Para activarlo cargá SLACK_SIGNING_SECRET y SLACK_BOT_TOKEN en el servidor.')}</div>`;
       b += '</div>';
     }
     return b;
@@ -3918,7 +3927,7 @@ document.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const a = el.dataset.act, d = el.dataset;
   if (el.tagName === 'BUTTON' && el.type !== 'submit') e.preventDefault();
-  if (a[0] === 'x' || a.startsWith('pro-')) return; // invitados, red extendida y administración: los atiende ext.js; la red de agentes (PRO), pro.js
+  if (a[0] === 'x' || a.startsWith('pro-') || a.startsWith('pf-')) return; // invitados, red extendida y administración: ext.js; PRO: pro.js; plataforma: platform-ui.js
   switch (a) {
     case 'fab': return sheetFab();
     // primeros pasos, glosario y mapa simple

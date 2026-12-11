@@ -424,7 +424,8 @@ function vAdmin() {
   if (!isOwner()) return shell(header(__('Administración')) + `<div class="empty">${__('Esto lo ve solo quien administra esta Red.')}</div>`, 'form');
   if (!S.adm && !S.admBusy && !S.admErr) loadAdmin();
   const tab = S.admTab || 'usuarios'; const A = S.adm;
-  let b = header(__('Administración')) + `<div class="seg" style="grid-template-columns:repeat(2,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">${__('Usuarios')}</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">${__('Privacidad y uso')}</button></div>`;
+  let b = header(__('Administración')) + `<div class="seg" style="grid-template-columns:repeat(3,1fr);margin-bottom:12px"><button class="${tab === 'usuarios' ? 'on' : ''}" data-act="xtab" data-v="usuarios">${__('Usuarios')}</button><button class="${tab === 'uso' ? 'on' : ''}" data-act="xtab" data-v="uso">${__('Privacidad y uso')}</button><button class="${tab === 'plataforma' ? 'on' : ''}" data-act="xtab" data-v="plataforma">${__('Plataforma')}</button></div>`;
+  if (tab === 'plataforma') return shell(b + (window.RedPlatform ? window.RedPlatform.adminTab() : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (!A) return shell(b + (S.admErr ? `<div class="card small">${esc(S.admErr)}</div><button class="btn full" data-act="xreload">${__('Reintentar')}</button>` : `<div class="card small muted">${__('Cargando…')}</div>`), 'form');
   if (tab === 'usuarios') {
     b += retentionCard(A);
