@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Red for Communities — Private Warm-Intro Network</title>
+<meta name="description" content="Give every member of your fund, cohort, or founder club a private AI warm-intro agent—without uploading contacts and with double opt-in before any name is shared.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<script src="/brand.js" defer></script>
+<style>
+:root{color-scheme:light dark;--bg:#F6F5F1;--card:#FFFFFF;--card2:#EFECE4;--line:#DDD9CE;--tx:#14171D;--tx2:#444B57;--mut:#646C7A;--acc:#B5651D;--acc-tx:#FFFFFF;--ok:#22733A;--teal:#186F78}
+@media (prefers-color-scheme: dark){:root{--bg:#0E1015;--card:#161921;--card2:#1D212B;--line:#282D38;--tx:#ECEEF2;--tx2:#C2C8D4;--mut:#8D96A6;--acc:#F0A552;--acc-tx:#0E1015;--ok:#7DD8A0;--teal:#6CC9D4}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.6 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:1040px;margin:0 auto;padding:0 22px}
+nav{position:sticky;top:0;z-index:10;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.nav-in{display:flex;align-items:center;justify-content:space-between;height:64px;gap:16px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:-.02em}
+.logo-dot{width:10px;height:10px;border-radius:50%;background:var(--acc)}
+.nav-links{display:flex;align-items:center;gap:20px;font-size:14px;color:var(--tx2)}
+.nav-links a:hover{color:var(--tx)}
+.nav-act{display:flex;align-items:center;gap:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 18px;border-radius:10px;font:600 14.5px/1.2 inherit;border:1px solid var(--line);background:var(--card);color:var(--tx);cursor:pointer;transition:transform .12s ease,opacity .12s ease}
+.btn:hover{opacity:.92}
+.btn.primary{background:var(--acc);color:var(--acc-tx);border-color:var(--acc)}
+.btn.sm{padding:8px 13px;font-size:13.5px}
+.btn.lg{padding:14px 24px;font-size:16px}
+.hero{padding:76px 0 56px}
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--acc);margin-bottom:16px}
+h1{font-size:clamp(34px,5.2vw,56px);line-height:1.06;letter-spacing:-.03em;margin:0 0 18px;max-width:820px}
+.lead{font-size:clamp(17px,2.2vw,20px);color:var(--tx2);max-width:680px;margin:0 0 28px;line-height:1.55}
+.hero-cta{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:32px}
+.pills{display:flex;flex-wrap:wrap;gap:10px}
+.pill{font-size:13px;color:var(--tx2);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 13px}
+section{padding:56px 0;border-top:1px solid var(--line)}
+h2{font-size:clamp(25px,3.2vw,34px);line-height:1.15;letter-spacing:-.02em;margin:0 0 12px}
+.sub{color:var(--tx2);max-width:640px;margin:0 0 28px;font-size:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:16px}
+.grid-4{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px}
+.card h3{margin:0 0 8px;font-size:17px;letter-spacing:-.01em}
+.card p{margin:0;font-size:14.5px;color:var(--tx2);line-height:1.55}
+.step-num{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;background:var(--card2);color:var(--acc);font-weight:700;font-size:13px;margin-bottom:12px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden;font-size:14.5px}
+th,td{text-align:left;padding:14px 16px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);background:var(--card2)}
+tr:last-child td{border-bottom:0}
+.yes{color:var(--ok);font-weight:600}
+.no{color:var(--mut)}
+.pricing{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px;align-items:stretch}
+.plan{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px;display:flex;flex-direction:column}
+.plan.feat{border:2px solid var(--acc);position:relative}
+.plan-badge{position:absolute;top:-12px;right:20px;background:var(--acc);color:var(--acc-tx);font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:4px 10px;border-radius:999px}
+.price{font-size:36px;font-weight:800;letter-spacing:-.03em;margin:10px 0 4px}
+.price span{font-size:15px;font-weight:500;color:var(--mut)}
+.plan ul{list-style:none;padding:0;margin:16px 0 24px;display:flex;flex-direction:column;gap:9px;font-size:14px;color:var(--tx2);flex:1}
+.plan li::before{content:"✓ ";color:var(--ok);font-weight:700}
+.cta-box{background:var(--card);border:1px solid var(--acc);border-radius:18px;padding:34px 28px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:20px}
+footer{padding:36px 0 56px;border-top:1px solid var(--line);font-size:13.5px;color:var(--mut);display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px}
+footer a:hover{color:var(--tx)}
+@media (max-width:720px){.nav-links{display:none}.hero{padding:48px 0 36px}}
+</style>
+</head>
+<body>
+<nav>
+  <div class="wrap nav-in">
+    <a class="logo" href="/"><span class="logo-dot"></span><span>Red</span></a>
+    <div class="nav-links">
+      <a href="#how" data-es="Cómo funciona" data-en="How it works">Cómo funciona</a>
+      <a href="#verticals" data-es="Casos de uso" data-en="Use cases">Casos de uso</a>
+      <a href="#compare" data-es="Privacidad" data-en="Privacy">Privacidad</a>
+      <a href="#pricing" data-es="Precios" data-en="Pricing">Precios</a>
+    </div>
+    <div class="nav-act">
+      <button type="button" class="btn sm" id="langBtn" aria-label="Switch language">EN</button>
+      <a class="btn sm primary" href="/" data-es="Entrar" data-en="Sign in">Entrar</a>
+    </div>
+  </div>
+</nav>
+
+<main class="wrap">
+  <div class="hero">
+    <div class="eyebrow" data-es="Red para Comunidades · Warm Path Protocol 1.0" data-en="Red for Communities · Warm Path Protocol 1.0">Red para Comunidades · Warm Path Protocol 1.0</div>
+    <h1 data-es="Tu comunidad ya conoce a todos. Solo falta el camino cálido." data-en="Your community already knows everyone. You just need the warm path.">Tu comunidad ya conoce a todos. Solo falta el camino cálido.</h1>
+    <p class="lead" data-es="Dale a cada miembro de tu fondo de VC, aceleradora o club de fundadores un agente privado de presentaciones en 60 segundos—sin subir agendas a ningún directorio y con doble opt-in criptográfico antes de revelar un solo nombre." data-en="Give every member of your VC fund, accelerator, or founder club a private warm-intro agent in 60 seconds—without uploading contacts to a shared directory and with cryptographic double opt-in before any name is revealed.">Dale a cada miembro de tu fondo de VC, aceleradora o club de fundadores un agente privado de presentaciones en 60 segundos—sin subir agendas a ningún directorio y con doble opt-in criptográfico antes de revelar un solo nombre.</p>
+    <div class="hero-cta">
+      <a class="btn lg primary" href="#pricing" data-es="Empezar piloto de 60 días" data-en="Start a 60-day pilot">Empezar piloto de 60 días</a>
+      <a class="btn lg" href="/crear" data-es="Crear comunidad ahora" data-en="Create a community">Crear comunidad ahora</a>
+    </div>
+    <div class="pills">
+      <span class="pill" data-es="Sin subir contactos" data-en="Zero contact uploads">Sin subir contactos</span>
+      <span class="pill" data-es="Doble opt-in antes del nombre" data-en="Double opt-in before identity">Doble opt-in antes del nombre</span>
+      <span class="pill" data-es="Recibos W3C firmados (Ed25519)" data-en="Signed W3C receipts (Ed25519)">Recibos W3C firmados (Ed25519)</span>
+      <span class="pill" data-es="Slack · Discord · Claude MCP · A2A" data-en="Slack · Discord · Claude MCP · A2A">Slack · Discord · Claude MCP · A2A</span>
+    </div>
+  </div>
+
+  <section id="how">
+    <h2 data-es="Cómo funciona en 60 segundos" data-en="How it works in 60 seconds">Cómo funciona en 60 segundos</h2>
+    <p class="sub" data-es="Tus miembros se niegan a subir su agenda a un CRM compartido. Con Red, los contactos nunca salen del espacio de cada uno." data-en="Your members refuse to dump their address book into a shared CRM. With Red, contacts never leave each member's private space.">Tus miembros se niegan a subir su agenda a un CRM compartido. Con Red, los contactos nunca salen del espacio de cada uno.</p>
+    <div class="grid-4">
+      <div class="card">
+        <div class="step-num">1</div>
+        <h3 data-es="Un link para tu grupo" data-en="One invite link">Un link para tu grupo</h3>
+        <p data-es="Mandás un único link con marca propia a tu cohorte, portfolio o Slack. Cada miembro crea su agente privado en un minuto." data-en="Share a single branded link with your cohort, portfolio, or Slack. Each member spins up their private agent in a minute.">Mandás un único link con marca propia a tu cohorte, portfolio o Slack. Cada miembro crea su agente privado en un minuto.</p>
+      </div>
+      <div class="card">
+        <div class="step-num">2</div>
+        <h3 data-es="Búsqueda ciega en ≤2 saltos" data-en="Blind search in ≤2 hops">Búsqueda ciega en ≤2 saltos</h3>
+        <p data-es="Un miembro pide «alguien que abrió operación fintech en México». Los agentes responden solo «hay camino»—nunca nombres ni listas." data-en="A member asks for 'someone who launched fintech ops in Mexico'. Peer agents answer only 'there is a path'—never names or lists.">Un miembro pide «alguien que abrió operación fintech en México». Los agentes responden solo «hay camino»—nunca nombres ni listas.</p>
+      </div>
+      <div class="card">
+        <div class="step-num">3</div>
+        <h3 data-es="Doble opt-in en un toque" data-en="One-tap double opt-in">Doble opt-in en un toque</h3>
+        <p data-es="El puente elige a quién presentar y esa persona decide desde su propio link. Su nombre y tarjeta de contacto aparecen recién cuando dice que sí." data-en="The connector chooses whom to introduce, and that third party decides from their own link. Identity and contact card appear only after a yes.">El puente elige a quién presentar y esa persona decide desde su propio link. Su nombre y tarjeta de contacto aparecen recién cuando dice que sí.</p>
+      </div>
+      <div class="card">
+        <div class="step-num">4</div>
+        <h3 data-es="Impacto medible sin espiar" data-en="Measurable ROI, zero snooping">Impacto medible sin espiar</h3>
+        <p data-es="Las intros que dan fruto generan recibos verificables y alimentan tu Reporte de Impacto mensual (solo métricas agregadas, cero PII)." data-en="Fruitful intros issue verifiable receipts and power your monthly Impact Report (aggregate metrics only, zero PII).">Las intros que dan fruto generan recibos verificables y alimentan tu Reporte de Impacto mensual (solo métricas agregadas, cero PII).</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="verticals">
+    <h2 data-es="Dónde genera 10x más valor" data-en="Built for high-trust networks">Dónde genera 10x más valor</h2>
+    <p class="sub" data-es="Diseñado para industrias donde la reputación y la confidencialidad importan más que el volumen en frío." data-en="Engineered for industries where reputation and confidentiality beat cold volume every time.">Diseñado para industrias donde la reputación y la confidencialidad importan más que el volumen en frío.</p>
+    <div class="grid">
+      <div class="card">
+        <h3 data-es="Fondos de VC y Private Equity" data-en="VC Funds &amp; Private Equity">Fondos de VC y Private Equity</h3>
+        <p data-es="Conectá a tus founders con compradores enterprise, co-inversores y talento C-level en todo tu portfolio y red de LPs sin exponer contactos personales." data-en="Connect portfolio founders to enterprise buyers, co-investors, and C-level talent across your portfolio and LP network without exposing personal contacts.">Conectá a tus founders con compradores enterprise, co-inversores y talento C-level en todo tu portfolio y red de LPs sin exponer contactos personales.</p>
+      </div>
+      <div class="card">
+        <h3 data-es="Clubes de Fundadores y Ejecutivos" data-en="Founder &amp; Executive Clubs">Clubes de Fundadores y Ejecutivos</h3>
+        <p data-es="Reemplazá el ruido de «¿alguien conoce un abogado en Madrid?» en WhatsApp/Slack por intros cálidas medidas en tu reporte mensual de renovación." data-en="Replace noisy 'anyone know a lawyer in Madrid?' Slack/WhatsApp threads with warm paths and a monthly Impact Report that proves renewal ROI.">Reemplazá el ruido de «¿alguien conoce un abogado en Madrid?» en WhatsApp/Slack por intros cálidas medidas en tu reporte mensual de renovación.</p>
+      </div>
+      <div class="card">
+        <h3 data-es="Aceleradoras y Redes Alumni" data-en="Accelerators &amp; Alumni Networks">Aceleradoras y Redes Alumni</h3>
+        <p data-es="Enlazá cohortes entre sí vía WPP Peering: cada nueva camada hereda caminos cálidos a mentores y exalumnos con control humano total." data-en="Link cohorts together via WPP Peering: every new batch unlocks warm paths to mentors and alumni with full human consent.">Enlazá cohortes entre sí vía WPP Peering: cada nueva camada hereda caminos cálidos a mentores y exalumnos con control humano total.</p>
+      </div>
+      <div class="card">
+        <h3 data-es="Executive Search y M&amp;A Boutique" data-en="Executive Search &amp; M&amp;A Boutiques">Executive Search y M&amp;A Boutique</h3>
+        <p data-es="Consultas ciegas con negabilidad determinística para deals confidenciales y búsqueda de ejecutivos, respaldadas por recibos verificables." data-en="Blind queries with deterministic deniability for off-market deals and executive search, backed by cryptographic verifiable receipts.">Consultas ciegas con negabilidad determinística para deals confidenciales y búsqueda de ejecutivos, respaldadas por recibos verificables.</p>
+      </div>
+      <div class="card">
+        <h3 data-es="Alianzas Legales y Contables" data-en="Cross-Border Law &amp; Tax Alliances">Alianzas Legales y Contables</h3>
+        <p data-es="Estudios independientes federan sus nodos WPP para derivarse clientes cross-border manteniendo el secreto profesional intacto." data-en="Independent firms federate their WPP nodes for cross-border referrals while keeping client confidentiality intact.">Estudios independientes federan sus nodos WPP para derivarse clientes cross-border manteniendo el secreto profesional intacto.</p>
+      </div>
+      <div class="card">
+        <h3 data-es="Eventos y Conferencias VIP" data-en="VIP Conferences &amp; Retreats">Eventos y Conferencias VIP</h3>
+        <p data-es="Comunidades pop-up de 30 días con QR sin conexión (/conoceme), Mesa Óptima y seguimiento automático post-evento." data-en="30-day pop-up communities with offline QR capture (/conoceme), Optimal Dinner Table seating, and automatic post-event follow-ups.">Comunidades pop-up de 30 días con QR sin conexión (/conoceme), Mesa Óptima y seguimiento automático post-evento.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="compare">
+    <h2 data-es="Por qué los superconectores confían en Red" data-en="Why superconnectors actually trust Red">Por qué los superconectores confían en Red</h2>
+    <p class="sub" data-es="Las reglas no son promesas de marketing: son invariantes del protocolo abierto Warm Path Protocol." data-en="These aren't marketing promises—they're enforced invariants of the open Warm Path Protocol.">Las reglas no son promesas de marketing: son invariantes del protocolo abierto Warm Path Protocol.</p>
+    <table>
+      <thead>
+        <tr>
+          <th data-es="Capacidad" data-en="Capability">Capacidad</th>
+          <th data-es="LinkedIn / CRMs compartidos" data-en="LinkedIn / Shared CRMs">LinkedIn / CRMs compartidos</th>
+          <th data-es="Red + Warm Path Protocol" data-en="Red + Warm Path Protocol">Red + Warm Path Protocol</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td data-es="¿Dónde viven los contactos?" data-en="Where do contacts live?">¿Dónde viven los contactos?</td>
+          <td class="no" data-es="Subidos a un directorio central" data-en="Uploaded to a central directory">Subidos a un directorio central</td>
+          <td class="yes" data-es="En el espacio privado de cada miembro (cifrado AES-256-GCM)" data-en="Private per member (AES-256-GCM encrypted)">En el espacio privado de cada miembro (cifrado AES-256-GCM)</td>
+        </tr>
+        <tr>
+          <td data-es="Identidad del tercero" data-en="Third-party identity">Identidad del tercero</td>
+          <td class="no" data-es="Expuesta antes de preguntar" data-en="Exposed before asking">Expuesta antes de preguntar</td>
+          <td class="yes" data-es="Oculta hasta su OK explícito (doble opt-in)" data-en="Hidden until explicit consent (double opt-in)">Oculta hasta su OK explícito (doble opt-in)</td>
+        </tr>
+        <tr>
+          <td data-es="Protección contra scraping y spam" data-en="Anti-scraping &amp; anti-spam">Protección contra scraping y spam</td>
+          <td class="no" data-es="Búsquedas masivas e InMail frío" data-en="Bulk prospecting &amp; cold InMail">Búsquedas masivas e InMail frío</td>
+          <td class="yes" data-es="Cupos mensuales, ventas opt-in, 8% de ruido deniable" data-en="Monthly quotas, opt-in sales, 8% deniable silence">Cupos mensuales, ventas opt-in, 8% de ruido deniable</td>
+        </tr>
+        <tr>
+          <td data-es="Integración con asistentes IA" data-en="AI assistant integration">Integración con asistentes IA</td>
+          <td class="no" data-es="Cerrado / sin protocolo" data-en="Walled garden / no protocol">Cerrado / sin protocolo</td>
+          <td class="yes" data-es="MCP nativo (Claude/Cursor) + A2A 1.0 + Slack &amp; Discord" data-en="Native MCP (Claude/Cursor) + A2A 1.0 + Slack &amp; Discord">MCP nativo (Claude/Cursor) + A2A 1.0 + Slack &amp; Discord</td>
+        </tr>
+        <tr>
+          <td data-es="Prueba de ROI para organizadores" data-en="Organizer ROI reporting">Prueba de ROI para organizadores</td>
+          <td class="no" data-es="Invisible o invasivo" data-en="Invisible or invasive">Invisible o invasivo</td>
+          <td class="yes" data-es="Reporte de Impacto imprimible con cero PII + GDPR en 1 clic" data-en="Printable zero-PII Impact Report + 1-click GDPR erasure">Reporte de Impacto imprimible con cero PII + GDPR en 1 clic</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="pricing">
+    <h2 data-es="Precios claros para crecer" data-en="Simple pricing built to scale">Precios claros para crecer</h2>
+    <p class="sub" data-es="Arrancá con un piloto gratuito de 60 días para tu comunidad o instalá tu propio nodo open-protocol." data-en="Start with a free 60-day design-partner pilot for your community, or self-host your own WPP node.">Arrancá con un piloto gratuito de 60 días para tu comunidad o instalá tu propio nodo open-protocol.</p>
+    <div class="pricing">
+      <div class="plan">
+        <h3 data-es="Pro Superconnector" data-en="Pro Superconnector">Pro Superconnector</h3>
+        <div class="price">$25 <span data-es="/ mes" data-en="/ mo">/ mes</span></div>
+        <p class="sub" style="margin:0;font-size:14px" data-es="Para ángeles, ejecutivos fraccionales, recruiters y BD leads." data-en="For angels, fractional execs, boutique recruiters, and BD leads.">Para ángeles, ejecutivos fraccionales, recruiters y BD leads.</p>
+        <ul>
+          <li data-es="Hasta 50 miembros conectados y 3 comunidades" data-en="Up to 50 connected members &amp; 3 communities">Hasta 50 miembros conectados y 3 comunidades</li>
+          <li data-es="Copiloto Claude + enriquecimiento inteligente + MCP" data-en="Claude Copilot + Smart Enrichment + MCP server">Copiloto Claude + enriquecimiento inteligente + MCP</li>
+          <li data-es="Sincronización de vigencia con Gmail y Outlook" data-en="Gmail &amp; Outlook metadata freshness sync">Sincronización de vigencia con Gmail y Outlook</li>
+          <li data-es="10 puertas WPP/A2A para asistentes externos" data-en="10 WPP/A2A doors for outside AI agents">10 puertas WPP/A2A para asistentes externos</li>
+        </ul>
+        <a class="btn full" href="/" data-es="Empezar con Pro" data-en="Start with Pro">Empezar con Pro</a>
+      </div>
+
+      <div class="plan feat">
+        <div class="plan-badge" data-es="Más elegido" data-en="Most popular">Más elegido</div>
+        <h3 data-es="Community" data-en="Community">Community</h3>
+        <div class="price">$299 <span data-es="/ mes" data-en="/ mo">/ mes</span></div>
+        <p class="sub" style="margin:0;font-size:14px" data-es="Para aceleradoras, clubes de fundadores y redes de ángeles." data-en="For accelerators, founder clubs, and angel syndicates.">Para aceleradoras, clubes de fundadores y redes de ángeles.</p>
+        <ul>
+          <li data-es="Hasta 250 miembros activos y 10 comunidades" data-en="Up to 250 active members &amp; 10 communities">Hasta 250 miembros activos y 10 comunidades</li>
+          <li data-es="Bots nativos de Slack y Discord con doble opt-in" data-en="Native Slack &amp; Discord double opt-in bots">Bots nativos de Slack y Discord con doble opt-in</li>
+          <li data-es="Marca propia en /sumate, /si y /ok + Reporte de Impacto" data-en="Custom branding on /sumate, /si, /ok + Impact Report">Marca propia en /sumate, /si y /ok + Reporte de Impacto</li>
+          <li data-es="Directorio de Peering WPP entre comunidades" data-en="Cross-community WPP Peering Directory">Directorio de Peering WPP entre comunidades</li>
+        </ul>
+        <a class="btn primary full" href="/crear" data-es="Lanzar piloto de 60 días" data-en="Launch 60-day pilot">Lanzar piloto de 60 días</a>
+      </div>
+
+      <div class="plan">
+        <h3 data-es="Fund &amp; Enterprise" data-en="Fund &amp; Enterprise">Fund &amp; Enterprise</h3>
+        <div class="price">$1,499 <span data-es="/ mes" data-en="/ mo">/ mes</span></div>
+        <p class="sub" style="margin:0;font-size:14px" data-es="Para fondos VC/PE, firmas M&amp;A y redes globales." data-en="For VC/PE funds, M&amp;A firms, and global networks.">Para fondos VC/PE, firmas M&amp;A y redes globales.</p>
+        <ul>
+          <li data-es="Hasta 5.000 miembros y 100 comunidades" data-en="Up to 5,000 members &amp; 100 communities">Hasta 5.000 miembros y 100 comunidades</li>
+          <li data-es="Instancia dedicada con dominio propio y cifrado DATA_KEY" data-en="Dedicated instance with custom domain &amp; DATA_KEY encryption">Instancia dedicada con dominio propio y cifrado DATA_KEY</li>
+          <li data-es="Herramienta GDPR automatizada (búsqueda, borrado y auditoría)" data-en="Automated GDPR search, erasure &amp; audit trail">Herramienta GDPR automatizada (búsqueda, borrado y auditoría)</li>
+          <li data-es="Cuota de IA gestionada y soporte prioritario de onboarding" data-en="Managed AI quota &amp; priority onboarding support">Cuota de IA gestionada y soporte prioritario de onboarding</li>
+        </ul>
+        <a class="btn full" href="/crear" data-es="Solicitar demo dedicada" data-en="Request dedicated demo">Solicitar demo dedicada</a>
+      </div>
+    </div>
+  </section>
+
+  <section style="border-top:0;padding-top:16px">
+    <div class="cta-box">
+      <div style="max-width:580px">
+        <h2 style="margin-bottom:8px" data-es="¿Organizás una comunidad o portfolio de founders?" data-en="Running a founder community or VC portfolio?">¿Organizás una comunidad o portfolio de founders?</h2>
+        <p style="margin:0;color:var(--tx2)" data-es="Activalo en 5 minutos, conectá tu Slack o Discord y recibí tu primer Reporte de Impacto en 30 días." data-en="Spin it up in 5 minutes, connect Slack or Discord, and get your first zero-PII Impact Report in 30 days.">Activalo en 5 minutos, conectá tu Slack o Discord y recibí tu primer Reporte de Impacto en 30 días.</p>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <a class="btn lg primary" href="/crear" data-es="Crear comunidad" data-en="Create community">Crear comunidad</a>
+        <a class="btn lg" href="/recibo" data-es="Verificar un recibo WPP" data-en="Verify a WPP receipt">Verificar un recibo WPP</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <span>Red · <span data-es="Impulsado por Warm Path Protocol 1.0 (Apache 2.0 / CC BY 4.0)" data-en="Powered by Warm Path Protocol 1.0 (Apache 2.0 / CC BY 4.0)">Impulsado por Warm Path Protocol 1.0 (Apache 2.0 / CC BY 4.0)</span></span>
+  <div style="display:flex;gap:16px;flex-wrap:wrap">
+    <a href="/.well-known/wpp.json">wpp.json</a>
+    <a href="/wpp/v1.jsonld">context-v1.jsonld</a>
+    <a href="/recibo" data-es="Verificar recibo" data-en="Verify receipt">Verificar recibo</a>
+    <a href="/no-ofrecer" data-es="No ofrecerme" data-en="Opt out">No ofrecerme</a>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var pathEn = location.pathname.indexOf('/communities') === 0;
+  var lang = pathEn ? 'en' : (location.pathname.indexOf('/comunidades') === 0 ? 'es' : (/^es\b/i.test(navigator.language || '') ? 'es' : 'en'));
+  var btn = document.getElementById('langBtn');
+  function apply(l) {
+    lang = l;
+    document.documentElement.lang = l;
+    document.querySelectorAll('[data-es][data-en]').forEach(function (el) {
+      el.textContent = el.getAttribute(l === 'en' ? 'data-en' : 'data-es');
+    });
+    btn.textContent = l === 'en' ? 'ES' : 'EN';
+  }
+  btn.addEventListener('click', function () { apply(lang === 'en' ? 'es' : 'en'); });
+  apply(lang);
+})();
+</script>
+</body>
+</html>

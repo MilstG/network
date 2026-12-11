@@ -1,6 +1,6 @@
 {
   "name": "warm-path-protocol",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0",
   "description": "Warm Path Protocol: signed formats, message schemas, test vectors, a minimal node and a conformance runner",
   "main": "index.js",
   "bin": {
