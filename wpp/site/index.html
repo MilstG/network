@@ -74,6 +74,7 @@ footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:v
   <tr><td>The specification</td><td><a href="SPEC.md">SPEC.md</a></td></tr>
   <tr><td>Every message as a JSON Schema</td><td><a href="schemas.json">schemas.json</a></td></tr>
   <tr><td>Test vectors for every signature</td><td><a href="vectors.json">vectors.json</a></td></tr>
+  <tr><td>JSON-LD context for W3C Verifiable Credentials</td><td><a href="context-v1.jsonld">context-v1.jsonld</a></td></tr>
   <tr><td>Library, minimal node, conformance runner</td><td>the <code>warm-path-protocol</code> package</td></tr>
 </table>
 <p>Check any installation from outside:</p>
@@ -81,6 +82,12 @@ footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:v
 <p>Check a receipt:</p>
 <pre><code>npx -p warm-path-protocol wpp verify '&lt;receipt text&gt;'</code></pre>
 <p>Signed documents use published formats: JWS with Ed25519, W3C Verifiable Credentials for receipts and credentials, JWK Sets for keys, HTTP Message Signatures between installations.</p>
+
+<h2>Inspect a receipt (offline)</h2>
+<p class="note">Paste any WPP receipt or credential below to inspect its W3C Verifiable Credential fields and countersignatures locally in your browser (nothing is sent over the network).</p>
+<p><textarea id="rcpt" rows="3" style="width:100%;font-family:ui-monospace,monospace;font-size:12.5px;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--tx)" placeholder="Paste a WPP vc+jwt receipt…"></textarea></p>
+<p><button id="inspect" type="button">Inspect locally</button></p>
+<pre id="rcptOut" style="display:none"><code></code></pre>
 
 <h2>For assistants</h2>
 <p>A node can be driven from any assistant that speaks the Model Context Protocol. The assistant can look for a path, pick one and report how it went. It cannot answer a decision that belongs to the owner.</p>
@@ -99,6 +106,27 @@ The specification is licensed under <a href="https://creativecommons.org/license
     fetch('sandbox/code').then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || 'not available here'); return j; }); })
       .then(function (j) { pre.style.display = 'block'; pre.firstChild.textContent = j.code; b.textContent = 'Get another code'; b.disabled = false; })
       .catch(function (e) { hint.textContent = 'This copy of the page is not served by a sandbox node (' + e.message + ').'; b.disabled = false; });
+  });
+  var ib = document.getElementById('inspect'), ta = document.getElementById('rcpt'), out = document.getElementById('rcptOut');
+  function b64uJson(s) {
+    var pad = s.replace(/-/g, '+').replace(/_/g, '/');
+    while (pad.length % 4) pad += '=';
+    return JSON.parse(atob(pad));
+  }
+  ib.addEventListener('click', function () {
+    var raw = (ta.value || '').trim();
+    if (!raw) return;
+    try {
+      var parts = raw.split('~').filter(Boolean);
+      var segs = parts[0].split('.');
+      if (segs.length !== 3) throw new Error('Expected a JWS (header.payload.signature)');
+      var doc = { header: b64uJson(segs[0]), payload: b64uJson(segs[1]), countersignatures: parts.length - 1 };
+      out.style.display = 'block';
+      out.firstChild.textContent = JSON.stringify(doc, null, 2);
+    } catch (e) {
+      out.style.display = 'block';
+      out.firstChild.textContent = 'Could not decode: ' + e.message;
+    }
   });
 })();
 </script>

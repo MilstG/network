@@ -25,7 +25,7 @@ const LINK_MONTH = 30, PAIR_CAP = 20, MAX_BODY = 100e3;
 const JOIN_HOUR = 20, LINK_HOUR = 600, CODE_HOUR = 10; // attempts to pair per address, calls per link, sandbox codes per address
 const MAX_LINKS = 500, SANDBOX_DAYS = 7; // a public sandbox forgets: the oldest links past the cap, and anything older than a week
 // what a node that is also the protocol's public home serves besides the protocol: the page and the reference files
-const SITE = { '/': ['site/index.html', 'text/html; charset=utf-8'], '/SPEC.md': ['SPEC.md', 'text/markdown; charset=utf-8'], '/schemas.json': ['schemas.json', 'application/json'], '/vectors.json': ['vectors.json', 'application/json'], '/LICENSE': ['LICENSE', 'text/plain; charset=utf-8'] };
+const SITE = { '/': ['site/index.html', 'text/html; charset=utf-8'], '/SPEC.md': ['SPEC.md', 'text/markdown; charset=utf-8'], '/schemas.json': ['schemas.json', 'application/json'], '/vectors.json': ['vectors.json', 'application/json'], '/context-v1.jsonld': ['context-v1.jsonld', 'application/ld+json'], '/LICENSE': ['LICENSE', 'text/plain; charset=utf-8'] };
 const VISIBLE = ['available', 'picked', 'accepted', 'done', 'fruit', 'no_fruit', 'declined', 'expired'];
 const LIVE = ['picked', 'accepted'];
 const sha256 = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');

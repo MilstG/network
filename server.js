@@ -20,6 +20,7 @@ const tools = require('./tools');
 const zlib = require('zlib');
 const makeAgents = require('./agents');
 const makeIntegrations = require('./integrations');
+const makePlatform = require('./platform');
 const { core } = lib;
 
 const PORT = process.env.PORT || 3000;
@@ -182,8 +183,9 @@ app.set('trust proxy', 1); // Railway: un proxy delante; req.ip sale de X-Forwar
 const jsonFed = express.json({ limit: '100kb', verify: (req, res, buf) => { req.rawBody = buf; } });
 const jsonTiny = express.json({ limit: '100kb' }), jsonCapture = express.json({ limit: '2mb' }), jsonSmall = express.json({ limit: '6mb' }), jsonBig = express.json({ limit: '60mb' });
 const PUBLIC_RE = /^\/api\/(public\/|fed\/|passkey\/(available|login)|login)/; // el atajo (con token) puede mandar chats largos
-const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord firma el cuerpo tal cual llega: hay que verificarlo sin interpretar
-app.use((req, res, next) => (req.path === '/api/public/discord/interactions' ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : req.path.startsWith('/api/fed/') ? jsonFed : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
+const rawSigned = express.raw({ type: () => true, limit: '200kb' }); // Discord, Slack y Stripe firman el cuerpo tal cual llega: hay que verificarlo sin interpretar
+const RAW_SIGNED_PATHS = new Set(['/api/public/discord/interactions', '/api/public/slack/commands', '/api/public/slack/interactions', '/api/public/stripe/webhook']);
+app.use((req, res, next) => (RAW_SIGNED_PATHS.has(req.path) ? rawSigned : req.path === '/api/restore' || req.path === '/api/hook/email' ? jsonBig : req.path === '/api/hook/capture' ? jsonCapture : req.path.startsWith('/api/fed/') ? jsonFed : PUBLIC_RE.test(req.path) ? jsonTiny : jsonSmall)(req, res, next));
 app.use(cookieParser());
 // Respuestas comprimidas: la app son ~1 MB de texto y los datos de una red grande, varios MB de JSON
 app.use(require('compression')());
@@ -344,8 +346,13 @@ app.post('/api/hook/capture', express.text({ type: 'text/*', limit: '2mb' }), as
     res.json({ ok: true, id: it.id, message: 'Anotado en Red' });
   } catch (e) { next(e); }
 }));
-// Discord (bot de la comunidad): pública, firmada por Discord. Ver integrations.js
+// Discord, Slack y Stripe: públicas, firmadas criptográficamente. Ver integrations.js y platform.js
 app.post('/api/public/discord/interactions', (req, res) => (integrations ? integrations.discordHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
+app.post('/api/public/slack/commands', (req, res) => (integrations ? integrations.slackCommandHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
+app.post('/api/public/slack/interactions', (req, res) => (integrations ? integrations.slackInteractionHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
+app.post('/api/public/stripe/webhook', (req, res) => (platform ? platform.stripeWebhookHandler(req, res) : res.status(503).json({ error: 'Todavía no' })));
+app.get('/api/public/brand', (req, res, next) => (platform ? platform.brandHandler(req, res, next) : res.json(makePlatform.DEFAULT_BRAND)));
+app.get('/wpp/v1.jsonld', (req, res) => res.type('application/ld+json').sendFile(path.join(__dirname, 'wpp', 'context-v1.jsonld')));
 // Mail reenviado (Postmark / SendGrid / Mailgun / genérico): POST /api/hook/email?token=red_…
 // los adjuntos no se guardan: solo interesa el texto (sin tope de cantidad, para no rechazar mails con muchos archivos)
 const discard = { _handleFile(req, file, cb) { file.stream.on('end', () => cb(null, { size: 0 })).on('error', cb).resume(); }, _removeFile(req, file, cb) { cb(null); } };
@@ -399,6 +406,7 @@ app.get('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => 
       sign: !!o.d.quest && o.side === 'b' && o.d.optin[o.side].outcome === 'si' && (await agents.ownSigDue(o.d.quest.q, o.d.quest.o)) });
   } catch (e) { next(e); }
 }));
+app.get('/api/public/optin/:token/card', asTenant(byOptin, (req, res, next) => (platform ? platform.introCardHandler(req, res, next) : res.status(503).json({ error: 'Todavía no' }))));
 app.post('/api/public/optin/:token', asTenant(byOptin, async (req, res, next) => {
   try {
     if (limited(req, 'optin', 30, 3600e3)) return res.status(429).json({ error: 'Probá de nuevo en un rato' });
@@ -1061,7 +1069,8 @@ app.post('/api/passkey/login/verify', async (req, res, next) => {
 
 // ---------- Red PRO: pedidos entre instalaciones (de servidor a servidor, con el secreto del vínculo) ----------
 let agents; // se arma más abajo, cuando existen las funciones que necesita
-let integrations; // ídem (Gmail / Outlook y Discord)
+let integrations; // ídem (Gmail / Outlook, Discord y Slack)
+let platform; // ídem (impact report, branding, rerank, enrichment, peering, billing, gdpr)
 const fedAuth = (handler) => async (req, res) => {
   try {
     // por dirección, antes de saber quién llama (frena a quien prueba secretos); después, por vínculo: una instalación con
@@ -2029,8 +2038,10 @@ const ownEmail = async (uid) => (uid ? (await userById(uid))?.email || '' : proc
 agents = makeAgents({ lock: dbLock, gq, runAs, pool, insert, getSetting, getSettings, setSetting, adminSetting, allUsers, hostName, pushAll: (p) => pushAll(p), mailDecision, ownEmail, commsOwned: async (uid) => (await gq(`SELECT id FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND (data->>'owner')::int = $1`, [uid])).rows.map((r) => r.id),
   // el nombre de una comunidad: la de quien administra (0: el de su último link de comunidad) o la que creó un miembro
   commName: async (id) => (+id ? (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND id=$1 AND (data->>'community')::boolean IS TRUE`, [+id])).rows[0]?.name : (await gq(`SELECT data->>'name' AS name FROM items WHERE kind='invite' AND (data->>'community')::boolean IS TRUE AND NOT (data ? 'owner') ORDER BY id DESC LIMIT 1`)).rows[0]?.name) || (+id ? '' : await (async () => { const n = await adminSetting('myName'); return n ? 'Comunidad de ' + n : 'Comunidad'; })()), localDate: (when) => (when ? localDate(when) : localDate()), sha256, assertPublicUrl: (u) => assertPublicUrl(u), publicFetch: (u, o) => publicFetch(u, o), contactKeys });
-// Gmail / Outlook (solo metadatos) y el bot de Discord: ver integrations.js
+// Gmail / Outlook (solo metadatos), Discord y Slack: ver integrations.js
 integrations = makeIntegrations({ app, getSetting, setSetting, runAs, uidNow, isAdmin, loadAll, insert, pool, sealer, localDate: (x) => localDate(x), tenantIds, origin: (req) => rp(req).origin, pushAll: (p) => pushAll(p) });
+// Plataforma 10x (impact report, branding, hybrid rerank, enrichment, intro card, peering, billing, gdpr): ver platform.js
+platform = makePlatform({ app, gq, runAs, pool, loadAll, insert, getSetting, setSetting, adminSetting, isAdmin, uidNow, allUsers, origin: (req) => rp(req).origin, agents, optinByToken, tenantIds });
 // Un viaje cambió: si su dueño eligió contárselo a su gente, se pone al día lo compartido (red de agentes)
 const tripShared = () => { const uid = uidNow(); agents.tripSync(uid).catch((e) => console.error('viajes compartidos', e.message)); };
 const proOn = async (req, res, next) => { try { if (await agents.enabled()) return next(); res.status(403).json({ error: 'La red de agentes es de la versión PRO, que está apagada.' }); } catch (e) { next(e); } };
